@@ -531,9 +531,18 @@ export interface DueReviewItem {
   dueAt: string;
   lastReviewedAt: string | null;
   easeFactor: number;
-  lesson: { title: string } | null;
-  question: { type: QuestionType; source: string } | null;
-  flashcard: { id: string; front: string } | null;
+  lesson: { id: string; title: string } | null;
+  question: {
+    id: string;
+    type: QuestionType;
+    source: string;
+    bodyRichtext: unknown;
+    explanationRichtext: unknown;
+    category: string | null;
+    sittingLabel: string | null;
+    options: Array<{ id: string; bodyText: string; isCorrect: boolean; orderIndex: number }>;
+  } | null;
+  flashcard: { id: string; front: string; back: string } | null;
 }
 
 // POST /api/reviews/:id/complete — response after submitting SM-2 quality rating.

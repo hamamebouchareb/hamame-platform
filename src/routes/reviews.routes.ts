@@ -244,9 +244,23 @@ async function getDueReviews(req: Request, res: Response, next: NextFunction) {
       where: { userId, dueAt: { lte: new Date() } },
       orderBy: { dueAt: "asc" },
       include: {
-        lesson: { select: { title: true } },
-        question: { select: { type: true, source: true } },
-        flashcard: { select: { id: true, front: true } },
+        lesson: { select: { id: true, title: true } },
+        question: {
+          select: {
+            id: true,
+            type: true,
+            source: true,
+            bodyRichtext: true,
+            explanationRichtext: true,
+            category: true,
+            sittingLabel: true,
+            options: {
+              orderBy: { orderIndex: "asc" },
+              select: { id: true, bodyText: true, isCorrect: true, orderIndex: true },
+            },
+          },
+        },
+        flashcard: { select: { id: true, front: true, back: true } },
       },
     });
 
