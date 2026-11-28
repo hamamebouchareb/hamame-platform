@@ -9,6 +9,7 @@ import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { extractParagraphs } from "@/lib/richtext";
 import { ExplanationBody } from "@/components/ExplanationBody";
+import { NoteComposer } from "@/components/NoteComposer";
 import { ShareWithFriend } from "@/components/ShareWithFriend";
 import type { SessionDetail, SessionResultItem, SessionSummary } from "@/lib/types";
 
@@ -409,6 +410,8 @@ export default function SessionResultsPage() {
                         />
                       </section>
                     )}
+
+                    <NoteComposer questionId={result.question.id} className="mt-3" />
                   </li>
                 ))}
               </ul>

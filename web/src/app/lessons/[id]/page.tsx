@@ -5,7 +5,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useApiResource } from "@/lib/useApiResource";
 import { extractParagraphs } from "@/lib/richtext";
-import { Breadcrumb, EmptyState, EnqueueReviewButton, LoadingSkeleton, PageShell, curriculumTrail } from "@/components";
+import { Breadcrumb, EmptyState, EnqueueReviewButton, LoadingSkeleton, NoteComposer, PageShell, curriculumTrail } from "@/components";
 import type { LessonDetail } from "@/lib/types";
 
 export default function LessonDetailPage() {
@@ -69,8 +69,9 @@ export default function LessonDetailPage() {
 
             {/* F1 manual revision enrollment — opt-in only; auto-enqueue on
                 session submit stays the default mechanism. */}
-            <div className="mt-4">
+            <div className="mt-4 flex flex-wrap items-start gap-3">
               <EnqueueReviewButton lessonId={lesson.id} />
+              <NoteComposer lessonId={lesson.id} />
             </div>
 
             <article className="mt-section-gap rounded-card-lg border border-border bg-surface-1 p-card-padding shadow-card">
