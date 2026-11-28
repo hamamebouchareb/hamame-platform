@@ -6,7 +6,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { apiFetch, ApiError } from "@/lib/api";
-import { EmptyState, LoadingSkeleton, PageShell } from "@/components";
+import { ConfirmDialog, EmptyState, LoadingSkeleton, PageShell } from "@/components";
 import { cx } from "@/lib/cx";
 
 // ---------------------------------------------------------------------------
@@ -24,6 +24,7 @@ interface GroupSummary {
   joinPolicy: string;
   memberCount: number | null;
   myRole: string | null;
+  hasPendingRequest?: boolean;
   createdAt: string;
 }
 
@@ -107,6 +108,8 @@ export default function GroupsPage() {
   const [page, setPage] = useState(1);
   const [mineOnly, setMineOnly] = useState(false);
   const [facultyFilter, setFacultyFilter] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
   const [faculties, setFaculties] = useState<FacultyRow[]>([]);
   const [yearsForCreate, setYearsForCreate] = useState<YearRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -134,6 +137,13 @@ export default function GroupsPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmRemoveMemberId, setConfirmRemoveMemberId] = useState<string | null>(null);
+  const [confirmDeleteAnnouncementId, setConfirmDeleteAnnouncementId] = useState<string | null>(null);
+
+  const selectedIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    selectedIdRef.current = selected?.id ?? null;
+  }, [selected]);
 
   const lastCursorRef = useRef<string | null>(null);
   const messagesRef = useRef<GroupMessage[]>([]);
@@ -160,12 +170,13 @@ export default function GroupsPage() {
     const params = new URLSearchParams({ page: String(page), limit: "20" });
     if (mineOnly) params.set("mine", "true");
     if (facultyFilter) params.set("facultyId", facultyFilter);
+    if (searchQuery.trim()) params.set("q", searchQuery.trim());
     const data = await apiFetch<{ groups: GroupSummary[]; pagination: { total: number } }>(
       `/groups?${params.toString()}`
     );
     setGroups(data.groups);
     setTotal(data.pagination.total);
-  }, [page, mineOnly, facultyFilter]);
+  }, [page, mineOnly, facultyFilter, searchQuery]);
 
   // Faculty list for the create form (public; no faculty/year filters in the
   // backend list query, matching the bank's public browse surface).
@@ -181,7 +192,11 @@ export default function GroupsPage() {
   useEffect(() => {
     if (!createFacultyId) return;
     apiFetch<{ years: YearRow[] }>(`/faculties/${createFacultyId}/years`)
-      .then((data) => setYearsForCreate(data.years ?? []))
+      .then((data) => {
+        const list = data.years ?? [];
+        setYearsForCreate(list);
+        if (list.length === 1) setCreateYearId(list[0].id);
+      })
       .catch(() => setYearsForCreate([]));
   }, [createFacultyId]);
 
@@ -206,10 +221,14 @@ export default function GroupsPage() {
     };
   }, [isHydrated, loadList, t]);
 
-  async function openDetail(summary: GroupSummary) {
+  const openDetail = useCallback(async (summary: GroupSummary) => {
     setActionError(null);
     setDetailError(null);
     setSelected(summary);
+    selectedIdRef.current = summary.id;
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", `/groups?group=${encodeURIComponent(summary.id)}`);
+    }
     setTab("chat");
     setMessages([]);
     setAnnouncements([]);
@@ -219,12 +238,25 @@ export default function GroupsPage() {
     lastCursorRef.current = null;
     try {
       const data = await apiFetch<{ group: GroupSummary }>(`/groups/${summary.id}`);
+      if (selectedIdRef.current !== summary.id) return;
       setSelected(data.group);
       await refreshDetail(data.group);
     } catch (err) {
       setDetailError(err instanceof ApiError ? err.message : t("grp.loadFailed"));
     }
-  }
+  }, [t]);
+
+  const initialGroupHandledRef = useRef(false);
+  useEffect(() => {
+    if (!isHydrated || !user || initialGroupHandledRef.current) return;
+    initialGroupHandledRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const groupId = params.get("group");
+    if (!groupId) return;
+    apiFetch<{ group: GroupSummary }>(`/groups/${encodeURIComponent(groupId)}`)
+      .then((data) => void openDetail(data.group))
+      .catch(() => undefined);
+  }, [isHydrated, user, openDetail]);
 
   async function refreshDetail(group: GroupSummary) {
     const memberId = Boolean(group.myRole);
@@ -270,12 +302,14 @@ export default function GroupsPage() {
   useEffect(() => {
     if (!selected || tab !== "chat" || !selected.myRole) return;
     const groupId = selected.id;
+    let cancelled = false;
     const interval = setInterval(() => {
       const after = lastCursorRef.current;
       apiFetch<{ messages: GroupMessage[] }>(
         `/groups/${groupId}/messages${after ? `?after=${encodeURIComponent(after)}` : ""}`
       )
         .then((data) => {
+          if (cancelled || selectedIdRef.current !== groupId) return;
           if (data.messages.length === 0) return;
           const existing = messagesRef.current;
           const seen = new Set(existing.map((m) => m.id));
@@ -287,7 +321,10 @@ export default function GroupsPage() {
         })
         .catch(() => undefined);
     }, CHAT_POLL_MS);
-    return () => clearInterval(interval);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, [selected, tab]);
 
   async function reloadSelected() {
@@ -310,11 +347,24 @@ export default function GroupsPage() {
       }
       void loadList();
       const detail = groups.find((g) => g.id === groupId);
-      if (detail) await openDetail({ ...detail, myRole: status.status === "requested" ? null : "member" });
+      if (detail) {
+        await openDetail({
+          ...detail,
+          myRole: status.status === "requested" ? null : "member",
+          hasPendingRequest: status.status === "requested",
+        });
+      }
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : t("grp.actionFailed"));
     } finally {
       setBusy(false);
+    }
+  }
+
+  function closeDetail() {
+    setSelected(null);
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", "/groups");
     }
   }
 
@@ -323,7 +373,7 @@ export default function GroupsPage() {
     try {
       await apiFetch(`/groups/${groupId}/leave`, { method: "POST" });
       flash(t("grp.leftNotice"));
-      setSelected(null);
+      closeDetail();
       void loadList();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : t("grp.actionFailed"));
@@ -336,7 +386,7 @@ export default function GroupsPage() {
     try {
       await apiFetch(`/groups/${groupId}`, { method: "DELETE" });
       flash(t("grp.deletedNotice"));
-      setSelected(null);
+      closeDetail();
       void loadList();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : t("grp.actionFailed"));
@@ -348,7 +398,7 @@ export default function GroupsPage() {
     setCreateBusy(true);
     try {
       const body: Record<string, unknown> = {
-        name: createName,
+        name: createName.trim(),
         facultyId: createFacultyId,
         yearId: createYearId,
         joinPolicy: createPolicy,
@@ -466,6 +516,44 @@ export default function GroupsPage() {
     }
   }
 
+  async function removeMember(memberId: string) {
+    if (!selected) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await apiFetch(`/groups/${selected.id}/members/${memberId}`, { method: "DELETE" });
+      setConfirmRemoveMemberId(null);
+      flash(t("grp.memberRemoved"));
+      await reloadSelected();
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : t("grp.actionFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteAnnouncement(announcementId: string) {
+    if (!selected) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await apiFetch(`/groups/${selected.id}/announcements/${announcementId}`, { method: "DELETE" });
+      setConfirmDeleteAnnouncementId(null);
+      flash(t("grp.announcementDeleted"));
+      await reloadSelected();
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : t("grp.actionFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function copyGroupLink(groupId: string) {
+    if (typeof window === "undefined") return;
+    const url = `${window.location.origin}/groups?group=${encodeURIComponent(groupId)}`;
+    void navigator.clipboard?.writeText(url).then(() => flash(t("grp.linkCopied")));
+  }
+
   if (!isHydrated || !user) {
     return (
       <main className="flex min-h-screen items-center justify-center px-card-padding">
@@ -490,7 +578,7 @@ export default function GroupsPage() {
             <div>
               <button
                 type="button"
-                onClick={() => setSelected(null)}
+                onClick={closeDetail}
                 className="text-sm font-semibold text-accent-soft hover:underline"
               >
                 ← {t("grp.title")}
@@ -506,6 +594,13 @@ export default function GroupsPage() {
                 <p className="text-sm text-text-secondary mt-2">{selected.description}</p>
               )}
               <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => copyGroupLink(selected.id)}
+                  className="rounded-full border border-border px-3 py-1.5 text-xs font-semibold text-text-secondary hover:bg-surface-2"
+                >
+                  {t("grp.copyLink")}
+                </button>
                 {isOwner && (
                   <button
                     type="button"
@@ -537,14 +632,24 @@ export default function GroupsPage() {
                   </button>
                 )}
                 {!isMember && selected.joinPolicy === "request" && (
-                  <button
-                    type="button"
-                    onClick={() => void handleJoin(selected.id)}
-                    disabled={busy}
-                    className="rounded-full bg-accent-primary px-4 py-1.5 text-xs font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
-                  >
-                    {t("grp.request")}
-                  </button>
+                  selected.hasPendingRequest ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="rounded-full border border-border bg-surface-2 px-4 py-1.5 text-xs font-semibold text-text-tertiary opacity-75 cursor-not-allowed"
+                    >
+                      {t("grp.requestPending")}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleJoin(selected.id)}
+                      disabled={busy}
+                      className="rounded-full bg-accent-primary px-4 py-1.5 text-xs font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
+                    >
+                      {t("grp.request")}
+                    </button>
+                  )
                 )}
               </div>
             </div>
@@ -676,10 +781,24 @@ export default function GroupsPage() {
                           key={a.id}
                           className="rounded-2xl border border-border bg-surface-1 p-4"
                         >
-                          <h3 className="font-semibold text-text-primary">{a.title}</h3>
-                          <p className="text-xs text-text-tertiary">
-                            {a.authorName} · {formatWhen(a.createdAt, lang)}
-                          </p>
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <h3 className="font-semibold text-text-primary">{a.title}</h3>
+                              <p className="text-xs text-text-tertiary">
+                                {a.authorName} · {formatWhen(a.createdAt, lang)}
+                              </p>
+                            </div>
+                            {isOwner && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteAnnouncementId(a.id)}
+                                disabled={busy}
+                                className="shrink-0 rounded-full border border-danger/40 px-3 py-1 text-xs font-semibold text-danger hover:bg-danger/10 disabled:opacity-50"
+                              >
+                                {t("grp.deleteAnnouncement")}
+                              </button>
+                            )}
+                          </div>
                           <p className="mt-2 text-sm text-text-secondary whitespace-pre-wrap">{a.body}</p>
                         </article>
                       ))
@@ -689,9 +808,10 @@ export default function GroupsPage() {
 
                 {tab === "drive" && (
                   <section className="space-y-3">
-                    {isOwner && (
+                    {isMember && (
                       <div className="rounded-2xl border border-border bg-surface-1 p-4 space-y-2">
                         <h3 className="text-sm font-semibold text-text-primary">{t("grp.addAttachment")}</h3>
+                        <p className="text-xs text-text-tertiary">{t("grp.driveExternalNote")}</p>
                         <input
                           type="text"
                           value={attachmentTitle}
@@ -801,9 +921,21 @@ export default function GroupsPage() {
                       {members.map((m) => (
                         <li key={m.userId} className="px-4 py-3 flex items-center justify-between gap-3 text-sm">
                           <span className="text-text-primary">{m.fullName ?? m.userId}</span>
-                          <span className="text-xs text-text-tertiary">
-                            {m.role === "owner" ? t("grp.roleOwner") : t("grp.roleMember")}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs text-text-tertiary">
+                              {m.role === "owner" ? t("grp.roleOwner") : t("grp.roleMember")}
+                            </span>
+                            {isOwner && m.role !== "owner" && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemoveMemberId(m.userId)}
+                                disabled={busy}
+                                className="rounded-full border border-danger/40 px-3 py-1 text-xs font-semibold text-danger hover:bg-danger/10 disabled:opacity-50"
+                              >
+                                {t("grp.remove")}
+                              </button>
+                            )}
+                          </div>
                         </li>
                       ))}
                     </ul>
@@ -929,7 +1061,33 @@ export default function GroupsPage() {
               </section>
             )}
 
-            <div className="flex flex-wrap gap-2">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setSearchQuery(searchInput);
+                setPage(1);
+              }}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <input
+                type="search"
+                value={searchInput}
+                onChange={(e) => {
+                  setSearchInput(e.target.value);
+                  if (e.target.value === "") {
+                    setSearchQuery("");
+                    setPage(1);
+                  }
+                }}
+                placeholder={t("grp.searchPlaceholder")}
+                className="min-w-[12rem] flex-1 rounded-full border border-border bg-surface-2 px-3 py-1.5 text-xs text-text-primary placeholder:text-text-tertiary"
+              />
+              <button
+                type="submit"
+                className="rounded-full border border-border px-3 py-1.5 text-xs font-semibold text-text-secondary hover:bg-surface-2"
+              >
+                {t("grp.searchButton")}
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -971,7 +1129,7 @@ export default function GroupsPage() {
                   </option>
                 ))}
               </select>
-            </div>
+            </form>
 
             {isLoading && <LoadingSkeleton className="h-96" />}
 
@@ -1039,6 +1197,30 @@ export default function GroupsPage() {
           </>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmRemoveMemberId !== null}
+        title={t("grp.removeMemberTitle")}
+        description={t("grp.removeMemberConfirm")}
+        confirmLabel={t("grp.remove")}
+        cancelLabel={t("grp.cancel")}
+        tone="danger"
+        isConfirming={busy}
+        onConfirm={() => confirmRemoveMemberId && void removeMember(confirmRemoveMemberId)}
+        onCancel={() => setConfirmRemoveMemberId(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteAnnouncementId !== null}
+        title={t("grp.deleteAnnouncementTitle")}
+        description={t("grp.deleteAnnouncementConfirm")}
+        confirmLabel={t("grp.deleteAnnouncement")}
+        cancelLabel={t("grp.cancel")}
+        tone="danger"
+        isConfirming={busy}
+        onConfirm={() => confirmDeleteAnnouncementId && void deleteAnnouncement(confirmDeleteAnnouncementId)}
+        onCancel={() => setConfirmDeleteAnnouncementId(null)}
+      />
     </PageShell>
   );
 }

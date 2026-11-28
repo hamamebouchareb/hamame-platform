@@ -5,7 +5,6 @@ import { validateBody, validateParams, validateQuery } from "../middleware/valid
 import { requireAuth } from "../middleware/auth";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 import { createNotificationBestEffort } from "./notifications.routes";
 
 // ---------------------------------------------------------------------------
@@ -46,6 +45,7 @@ const listGroupsQuery = paginationQuery.extend({
   facultyId: z.string().uuid().optional(),
   yearId: z.string().uuid().optional(),
   mine: z.enum(["true", "false"]).optional(),
+  q: z.string().trim().max(100).optional(),
 });
 
 const messagesQuery = paginationQuery.extend({
@@ -56,7 +56,7 @@ const decideBody = z.object({
   action: z.enum(["approve", "reject"]),
 });
 
-function serializeGroup(
+export function serializeGroup(
   group: {
     id: string;
     name: string;
@@ -70,7 +70,8 @@ function serializeGroup(
     year: { id: string; label: string };
     _count?: { members: number };
   },
-  myRole: string | null
+  myRole: string | null,
+  hasPendingRequest = false
 ) {
   return {
     id: group.id,
@@ -81,17 +82,15 @@ function serializeGroup(
     joinPolicy: group.joinPolicy,
     memberCount: group._count?.members ?? null,
     myRole,
+    hasPendingRequest,
     createdAt: group.createdAt,
   };
 }
 
-async function getGroupOrNotFound(groupId: string, viewerUserId: string, viewerUniversityId: string | null) {
-  // Single shared predicate: faculty visibility AND university layering — composed
-  // the same way the bank and the library compose theirs (via AND).
+async function getGroupOrNotFound(groupId: string, viewerUserId: string) {
   const where = {
     id: groupId,
     faculty: { rolloutStatus: { in: [...VISIBLE_ROLLOUT] } },
-    ...universityScopeFilter(viewerUniversityId),
   };
   const group = await prisma.studyGroup.findFirst({
     where,
@@ -99,6 +98,7 @@ async function getGroupOrNotFound(groupId: string, viewerUserId: string, viewerU
       faculty: { select: { id: true, name: true } },
       year: { select: { id: true, label: true } },
       members: { where: { userId: viewerUserId }, select: { role: true } },
+      joinRequests: { where: { userId: viewerUserId, status: "pending" }, select: { userId: true } },
       _count: { select: { members: true } },
     },
   });
@@ -149,12 +149,6 @@ async function createGroup(req: Request, res: Response, next: NextFunction) {
       throw new ApiError(400, "YEAR_MISMATCH", "The year must belong to the given faculty.");
     }
 
-    const creator = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { universityId: true },
-    });
-    if (!creator) throw new ApiError(401, "UNKNOWN_USER", "Your account no longer exists.");
-
     const group = await prisma.$transaction(async (tx) => {
       const created = await tx.studyGroup.create({
         data: {
@@ -162,7 +156,7 @@ async function createGroup(req: Request, res: Response, next: NextFunction) {
           description: body.description ?? null,
           facultyId: body.facultyId,
           yearId: body.yearId,
-          universityId: creator.universityId,
+          universityId: null,
           joinPolicy: body.joinPolicy,
           createdBy: userId,
         },
@@ -192,20 +186,27 @@ async function createGroup(req: Request, res: Response, next: NextFunction) {
 async function listGroups(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
-    const { page, limit, facultyId, yearId, mine } = req.query as unknown as {
+    const { page, limit, facultyId, yearId, mine, q } = req.query as unknown as {
       page: number;
       limit: number;
       facultyId?: string;
       yearId?: string;
       mine?: string;
+      q?: string;
     };
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
     const where = {
       faculty: { rolloutStatus: { in: [...VISIBLE_ROLLOUT] } },
-      ...universityScopeFilter(viewerUniversityId),
       ...(facultyId ? { facultyId } : {}),
       ...(yearId ? { yearId } : {}),
       ...(mine === "true" ? { members: { some: { userId } } } : {}),
+      ...(q
+        ? {
+            OR: [
+              { name: { contains: q, mode: "insensitive" as const } },
+              { description: { contains: q, mode: "insensitive" as const } },
+            ],
+          }
+        : {}),
     };
     const [rows, total] = await Promise.all([
       prisma.studyGroup.findMany({
@@ -217,13 +218,14 @@ async function listGroups(req: Request, res: Response, next: NextFunction) {
           faculty: { select: { id: true, name: true } },
           year: { select: { id: true, label: true } },
           members: { where: { userId }, select: { role: true } },
+          joinRequests: { where: { userId, status: "pending" }, select: { userId: true } },
           _count: { select: { members: true } },
         },
       }),
       prisma.studyGroup.count({ where }),
     ]);
     res.json({
-      groups: rows.map((g) => serializeGroup(g, g.members[0]?.role ?? null)),
+      groups: rows.map((g) => serializeGroup(g, g.members[0]?.role ?? null, g.joinRequests.length > 0)),
       pagination: { page, limit, total },
     });
   } catch (err) {
@@ -234,10 +236,9 @@ async function listGroups(req: Request, res: Response, next: NextFunction) {
 // GET /api/groups/:id
 async function getGroup(req: Request, res: Response, next: NextFunction) {
   try {
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth!.userId);
-    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId, viewerUniversityId);
+    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     res.json({
-      group: serializeGroup(group, group.members[0]?.role ?? null),
+      group: serializeGroup(group, group.members[0]?.role ?? null, group.joinRequests.length > 0),
     });
   } catch (err) {
     next(err);
@@ -249,8 +250,7 @@ async function getGroup(req: Request, res: Response, next: NextFunction) {
 async function joinGroup(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
-    const group = await getGroupOrNotFound(req.params.id, userId, viewerUniversityId);
+    const group = await getGroupOrNotFound(req.params.id, userId);
     if (group.members[0]) {
       res.status(200).json({ status: "member", role: group.members[0].role });
       return;
@@ -269,6 +269,24 @@ async function joinGroup(req: Request, res: Response, next: NextFunction) {
       update: { status: "pending" },
       create: { groupId: group.id, userId },
     });
+
+    const [requester, owners] = await Promise.all([
+      prisma.user.findUnique({ where: { id: userId }, select: { fullName: true } }),
+      prisma.groupMember.findMany({
+        where: { groupId: group.id, role: "owner" },
+        select: { userId: true },
+      }),
+    ]);
+    const requesterName = requester?.fullName?.trim() || "Un étudiant";
+    for (const owner of owners) {
+      void createNotificationBestEffort({
+        userId: owner.userId,
+        category: "social",
+        title: "Nouvelle demande d'adhésion",
+        body: `${requesterName} souhaite rejoindre « ${group.name} ».`,
+      });
+    }
+
     res.status(202).json({ status: "requested" });
   } catch (err) {
     next(err);
@@ -298,8 +316,7 @@ async function leaveGroup(req: Request, res: Response, next: NextFunction) {
 // DELETE /api/groups/:id — owner only; hard delete (cascades all children).
 async function deleteGroup(req: Request, res: Response, next: NextFunction) {
   try {
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth!.userId);
-    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId, viewerUniversityId);
+    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     requireGroupOwner(group);
     await prisma.studyGroup.delete({ where: { id: group.id } });
     res.json({ deleted: true });
@@ -310,8 +327,7 @@ async function deleteGroup(req: Request, res: Response, next: NextFunction) {
 
 async function listMembers(req: Request, res: Response, next: NextFunction) {
   try {
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth!.userId);
-    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId, viewerUniversityId);
+    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     requireMembership(group);
     const members = await prisma.groupMember.findMany({
       where: { groupId: group.id },
@@ -332,10 +348,36 @@ async function listMembers(req: Request, res: Response, next: NextFunction) {
   }
 }
 
+async function removeMember(req: Request, res: Response, next: NextFunction) {
+  try {
+    const actorId = req.auth!.userId;
+    const { id, memberId } = req.params as unknown as { id: string; memberId: string };
+    const group = await getGroupOrNotFound(id, actorId);
+    requireGroupOwner(group);
+    if (memberId === actorId) {
+      throw new ApiError(409, "CANNOT_REMOVE_OWNER", "The group owner cannot be removed.");
+    }
+    const target = await prisma.groupMember.findUnique({
+      where: { groupId_userId: { groupId: group.id, userId: memberId } },
+    });
+    if (!target) {
+      throw new ApiError(404, "NOT_A_MEMBER", "This user is not a member of the group.");
+    }
+    if (target.role === "owner") {
+      throw new ApiError(409, "CANNOT_REMOVE_OWNER", "The group owner cannot be removed.");
+    }
+    await prisma.groupMember.delete({
+      where: { groupId_userId: { groupId: group.id, userId: memberId } },
+    });
+    res.json({ removed: true });
+  } catch (err) {
+    next(err);
+  }
+}
+
 async function listJoinRequests(req: Request, res: Response, next: NextFunction) {
   try {
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth!.userId);
-    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId, viewerUniversityId);
+    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     requireGroupOwner(group);
     const requests = await prisma.groupJoinRequest.findMany({
       where: { groupId: group.id, status: "pending" },
@@ -359,8 +401,7 @@ async function decideJoinRequest(req: Request, res: Response, next: NextFunction
     const ownerUserId = req.auth!.userId;
     const { id, requesterId } = req.params as unknown as { id: string; requesterId: string };
     const body = req.body as { action: "approve" | "reject" };
-    const ownerViewerUniversityId = await resolveViewerUniversityId(prisma, ownerUserId);
-    const group = await getGroupOrNotFound(id, ownerUserId, ownerViewerUniversityId);
+    const group = await getGroupOrNotFound(id, ownerUserId);
     requireGroupOwner(group);
     const request = await prisma.groupJoinRequest.findUnique({
       where: { groupId_userId: { groupId: group.id, userId: requesterId } },
@@ -418,8 +459,7 @@ function serializeMessage(m: {
 
 async function listMessages(req: Request, res: Response, next: NextFunction) {
   try {
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth!.userId);
-    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId, viewerUniversityId);
+    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     requireMembership(group);
     const { after } = req.query as unknown as { after?: string };
     if (after) {
@@ -446,8 +486,7 @@ async function listMessages(req: Request, res: Response, next: NextFunction) {
 
 async function postMessage(req: Request, res: Response, next: NextFunction) {
   try {
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth!.userId);
-    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId, viewerUniversityId);
+    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     requireMembership(group);
     const { body } = req.body as { body: string };
     const message = await prisma.groupMessage.create({
@@ -462,8 +501,7 @@ async function postMessage(req: Request, res: Response, next: NextFunction) {
 
 async function listAnnouncements(req: Request, res: Response, next: NextFunction) {
   try {
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth!.userId);
-    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId, viewerUniversityId);
+    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     requireMembership(group);
     const rows = await prisma.groupAnnouncement.findMany({
       where: { groupId: group.id },
@@ -486,8 +524,7 @@ async function listAnnouncements(req: Request, res: Response, next: NextFunction
 
 async function postAnnouncement(req: Request, res: Response, next: NextFunction) {
   try {
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth!.userId);
-    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId, viewerUniversityId);
+    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     requireGroupOwner(group);
     const { title, body } = req.body as { title: string; body: string };
     const row = await prisma.groupAnnouncement.create({
@@ -506,10 +543,27 @@ async function postAnnouncement(req: Request, res: Response, next: NextFunction)
   }
 }
 
+async function deleteAnnouncement(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id, announcementId } = req.params as unknown as { id: string; announcementId: string };
+    const group = await getGroupOrNotFound(id, req.auth!.userId);
+    requireGroupOwner(group);
+    const announcement = await prisma.groupAnnouncement.findFirst({
+      where: { id: announcementId, groupId: group.id },
+    });
+    if (!announcement) {
+      throw new ApiError(404, "ANNOUNCEMENT_NOT_FOUND", "This announcement does not belong to the group.");
+    }
+    await prisma.groupAnnouncement.delete({ where: { id: announcement.id } });
+    res.json({ deleted: true });
+  } catch (err) {
+    next(err);
+  }
+}
+
 async function listAttachments(req: Request, res: Response, next: NextFunction) {
   try {
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth!.userId);
-    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId, viewerUniversityId);
+    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     requireMembership(group);
     const rows = await prisma.groupAttachment.findMany({
       where: { groupId: group.id },
@@ -533,8 +587,7 @@ async function listAttachments(req: Request, res: Response, next: NextFunction) 
 
 async function postAttachment(req: Request, res: Response, next: NextFunction) {
   try {
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth!.userId);
-    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId, viewerUniversityId);
+    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     requireMembership(group);
     const { title, url } = req.body as { title: string; url: string };
     const row = await prisma.groupAttachment.create({
@@ -548,8 +601,7 @@ async function postAttachment(req: Request, res: Response, next: NextFunction) {
 
 async function deleteAttachment(req: Request, res: Response, next: NextFunction) {
   try {
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth!.userId);
-    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId, viewerUniversityId);
+    const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     const membership = requireMembership(group);
     const { attachmentId } = req.params as unknown as { attachmentId: string };
     const attachment = await prisma.groupAttachment.findFirst({
@@ -572,6 +624,8 @@ async function deleteAttachment(req: Request, res: Response, next: NextFunction)
 
 const idParams = uuidParam("id");
 const requesterParams = z.object({ id: z.string().uuid(), requesterId: z.string().uuid() });
+const memberParams = z.object({ id: z.string().uuid(), memberId: z.string().uuid() });
+const announcementParams = z.object({ id: z.string().uuid(), announcementId: z.string().uuid() });
 const attachmentParams = z.object({ id: z.string().uuid(), attachmentId: z.string().uuid() });
 
 router.post("/", validateBody(createGroupBody), createGroup);
@@ -581,6 +635,7 @@ router.post("/:id/join", validateParams(idParams), joinGroup);
 router.post("/:id/leave", validateParams(idParams), leaveGroup);
 router.delete("/:id", validateParams(idParams), deleteGroup);
 router.get("/:id/members", validateParams(idParams), listMembers);
+router.delete("/:id/members/:memberId", validateParams(memberParams), removeMember);
 router.get("/:id/requests", validateParams(idParams), listJoinRequests);
 router.post(
   "/:id/requests/:requesterId/decide",
@@ -592,6 +647,7 @@ router.get("/:id/messages", validateParams(idParams), validateQuery(messagesQuer
 router.post("/:id/messages", validateParams(idParams), validateBody(messageBody), postMessage);
 router.get("/:id/announcements", validateParams(idParams), listAnnouncements);
 router.post("/:id/announcements", validateParams(idParams), validateBody(announcementBody), postAnnouncement);
+router.delete("/:id/announcements/:announcementId", validateParams(announcementParams), deleteAnnouncement);
 router.get("/:id/attachments", validateParams(idParams), listAttachments);
 router.post("/:id/attachments", validateParams(idParams), validateBody(attachmentBody), postAttachment);
 router.delete("/:id/attachments/:attachmentId", validateParams(attachmentParams), deleteAttachment);

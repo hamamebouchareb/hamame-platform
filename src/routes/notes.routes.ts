@@ -26,9 +26,21 @@ const noteTagsSchema = z.array(z.enum(NOTE_TAGS)).max(6);
 // here (that's a frontend concern, out of scope for this endpoint).
 function extractQuestionLabel(bodyRichtext: unknown): string {
   if (bodyRichtext && typeof bodyRichtext === "object") {
-    const text = (bodyRichtext as { text?: unknown }).text;
-    if (typeof text === "string" && text.trim().length > 0) {
-      return text.length > NOTE_LABEL_MAX_LENGTH ? `${text.slice(0, NOTE_LABEL_MAX_LENGTH)}…` : text;
+    const record = bodyRichtext as { blocks?: Array<{ text?: unknown }>; text?: unknown };
+    let raw = "";
+    if (Array.isArray(record.blocks)) {
+      raw = record.blocks
+        .map((block) => (typeof block?.text === "string" ? block.text : ""))
+        .filter((part) => part.length > 0)
+        .join(" ");
+    } else if (typeof record.text === "string") {
+      raw = record.text;
+    }
+    const normalized = raw.replace(/\s+/g, " ").trim();
+    if (normalized.length > 0) {
+      return normalized.length > NOTE_LABEL_MAX_LENGTH
+        ? `${normalized.slice(0, NOTE_LABEL_MAX_LENGTH)}…`
+        : normalized;
     }
   }
   return "Question";
@@ -119,7 +131,14 @@ async function createNote(req: Request, res: Response, next: NextFunction) {
     >;
 
     if (questionId) {
-      const question = await prisma.question.findUnique({ where: { id: questionId }, select: { id: true } });
+      const question = await prisma.question.findFirst({
+        where: {
+          id: questionId,
+          status: "approved",
+          unit: { module: { year: { faculty: { rolloutStatus: { in: ["beta", "live"] } } } } },
+        },
+        select: { id: true },
+      });
       if (!question) {
         throw new ApiError(404, "QUESTION_NOT_FOUND", "No question exists with this id.");
       }

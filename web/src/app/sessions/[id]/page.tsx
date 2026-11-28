@@ -7,7 +7,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { extractParagraphs } from "@/lib/richtext";
-import { ConfirmDialog, EnqueueReviewButton, LoadingSkeleton, Modal, QuestionCard, StudyTimer } from "@/components";
+import { ConfirmDialog, EnqueueReviewButton, LoadingSkeleton, Modal, NoteComposer, QuestionCard, StudyTimer } from "@/components";
 import { Icon } from "@/components/Icon";
 import { useToast } from "@/components/Toast";
 import type { AnswerAttemptResponse, AnswerStatsResponse, SessionDetail, SessionQuestionEntry } from "@/lib/types";
@@ -794,6 +794,7 @@ export default function SessionQuestionPage() {
             />
             <div className="mt-3 flex flex-wrap items-start gap-3">
               <EnqueueReviewButton questionId={currentEntry.question.id} />
+              <NoteComposer questionId={currentEntry.question.id} />
               {session.mode === "practice" ? (
                 <div className="min-w-[14rem] flex-1">
                   <StudyTimer embedded />
