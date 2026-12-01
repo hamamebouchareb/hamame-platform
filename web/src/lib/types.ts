@@ -566,6 +566,7 @@ export interface ReviewSettings {
 export interface FriendSummary {
   id: string;
   fullName: string;
+  profilePhotoUrl?: string | null;
 }
 
 // Server-derived relationship in GET /api/users/search rows. WHY (bug fix):
@@ -580,6 +581,7 @@ export type SearchRelationship = "none" | "friend" | "pending_sent" | "pending_r
 export interface UserSearchResult {
   id: string;
   fullName: string | null;
+  profilePhotoUrl?: string | null;
   relationship: SearchRelationship;
 }
 

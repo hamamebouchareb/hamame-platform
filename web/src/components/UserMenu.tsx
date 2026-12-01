@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AuthUser } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { cx } from "@/lib/cx";
+import { UserAvatar } from "@/components/UserAvatar";
 
 export interface UserMenuLink {
   href: string;
@@ -15,13 +16,6 @@ export interface UserMenuProps {
   user: AuthUser;
   onLogout: () => void;
   links?: UserMenuLink[];
-}
-
-function initials(fullName: string): string {
-  const parts = fullName.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "?";
-  if (parts.length === 1) return parts[0].slice(0, 1).toUpperCase();
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
 const menuItemBase =
@@ -63,14 +57,12 @@ export function UserMenu({ user, onLogout, links = [] }: UserMenuProps) {
         onClick={() => setOpen((prev) => !prev)}
         className="inline-flex min-h-touch-target min-w-touch-target items-center justify-center gap-2 rounded-pill border border-border bg-surface-1 px-3 text-body font-medium text-text-primary transition hover:border-border-strong hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:bg-surface-2"
       >
-        <span className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-pill bg-accent-primary font-display text-caption font-bold text-on-accent" aria-hidden>
-          {user.profilePhotoUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={user.profilePhotoUrl} alt="" className="h-full w-full object-cover" />
-          ) : (
-            initials(user.fullName)
-          )}
-        </span>
+        <UserAvatar
+          name={user.fullName}
+          seed={user.id}
+          photoUrl={user.profilePhotoUrl}
+          size={28}
+        />
         <span className="hidden max-w-[10rem] truncate sm:inline">{user.fullName}</span>
         <svg viewBox="0 0 20 20" className={cx("h-4 w-4 text-text-tertiary transition", open && "rotate-180")} fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
           <path d="M6 8l4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />

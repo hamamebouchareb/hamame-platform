@@ -119,8 +119,8 @@ async function listConversations(req: Request, res: Response, next: NextFunction
       skip: (page - 1) * limit,
       take: limit,
       include: {
-        userA: { select: { id: true, fullName: true, lastActiveAt: true } },
-        userB: { select: { id: true, fullName: true, lastActiveAt: true } },
+        userA: { select: { id: true, fullName: true, profilePhotoUrl: true, lastActiveAt: true } },
+        userB: { select: { id: true, fullName: true, profilePhotoUrl: true, lastActiveAt: true } },
         messages: { orderBy: { createdAt: "desc" }, take: 1, select: { body: true, senderId: true, createdAt: true } },
       },
     });
@@ -145,7 +145,12 @@ async function listConversations(req: Request, res: Response, next: NextFunction
         const last = c.messages[0] ?? null;
         return {
           id: c.id,
-          otherUser: { id: other.id, fullName: other.fullName, online: isOnline(other.lastActiveAt) },
+          otherUser: {
+            id: other.id,
+            fullName: other.fullName,
+            profilePhotoUrl: other.profilePhotoUrl,
+            online: isOnline(other.lastActiveAt),
+          },
           lastMessage: last ? { body: last.body, fromMe: last.senderId === me, createdAt: last.createdAt } : null,
           unreadCount: unreadByConversation.get(c.id) ?? 0,
           lastMessageAt: c.lastMessageAt,

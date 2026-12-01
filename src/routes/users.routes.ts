@@ -7,6 +7,7 @@ import { invalidateAccountState, requireAuth } from "../middleware/auth";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { uuidParam } from "../lib/common-schemas";
+import { profilePhotoUrlSchema } from "../lib/avatar";
 import { buildProgressSummary } from "./progress.routes";
 
 // docs/hamame_api_contract.md — "Auth & Account" section (profile-related endpoints).
@@ -91,7 +92,7 @@ async function searchUsers(req: Request, res: Response, next: NextFunction) {
         status: { not: "deleted" },
         OR: [{ email: q }, { fullName: { startsWith: q, mode: "insensitive" } }],
       },
-      select: { id: true, fullName: true },
+      select: { id: true, fullName: true, profilePhotoUrl: true },
       take: 10,
     });
 
@@ -128,6 +129,7 @@ async function searchUsers(req: Request, res: Response, next: NextFunction) {
       users: users.map((user) => ({
         id: user.id,
         fullName: user.fullName,
+        profilePhotoUrl: user.profilePhotoUrl,
         relationship: relationships.get(user.id) ?? "none",
       })),
     });
@@ -241,7 +243,7 @@ const updateProfileSchema = z.object({
   university: z.string().min(1).nullable().optional(),
   universityId: z.string().uuid().nullable().optional(),
   wilaya: z.string().min(1).nullable().optional(),
-  profilePhotoUrl: z.string().url().nullable().optional(),
+  profilePhotoUrl: profilePhotoUrlSchema,
 });
 
 async function updateCurrentProfile(req: Request, res: Response, next: NextFunction) {

@@ -6,7 +6,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { apiFetch, ApiError } from "@/lib/api";
-import { ConfirmDialog, EmptyState, LoadingSkeleton, PageShell } from "@/components";
+import { ConfirmDialog, EmptyState, LoadingSkeleton, PageShell, UserAvatar } from "@/components";
 import { cx } from "@/lib/cx";
 
 // ---------------------------------------------------------------------------
@@ -58,6 +58,7 @@ interface MemberRow {
   role: string;
   joinedAt: string;
   fullName: string | null;
+  profilePhotoUrl?: string | null;
 }
 
 interface JoinRequestRow {
@@ -920,7 +921,15 @@ export default function GroupsPage() {
                     <ul className="divide-y divide-border rounded-2xl border border-border bg-surface-1">
                       {members.map((m) => (
                         <li key={m.userId} className="px-4 py-3 flex items-center justify-between gap-3 text-sm">
-                          <span className="text-text-primary">{m.fullName ?? m.userId}</span>
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <UserAvatar
+                              name={m.fullName}
+                              seed={m.userId}
+                              photoUrl={m.profilePhotoUrl}
+                              size={28}
+                            />
+                            <span className="truncate text-text-primary">{m.fullName ?? m.userId}</span>
+                          </div>
                           <div className="flex items-center gap-2">
                             <span className="text-xs text-text-tertiary">
                               {m.role === "owner" ? t("grp.roleOwner") : t("grp.roleMember")}

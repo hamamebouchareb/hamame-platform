@@ -56,7 +56,12 @@ function ConversationRow({
       className="flex w-full items-center gap-3 rounded-control px-2 py-2 text-left transition hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
     >
       <span className="relative shrink-0">
-        <UserAvatar name={conversation.otherUser.fullName} seed={conversation.otherUser.id} size={40} />
+        <UserAvatar
+          name={conversation.otherUser.fullName}
+          seed={conversation.otherUser.id}
+          photoUrl={conversation.otherUser.profilePhotoUrl}
+          size={40}
+        />
         <PresenceDot online={conversation.otherUser.online} />
         {unread ? (
           <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-pill bg-accent-primary ring-2 ring-surface-1" />
@@ -193,7 +198,12 @@ function MiniChat({
         className="flex h-11 cursor-pointer items-center gap-2 rounded-t-card border border-border bg-surface-1 px-2.5 shadow-card transition hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
       >
         <span className="relative shrink-0">
-          <UserAvatar name={conversation.otherUser.fullName} seed={conversation.otherUser.id} size={26} />
+          <UserAvatar
+            name={conversation.otherUser.fullName}
+            seed={conversation.otherUser.id}
+            photoUrl={conversation.otherUser.profilePhotoUrl}
+            size={26}
+          />
           <PresenceDot online={conversation.otherUser.online} />
         </span>
         <span className="max-w-32 truncate text-caption font-semibold text-text-primary">
@@ -226,7 +236,12 @@ function MiniChat({
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
         <span className="relative shrink-0">
-          <UserAvatar name={conversation.otherUser.fullName} seed={conversation.otherUser.id} size={28} />
+          <UserAvatar
+            name={conversation.otherUser.fullName}
+            seed={conversation.otherUser.id}
+            photoUrl={conversation.otherUser.profilePhotoUrl}
+            size={28}
+          />
           <PresenceDot online={conversation.otherUser.online} />
         </span>
         <p className="min-w-0 flex-1 truncate text-body font-semibold leading-5 text-text-primary">

@@ -5,20 +5,13 @@ import { useParams, useRouter } from "next/navigation";
 import { useLanguage } from "@/context/LanguageContext";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { apiFetch, ApiError } from "@/lib/api";
-import { EmptyState, LoadingSkeleton, MetricCard, PageShell } from "@/components";
+import { EmptyState, LoadingSkeleton, MetricCard, PageShell, UserAvatar } from "@/components";
 import type { FriendProfile } from "@/lib/types";
 
 // Param hygiene: a malformed id never reaches the API — it resolves to the
 // same "not found" state as an unknown UUID (the server would 400 it, but a
 // bogus link should fail client-side without a round-trip).
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "?";
-  if (parts.length === 1) return parts[0].slice(0, 1).toUpperCase();
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-}
 
 // Failure modes carry their OWN typed copy (fr/en), keyed off the API's error
 // vocabulary — the same convention as every other error state driven by ApiError.
@@ -177,14 +170,12 @@ export default function FriendProfilePage() {
           {/* Identity card — avatar + name + curriculum/wilaya line. */}
           <section aria-label={title} className="mt-section-gap">
             <div className="flex items-center gap-4 rounded-card-lg bg-surface-1 p-card-padding shadow-card">
-              <span className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-pill bg-surface-3 font-display text-h2 font-bold text-accent-soft" aria-hidden>
-                {profile.user.profilePhotoUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={profile.user.profilePhotoUrl} alt="" className="h-full w-full object-cover" />
-                ) : (
-                  initials(profile.user.fullName ?? "?")
-                )}
-              </span>
+              <UserAvatar
+                name={profile.user.fullName}
+                seed={profile.user.id}
+                photoUrl={profile.user.profilePhotoUrl}
+                size={64}
+              />
               <div className="min-w-0">
                 <p className="truncate font-display text-h2 font-semibold text-text-primary">
                   {profile.user.fullName ?? "—"}

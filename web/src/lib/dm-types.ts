@@ -4,7 +4,12 @@
 
 export interface ConversationSummary {
   id: string;
-  otherUser: { id: string; fullName: string | null; online?: boolean };
+  otherUser: {
+    id: string;
+    fullName: string | null;
+    profilePhotoUrl?: string | null;
+    online?: boolean;
+  };
   lastMessage: { body: string; fromMe: boolean; createdAt: string } | null;
   unreadCount: number;
   lastMessageAt: string;

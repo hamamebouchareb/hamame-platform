@@ -8,7 +8,8 @@ import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { cx } from "@/lib/cx";
-import { Button, Card, ErrorState, Input, LoadingSkeleton, PageShell } from "@/components";
+import { Button, Card, ErrorState, Input, LoadingSkeleton, PageShell, UserAvatar } from "@/components";
+import { AVATAR_COLORS, buildAvatarPreset } from "@/components/UserAvatar";
 import type { Faculty, Year } from "@/lib/types";
 
 type Track = "medecine" | "dentaire" | "pharmacie";
@@ -21,20 +22,8 @@ const TRACKS: { id: Track; labelKey: "onboard.trackMed" | "onboard.trackDent" | 
 
 const SKIP_KEY = "hamame_onboarding_skip";
 
-// DiceBear initials presets (external avatar renderer — no upload backend;
-// seed carries the display name). Version-pinned URL shape.
-const AVATAR_BGS = ["2563eb", "7c3aed", "5b54e8", "0d9488", "db2777", "ea580c"];
-
-function avatarUrl(seed: string, bg: string): string {
-  return `https://api.dicebear.com/9.x/initials/svg?seed=${encodeURIComponent(seed)}&backgroundColor=${bg}`;
-}
-
-function initialsOf(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "?";
-  if (parts.length === 1) return parts[0].slice(0, 1).toUpperCase();
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-}
+// Local avatar presets (zero external CDN dependency).
+const AVATAR_PRESETS = AVATAR_COLORS.slice(0, 6).map((c) => buildAvatarPreset("initials", c.id));
 
 export default function BienvenuePage() {
   const router = useRouter();
@@ -268,22 +257,12 @@ export default function BienvenuePage() {
             <p className="mt-1 text-body text-text-secondary">{t("onboard.profileSub")}</p>
             <Card className="mt-4">
               <div className="flex items-center gap-4">
-                {photoUrl.trim() ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={photoUrl.trim()}
-                    alt=""
-                    className="h-16 w-16 shrink-0 rounded-pill bg-surface-3 object-cover"
-                    onError={() => setPhotoUrl("")}
-                  />
-                ) : (
-                  <span
-                    aria-hidden
-                    className="flex h-16 w-16 shrink-0 items-center justify-center rounded-pill bg-accent-primary font-display text-h2 font-bold text-on-accent"
-                  >
-                    {initialsOf(seed)}
-                  </span>
-                )}
+                <UserAvatar
+                  name={fullName.trim() || seed}
+                  seed={user?.id ?? seed}
+                  photoUrl={photoUrl.trim() || null}
+                  size={64}
+                />
                 <div className="min-w-0">
                   <p className="truncate font-display text-h3 font-semibold text-text-primary">
                     {fullName.trim() || seed}
@@ -291,23 +270,26 @@ export default function BienvenuePage() {
                 </div>
               </div>
               <div className="mt-4 grid grid-cols-3 gap-2" role="group" aria-label={t("onboard.profileTitle")}>
-                {AVATAR_BGS.map((bg) => {
-                  const url = avatarUrl(seed, bg);
-                  const active = photoUrl.trim() === url;
+                {AVATAR_PRESETS.map((preset) => {
+                  const active = photoUrl.trim() === preset;
                   return (
                     <button
-                      key={bg}
+                      key={preset}
                       type="button"
-                      onClick={() => setPhotoUrl(url)}
+                      onClick={() => setPhotoUrl(preset)}
                       aria-pressed={active}
-                      aria-label={url}
+                      aria-label={preset}
                       className={cx(
                         "flex min-h-touch-target items-center justify-center rounded-control border transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                        active ? "border-accent-primary" : "border-border hover:bg-surface-2"
+                        active ? "border-accent-primary bg-accent-muted" : "border-border hover:bg-surface-2"
                       )}
                     >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={url} alt="" className="h-10 w-10 rounded-pill" loading="lazy" />
+                      <UserAvatar
+                        name={fullName.trim() || seed}
+                        seed={user?.id ?? seed}
+                        photoUrl={preset}
+                        size={40}
+                      />
                     </button>
                   );
                 })}

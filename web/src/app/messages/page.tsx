@@ -462,7 +462,12 @@ export default function MessagesPage() {
                     )}
                   >
                     <span className="relative shrink-0">
-                      <UserAvatar name={conversation.otherUser.fullName} seed={conversation.otherUser.id} size={44} />
+                      <UserAvatar
+                        name={conversation.otherUser.fullName}
+                        seed={conversation.otherUser.id}
+                        photoUrl={conversation.otherUser.profilePhotoUrl}
+                        size={44}
+                      />
                       <PresenceDot online={conversation.otherUser.online} />
                       {unread ? (
                         <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-pill bg-accent-primary ring-2 ring-surface-1" />
@@ -523,6 +528,7 @@ export default function MessagesPage() {
                         <UserAvatar
                           name={selectedConversation.otherUser.fullName}
                           seed={selectedConversation.otherUser.id}
+                          photoUrl={selectedConversation.otherUser.profilePhotoUrl}
                           size={40}
                         />
                         <PresenceDot online={selectedConversation.otherUser.online} />

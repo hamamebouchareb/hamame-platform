@@ -8,7 +8,18 @@ import { useLanguage } from "@/context/LanguageContext";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
-import { AppHeader, BadgeShelf, ButtonLink, EmptyState, Footer, MetricCard } from "@/components";
+import {
+  AppHeader,
+  AvatarPickerModal,
+  BadgeShelf,
+  Button,
+  ButtonLink,
+  EmptyState,
+  Footer,
+  MetricCard,
+  UserAvatar,
+} from "@/components";
+import { avatarBannerGradient } from "@/components/UserAvatar";
 import type { EarnedBadge } from "@/components";
 import { Icon } from "@/components/Icon";
 import { LoadingSkeleton } from "@/components/LoadingSkeleton";
@@ -20,13 +31,6 @@ import type {
   Subscription,
   UserSearchResult,
 } from "@/lib/types";
-
-function initials(fullName: string): string {
-  const parts = fullName.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "?";
-  if (parts.length === 1) return parts[0].slice(0, 1).toUpperCase();
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-}
 
 function subscriptionStatusLabel(
   sub: Subscription | null,
@@ -119,6 +123,9 @@ export default function ProfilePage() {
   const [userSearched, setUserSearched] = useState(false);
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [friendActionError, setFriendActionError] = useState<string | null>(null);
+  const [requestError, setRequestError] = useState<string | null>(null);
+  const [avatarOpen, setAvatarOpen] = useState(false);
+  const findFriendsRef = useRef<HTMLInputElement | null>(null);
 
   // The query as SUBMITTED (not the live input value): convergence below must
   // re-run exactly the search that is on screen, even if the user kept typing.
@@ -194,6 +201,7 @@ export default function ProfilePage() {
 
   async function handleSendRequest(targetId: string) {
     setSendingId(targetId);
+    setRequestError(null);
     try {
       await apiFetch("/friends", {
         method: "POST",
@@ -205,9 +213,8 @@ export default function ProfilePage() {
       setUserResults((prev) =>
         prev.map((row) => (row.id === targetId ? { ...row, relationship: "pending_sent" as const } : row))
       );
-    } catch {
-      // Row-level failure: the button simply stays actionable. A global banner
-      // would punish the whole section for one row's failed POST.
+    } catch (err) {
+      setRequestError(err instanceof ApiError ? err.message : t("profile.friendActionError"));
     } finally {
       setSendingId(null);
     }
@@ -218,15 +225,15 @@ export default function ProfilePage() {
   // alike and a caught-up chip can never claim an unaccepted request.
   async function handleAcceptRequest(targetId: string) {
     setSendingId(targetId);
+    setRequestError(null);
     try {
       await apiFetch(`/friends/${targetId}/accept`, { method: "POST" });
       setUserResults((prev) =>
         prev.map((row) => (row.id === targetId ? { ...row, relationship: "friend" as const } : row))
       );
       friendsData.refetch();
-    } catch {
-      // Row-level failure keeps the chip as-is; the dashboard's incoming
-      // list remains the fallback place to act on the request.
+    } catch (err) {
+      setRequestError(err instanceof ApiError ? err.message : t("profile.friendActionError"));
     } finally {
       setSendingId(null);
     }
@@ -269,97 +276,111 @@ export default function ProfilePage() {
             A3-REDO preview (profile hero only): band mirrors MedSparkDZ's
             measured 96px cover using the approved Blue→Violet stops; avatar
             pulled up to overlap it. Decorative band is aria-hidden. */}
-        <section aria-label={t("profile.aria")} className="overflow-hidden rounded-card-lg bg-surface-1 shadow-card">
+        <section aria-label={t("profile.aria")} className="overflow-hidden rounded-card-lg border border-border bg-surface-1 shadow-card">
           <div
             aria-hidden
-            className="h-24"
+            className="h-28"
             style={{
-              backgroundImage:
-                "linear-gradient(to right, var(--color-accent-primary), var(--color-accent-library), var(--color-accent-secondary))",
+              backgroundImage: avatarBannerGradient(user.profilePhotoUrl),
             }}
           />
-          <div className="flex flex-col items-center gap-6 p-card-padding sm:flex-row sm:items-start">
-          {/* Avatar + identity (avatar overlaps the band above) */}
-          <div className="-mt-14 flex flex-col items-center gap-3 sm:items-start">
-            <span className="flex h-20 w-20 items-center justify-center rounded-pill bg-accent-primary font-display text-h1 font-bold text-on-accent">
-              {initials(user.fullName)}
-            </span>
-            <div className="text-center sm:text-left">
-              <h1 className="font-display text-h2 font-bold text-text-primary sm:text-h1">{user.fullName}</h1>
-              {user.email ? <p className="mt-0.5 text-meta text-text-secondary">{user.email}</p> : null}
-              {user.phone ? <p className="mt-0.5 text-meta text-text-tertiary">{user.phone}</p> : null}
-              <div className="mt-2 flex flex-wrap items-center justify-center gap-2 sm:justify-start">
-                {facultyName ? (
-                    <span className="rounded-pill border border-accent-library/40 bg-accent-library/15 px-2.5 py-0.5 text-caption font-medium text-accent-soft">
-                    {facultyName}
-                  </span>
-                ) : null}
-                {yearLabel ? (
-                    <span className="rounded-pill border border-accent-suivi/40 bg-accent-suivi/15 px-2.5 py-0.5 text-caption font-medium text-accent-soft">
-                    {yearLabel}
-                  </span>
-                ) : null}
-                {user.wilaya ? (
-                  <span className="rounded-pill border border-border bg-surface-3 px-2.5 py-0.5 text-caption font-medium text-text-secondary">
-                    {user.wilaya}
-                  </span>
-                ) : null}
-                <span className="rounded-pill border border-border bg-surface-3 px-2.5 py-0.5 text-caption font-medium text-text-secondary">
-                  {isStaff
-                    ? `${t("premium.adminPlan")} · ${t("premium.adminAll")}`
-                    : subscriptionStatusLabel(subscription.data?.subscription ?? null, t)}
-                </span>
+          <div className="space-y-6 p-card-padding">
+            {/* Top row: overlapping avatar + identity + action buttons */}
+            <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-end sm:justify-between">
+              <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-end">
+                <div className="-mt-16 shrink-0">
+                  <UserAvatar
+                    name={user.fullName}
+                    seed={user.id}
+                    photoUrl={user.profilePhotoUrl}
+                    size={88}
+                    className="ring-4 ring-surface-1 shadow-md"
+                  />
+                </div>
+                <div className="min-w-0 text-center sm:text-left">
+                  <h1 className="font-display text-h2 font-bold text-text-primary sm:text-h1">
+                    {user.fullName || "—"}
+                  </h1>
+                  {user.email ? <p className="mt-0.5 text-meta text-text-secondary">{user.email}</p> : null}
+                  {user.phone ? <p className="mt-0.5 text-meta text-text-tertiary">{user.phone}</p> : null}
+                  <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2 sm:justify-start">
+                    {facultyName ? (
+                      <span className="rounded-pill border border-accent-library/35 bg-accent-library/12 px-2.5 py-0.5 text-caption font-medium text-accent-library">
+                        {facultyName}
+                      </span>
+                    ) : null}
+                    {yearLabel ? (
+                      <span className="rounded-pill border border-accent-suivi/35 bg-accent-suivi/12 px-2.5 py-0.5 text-caption font-medium text-accent-suivi">
+                        {yearLabel}
+                      </span>
+                    ) : null}
+                    {user.wilaya ? (
+                      <span className="rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-caption font-medium text-text-secondary">
+                        {user.wilaya}
+                      </span>
+                    ) : null}
+                    <span className="rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-caption font-medium text-text-secondary">
+                      {isStaff
+                        ? `${t("premium.adminPlan")} · ${t("premium.adminAll")}`
+                        : subscriptionStatusLabel(subscription.data?.subscription ?? null, t)}
+                    </span>
+                  </div>
+                </div>
               </div>
-              {/* Editing lives on /settings (the one personal-info form); the hero
-                  previously had no edit affordance at all, which read as
-                  "everything here is fixed". Same outline shape as everywhere. */}
-              <ButtonLink href="/settings" variant="outline" size="sm" className="mt-3">
-                {t("profile.editProfile")}
-              </ButtonLink>
-            </div>
-          </div>
 
-          {/* Metrics row */}
-          <div className="grid w-full grid-cols-2 gap-3 sm:ml-auto sm:w-auto sm:grid-cols-3 lg:grid-cols-5">
-            <MetricCard
-              label={t("profile.streak")}
-              value={streak.data?.streak.currentStreakDays ?? 0}
-              subtitle={t("profile.streakBest", { n: streak.data?.streak.longestStreakDays ?? 0 })}
-              loading={streak.isLoading}
-              tone="primary"
-            />
-            <MetricCard
-              label={t("suivi.accuracy")}
-              value={overallAccuracy !== null ? `${overallAccuracy}%` : "—"}
-              subtitle={t("suivi.accuracySubtitle")}
-              loading={qcmStats.isLoading}
-              tone="suivi"
-            />
-            <MetricCard
-              label={t("suivi.avgScore")}
-              value={
-                progress.data?.averageScore !== null && progress.data?.averageScore !== undefined
-                  ? `${progress.data.averageScore}%`
-                  : "—"
-              }
-              subtitle={t("suivi.avgScoreSubtitle")}
-              loading={progress.isLoading}
-              tone="qcm"
-            />
-            <MetricCard
-              label={t("profile.readiness")}
-              value={readinessData ? readinessData.score : "—"}
-              subtitle="/100"
-              loading={readiness.isLoading}
-              tone={readinessData && readinessData.score !== null && readinessData.score >= 70 ? "success" : "primary"}
-            />
-            {/* P16 rank colocation: cohort rank beside the other headline stats.
-                Skipped silently when the profile has no faculty/year (same
-                graceful-omit convention as the faculty/year pills above). */}
-            {user.facultyId && user.yearId ? (
-              <RankMetricCard facultyId={user.facultyId} yearId={user.yearId} fullName={user.fullName} />
-            ) : null}
-          </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-end shrink-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setAvatarOpen(true)}
+                >
+                  {t("avatar.editButton")}
+                </Button>
+                <ButtonLink href="/settings" variant="outline" size="sm">
+                  {t("profile.editProfile")}
+                </ButtonLink>
+              </div>
+            </div>
+
+            {/* Bottom row: full-width headline KPIs */}
+            <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              <MetricCard
+                label={t("profile.streak")}
+                value={streak.data?.streak.currentStreakDays ?? 0}
+                subtitle={t("profile.streakBest", { n: streak.data?.streak.longestStreakDays ?? 0 })}
+                loading={streak.isLoading}
+                tone="primary"
+              />
+              <MetricCard
+                label={t("suivi.accuracy")}
+                value={overallAccuracy !== null ? `${overallAccuracy}%` : "—"}
+                subtitle={t("suivi.accuracySubtitle")}
+                loading={qcmStats.isLoading}
+                tone="suivi"
+              />
+              <MetricCard
+                label={t("suivi.avgScore")}
+                value={
+                  progress.data?.averageScore !== null && progress.data?.averageScore !== undefined
+                    ? `${progress.data.averageScore}%`
+                    : "—"
+                }
+                subtitle={t("suivi.avgScoreSubtitle")}
+                loading={progress.isLoading}
+                tone="qcm"
+              />
+              <MetricCard
+                label={t("profile.readiness")}
+                value={readinessData ? readinessData.score : "—"}
+                subtitle="/100"
+                loading={readiness.isLoading}
+                tone={readinessData && readinessData.score !== null && readinessData.score >= 70 ? "success" : "primary"}
+              />
+              {user.facultyId && user.yearId ? (
+                <RankMetricCard facultyId={user.facultyId} yearId={user.yearId} fullName={user.fullName ?? ""} />
+              ) : null}
+            </div>
           </div>
         </section>
 
@@ -403,7 +424,7 @@ export default function ProfilePage() {
               <EmptyState
                 title={t("dashboard.noFriends")}
                 description={t("profile.noFriendsDesc")}
-                action={{ label: t("classement.backToDashboard"), href: "/dashboard" }}
+                action={{ label: t("profile.findBtn"), onClick: () => findFriendsRef.current?.focus() }}
               />
             </div>
           ) : filteredFriends.length === 0 ? (
@@ -421,9 +442,12 @@ export default function ProfilePage() {
                     title={t("friends.viewProfile")}
                     className="flex min-w-0 flex-1 items-center gap-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                   >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-pill bg-surface-3 font-display text-caption font-bold text-accent-soft" aria-hidden>
-                      {initials(friend.fullName ?? "")}
-                    </span>
+                    <UserAvatar
+                      name={friend.fullName}
+                      seed={friend.id}
+                      photoUrl={friend.profilePhotoUrl}
+                      size={32}
+                    />
                     <span className="truncate text-body font-medium text-text-primary">{friend.fullName}</span>
                   </Link>
                   <button
@@ -449,6 +473,7 @@ export default function ProfilePage() {
             </p>
             <div className="mt-2 flex gap-2">
               <input
+                ref={findFriendsRef}
                 id="find-friends"
                 type="search"
                 value={userQuery}
@@ -470,6 +495,11 @@ export default function ProfilePage() {
                 {userSearchError}
               </p>
             ) : null}
+            {requestError ? (
+              <p role="alert" className="mt-2 text-meta text-danger">
+                {requestError}
+              </p>
+            ) : null}
             {userSearched && !userSearching && !userSearchError ? (
               userResults.length === 0 ? (
                 <p className="mt-2 text-meta text-text-tertiary">{t("profile.noUsers")}</p>
@@ -480,9 +510,12 @@ export default function ProfilePage() {
                       key={result.id}
                       className="flex min-h-touch-target items-center gap-3 rounded-control border border-border bg-surface-2 px-3 py-2"
                     >
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-pill bg-surface-3 font-display text-caption font-bold text-accent-soft" aria-hidden>
-                        {initials(result.fullName ?? "?")}
-                      </span>
+                      <UserAvatar
+                        name={result.fullName}
+                        seed={result.id}
+                        photoUrl={result.profilePhotoUrl}
+                        size={32}
+                      />
                       <p className="min-w-0 flex-1 truncate text-body font-medium text-text-primary">
                         {result.fullName ?? "—"}
                       </p>
@@ -495,7 +528,7 @@ export default function ProfilePage() {
                           type="button"
                           onClick={() => void handleAcceptRequest(result.id)}
                           disabled={sendingId === result.id}
-                          className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-control border border-accent-secondary/50 bg-accent-secondary/10 px-3 text-meta font-semibold text-accent-soft transition hover:bg-accent-secondary/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60"
+                          className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-control border border-accent-secondary/50 bg-accent-secondary/10 px-3 text-meta font-semibold text-accent-secondary transition hover:bg-accent-secondary/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60"
                         >
                           {sendingId === result.id ? "…" : t("friends.approve")}
                         </button>
@@ -528,24 +561,6 @@ export default function ProfilePage() {
               value={qcmStats.data?.sessionsCompleted ?? 0}
               subtitle={t("common.total")}
               loading={qcmStats.isLoading}
-              tone="qcm"
-            />
-            <MetricCard
-              label={t("suivi.accuracy")}
-              value={overallAccuracy !== null ? `${overallAccuracy}%` : "—"}
-              subtitle={t("profile.goodAnswers", { c: qcmStats.data?.correctCount ?? 0, g: gradedCount })}
-              loading={qcmStats.isLoading}
-              tone="suivi"
-            />
-            <MetricCard
-              label={t("suivi.avgScore")}
-              value={
-                progress.data?.averageScore !== null && progress.data?.averageScore !== undefined
-                  ? `${progress.data.averageScore}%`
-                  : "—"
-              }
-              subtitle={t("profile.perSession")}
-              loading={progress.isLoading}
               tone="qcm"
             />
             <MetricCard
@@ -598,6 +613,14 @@ export default function ProfilePage() {
           </div>
         </section>
       </main>
+
+      <AvatarPickerModal
+        open={avatarOpen}
+        onClose={() => setAvatarOpen(false)}
+        currentPhotoUrl={user.profilePhotoUrl}
+        userName={user.fullName}
+        userId={user.id}
+      />
 
       <Footer />
     </>

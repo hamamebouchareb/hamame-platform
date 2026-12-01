@@ -167,15 +167,20 @@ async function listFriends(req: Request, res: Response, next: NextFunction) {
         OR: [{ userIdA: me }, { userIdB: me }],
       },
       include: {
-        userA: { select: { id: true, fullName: true, lastActiveAt: true } },
-        userB: { select: { id: true, fullName: true, lastActiveAt: true } },
+        userA: { select: { id: true, fullName: true, profilePhotoUrl: true, lastActiveAt: true } },
+        userB: { select: { id: true, fullName: true, profilePhotoUrl: true, lastActiveAt: true } },
       },
     });
 
     res.status(200).json({
       friends: friendships.map((row) => {
         const other = row.userIdA === me ? row.userB : row.userA;
-        return { id: other.id, fullName: other.fullName, online: isOnline(other.lastActiveAt) };
+        return {
+          id: other.id,
+          fullName: other.fullName,
+          profilePhotoUrl: other.profilePhotoUrl,
+          online: isOnline(other.lastActiveAt),
+        };
       }),
     });
   } catch (err) {

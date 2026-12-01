@@ -10,7 +10,7 @@ import { apiFetch, ApiError } from "@/lib/api";
 import { useApiResource } from "@/lib/useApiResource";
 import { usePushSubscription } from "@/lib/usePushSubscription";
 import { useToast } from "@/components/Toast";
-import { Button, Card, ErrorState, Input, LanguageToggle, LoadingSkeleton, PageShell, PrimaryTabs, Select } from "@/components";
+import { AvatarPickerPanel, Button, Card, ErrorState, Input, LanguageToggle, LoadingSkeleton, PageShell, PrimaryTabs, Select } from "@/components";
 import type { PushPreferences } from "@/lib/types";
 import { WILAYAS } from "@/lib/wilayas";
 
@@ -339,6 +339,19 @@ export default function SettingsPage() {
       {(authed) => (
       <>
         <div className="mt-section-gap grid gap-section-gap lg:grid-cols-2">
+          {/* ── Avatar customization card ── */}
+          <Card as="section" aria-label={t("avatar.modalTitle")} className="lg:col-span-2">
+            <h2 className="font-display text-h2 font-semibold text-text-primary">{t("avatar.modalTitle")}</h2>
+            <div className="mt-4">
+              <AvatarPickerPanel
+                currentPhotoUrl={authed.profilePhotoUrl}
+                userName={authed.fullName}
+                userId={authed.id}
+                compact
+              />
+            </div>
+          </Card>
+
           {/* ── Personal info card ── */}
           <Card as="section" aria-label={t("settings.personalInfo")}>
             <h2 className="font-display text-h2 font-semibold text-text-primary">{t("settings.personalInfo")}</h2>
