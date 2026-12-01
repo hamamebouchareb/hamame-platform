@@ -17,14 +17,33 @@ const fraunces = Fraunces({
 });
 
 export const metadata: Metadata = {
-  title: "Hamame",
+  metadataBase: new URL("https://hamame.app"),
+  title: {
+    default: "Hamame — Plateforme QCM Médecine & Résidanat Algérie",
+    template: "%s | Hamame",
+  },
   // Default locale is French (html lang="fr"); English copy lives beside it
   // wherever the object allows alternates. Per-locale titles would need
   // generateMetadata per route — LATER, not this change.
-  description: "Hamame — plateforme algérienne de préparation aux examens médicaux",
+  description:
+    "Plateforme algérienne de préparation aux examens médicaux, QCM et concours de Résidanat en médecine, pharmacie et médecine dentaire.",
+  keywords: [
+    "Hamame",
+    "QCM médecine Algérie",
+    "Résidanat Algérie",
+    "concours résidanat",
+    "externat médecine",
+    "médecine dentaire",
+    "pharmacie Algérie",
+  ],
+  alternates: {
+    canonical: "/",
+  },
   openGraph: {
-    title: "Hamame",
-    description: "Hamame — plateforme algérienne de préparation aux examens médicaux",
+    title: "Hamame — Plateforme QCM Médecine & Résidanat Algérie",
+    description:
+      "Plateforme algérienne de préparation aux examens médicaux, QCM et concours de Résidanat en médecine, pharmacie et médecine dentaire.",
+    url: "https://hamame.app",
     type: "website",
     siteName: "Hamame",
     locale: "fr_DZ",
@@ -32,8 +51,8 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary",
-    title: "Hamame",
-    description: "Hamame — Algerian medical exam prep platform",
+    title: "Hamame — Plateforme QCM Médecine & Résidanat Algérie",
+    description: "Hamame — Algerian medical & Résidanat exam prep platform",
   },
 };
 
