@@ -139,27 +139,28 @@ export function AppHeader({
   return (
     <>
     <header className="sticky top-0 z-20 border-b border-border bg-surface-1/95 backdrop-blur">
-      <div className="flex w-full items-center gap-2 px-card-padding py-2.5 lg:gap-3">
-        <BrandLockup href={brandHref} size={28} className="lg:hidden" />
-
-        {resolvedNav.length > 0 ? (
-          <button
-            ref={triggerRef}
-            type="button"
-            aria-label={drawerOpen ? t("nav.closeMenu") : t("nav.openMenu")}
-            aria-expanded={drawerOpen}
-            aria-controls="mobile-nav-drawer"
-            onClick={() => setDrawerOpen((prev) => !prev)}
-            className="inline-flex min-h-touch-target min-w-touch-target items-center justify-center rounded-pill text-text-secondary transition hover:bg-surface-2 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:hidden"
-          >
-            {drawerOpen ? <Icon name="close" size={20} /> : <Icon name="panelLeft" size={20} />}
-          </button>
-        ) : null}
+      <div className="flex w-full items-center justify-between gap-1.5 px-3 py-2.5 sm:px-card-padding lg:gap-3">
+        <div className="flex min-w-0 items-center gap-1 lg:hidden">
+          <BrandLockup href={brandHref} size={28} />
+          {resolvedNav.length > 0 ? (
+            <button
+              ref={triggerRef}
+              type="button"
+              aria-label={drawerOpen ? t("nav.closeMenu") : t("nav.openMenu")}
+              aria-expanded={drawerOpen}
+              aria-controls="mobile-nav-drawer"
+              onClick={() => setDrawerOpen((prev) => !prev)}
+              className="inline-flex min-h-touch-target min-w-touch-target shrink-0 items-center justify-center rounded-pill text-text-secondary transition hover:bg-surface-2 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            >
+              {drawerOpen ? <Icon name="close" size={20} /> : <Icon name="panelLeft" size={20} />}
+            </button>
+          ) : null}
+        </div>
 
         {resolvedNav.length > 0 ? (
           <AppSearch roles={user.roles} className="hidden min-w-0 flex-1 md:block" />
         ) : (
-          <div className="min-w-0 flex-1" />
+          <div className="hidden min-w-0 flex-1 md:block" />
         )}
 
         <div className="flex shrink-0 items-center gap-0.5">
@@ -175,8 +176,14 @@ export function AppHeader({
             </button>
           ) : null}
           <AskHamameButton />
-          {resolvedNav.length > 0 ? <MessengerDock userId={user.id} /> : null}
-          <ThemeCycleButton theme={theme} onCycle={setTheme} />
+          {resolvedNav.length > 0 ? (
+            <div className="hidden sm:block">
+              <MessengerDock userId={user.id} />
+            </div>
+          ) : null}
+          <div className="hidden sm:block">
+            <ThemeCycleButton theme={theme} onCycle={setTheme} />
+          </div>
           <NotificationsBell />
           <UserMenu user={user} onLogout={onLogout} links={resolvedMenuLinks} />
         </div>
@@ -274,6 +281,18 @@ export function AppHeader({
                 })}
               </div>
             ) : null}
+            <div className="mt-2 border-t border-border pt-2 sm:hidden">
+              <button
+                type="button"
+                onClick={() => setTheme(THEME_CYCLE[theme].next)}
+                className="inline-flex min-h-touch-target w-full items-center gap-3 rounded-control px-3 text-meta font-medium text-text-secondary transition hover:bg-surface-2 hover:text-text-primary"
+              >
+                <span aria-hidden className="w-[18px] text-center text-body leading-none">
+                  {THEME_CYCLE[theme].glyph}
+                </span>
+                <span>{`${t("theme.label")} — ${t(THEME_CYCLE[theme].labelKey)}`}</span>
+              </button>
+            </div>
           </nav>
         </div>
       ) : null}

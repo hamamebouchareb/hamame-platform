@@ -55,7 +55,7 @@ export function UserMenu({ user, onLogout, links = [] }: UserMenuProps) {
         // avatar), which leaves the button with no accessible text on mobile.
         aria-label={t("usermenu.account", { name: user.fullName })}
         onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex min-h-touch-target min-w-touch-target items-center justify-center gap-2 rounded-pill border border-border bg-surface-1 px-3 text-body font-medium text-text-primary transition hover:border-border-strong hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:bg-surface-2"
+        className="inline-flex min-h-touch-target min-w-touch-target items-center justify-center gap-1 rounded-pill border border-border bg-surface-1 px-2 text-body font-medium text-text-primary transition hover:border-border-strong hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:bg-surface-2 sm:gap-2 sm:px-3"
       >
         <UserAvatar
           name={user.fullName}
