@@ -29,6 +29,12 @@ import {
 
 const APPLY = process.argv.includes("--apply");
 const FIXTURE_SLUGS = new Set(["medicine", "dentistry"]);
+const PLACEHOLDER_RESOURCE_IDS = [
+  "00000000-0000-0000-0000-000000000120",
+  "00000000-0000-0000-0000-000000000130",
+  "00000000-0000-0000-0000-000000000140",
+  "00000000-0000-0000-0000-000000000150",
+];
 
 /** Pooler-safe URL (handoff §34, process-local only): ':5432' -> ':6543' then
  *  append '&pgbouncer=true' — never '?pgbouncer=true' (the URL already has a query). */
@@ -160,8 +166,34 @@ async function pruneYear(year: YearRow, keepYear: boolean, tag: string): Promise
   return { year: true, modules: modulesGone, units: unitsGone };
 }
 
+async function cleanupPlaceholderResources(): Promise<void> {
+  const resources = await prisma.resource.findMany({
+    where: { id: { in: PLACEHOLDER_RESOURCE_IDS } },
+    select: { id: true, title: true, fileUrl: true },
+  });
+  const purchaseCount = await prisma.resourcePurchase.count({
+    where: { resourceId: { in: PLACEHOLDER_RESOURCE_IDS } },
+  });
+  if (APPLY && resources.length > 0) {
+    await prisma.$transaction([
+      prisma.resourcePurchase.deleteMany({
+        where: { resourceId: { in: PLACEHOLDER_RESOURCE_IDS } },
+      }),
+      prisma.resource.deleteMany({
+        where: { id: { in: PLACEHOLDER_RESOURCE_IDS } },
+      }),
+    ]);
+  }
+  log(
+    `placeholder seed resources: ${resources.length} found (${purchaseCount} purchase(s)) — ${
+      APPLY ? "deleted" : "would delete"
+    }`
+  );
+}
+
 async function main(): Promise<void> {
   console.log(APPLY ? "mode: APPLY (writes)" : "mode: dry-run (no writes; add --apply)");
+  await cleanupPlaceholderResources();
   await pilotRows();
 
   const realBySlug = new Map(RESIDANAT_FACULTIES.map((f) => [f.slug, f]));
