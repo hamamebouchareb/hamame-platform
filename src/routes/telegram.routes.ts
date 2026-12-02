@@ -7,7 +7,12 @@ import { requireRole } from "../middleware/requireRole";
 import { validateBody } from "../middleware/validate";
 import { prisma } from "../lib/prisma";
 import { ApiError } from "../lib/errors";
-import { isTelegramConfigured, isWebhookSecretSet, sendTelegramMessage } from "../lib/telegram";
+import {
+  isTelegramConfigured,
+  isWebhookSecretSet,
+  sendTelegramMessage,
+  verifyTelegramWebhookSecret,
+} from "../lib/telegram";
 import { createNotificationBestEffort } from "./notifications.routes";
 
 // ---------------------------------------------------------------------------
@@ -110,8 +115,7 @@ async function webhook(req: Request, res: Response, next: NextFunction) {
   try {
     const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
     if (!secret) return res.json({ ok: true });
-    const provided = req.headers["x-telegram-bot-api-secret-token"];
-    if (provided !== secret) {
+    if (!verifyTelegramWebhookSecret(req.headers["x-telegram-bot-api-secret-token"], secret)) {
       return res.status(401).json({ ok: false, error: "bad_secret" });
     }
     const body = req.body as z.infer<typeof webhookBody>;

@@ -1,5 +1,6 @@
 import { prisma } from "../prisma";
 import { startOfUtcDay } from "../daily-goal";
+import { canSendToPushEndpoint } from "./endpoint";
 import { isPushConfigured, webpush } from "./vapid";
 
 // The exact 3 V1 push types (per the confirmed decisions — no others exist yet).
@@ -112,6 +113,10 @@ export async function sendPushToUser(
   // Sequential, not Promise.all — same Supabase-pooler concurrency rule as everywhere
   // else in this codebase (AGENTS.md), plus a user rarely has more than 2-3 devices.
   for (const subscription of subscriptions) {
+    if (!(await canSendToPushEndpoint(subscription.endpoint))) {
+      console.warn(`[push:${type}] blocked unsafe push endpoint for subscription ${subscription.id}`);
+      continue;
+    }
     try {
       await webpush.sendNotification(
         { endpoint: subscription.endpoint, keys: { p256dh: subscription.p256dhKey, auth: subscription.authKey } },

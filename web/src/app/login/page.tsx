@@ -30,13 +30,15 @@ export default function LoginPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Google OAuth landing: the backend callback redirects here with
-  // ?google_token=<jwt> (success) or ?google_error=<code> (failure).
+  // #google_token=<jwt> (success, fragment avoids server/proxy logs; query
+  // fallback kept for compatibility) or ?google_error=<code> (failure).
   // A suspended session lands here with ?suspended=1[&until=<iso>] via the
   // apiFetch redirect. window.location (not useSearchParams) keeps this page
   // Suspense-free.
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const suspended = params.get("suspended");
     if (suspended) {
       setError(suspensionText(t, lang, params.get("until")));
@@ -48,9 +50,10 @@ export default function LoginPage() {
       router.replace("/login");
       return;
     }
-    const googleToken = params.get("google_token");
+    const googleToken = hashParams.get("google_token") ?? params.get("google_token");
     const googleError = params.get("google_error");
     if (!googleToken && !googleError) return;
+    window.history.replaceState(null, "", "/login");
     router.replace("/login");
     if (googleError) {
       setError(t("auth.googleFailed"));

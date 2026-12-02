@@ -62,7 +62,12 @@ async function listResources(req: Request, res: Response, next: NextFunction) {
 
     const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth?.userId);
 
-    const where: any = {};
+    const where: any = {
+      OR: [
+        { facultyId: null },
+        { faculty: { rolloutStatus: { in: [...VISIBLE_FACULTY_ROLLOUT_STATUSES] } } },
+      ],
+    };
 
     if (faculty) {
       where.facultyId = { equals: faculty };

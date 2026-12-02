@@ -1,3 +1,5 @@
+import { createHash, timingSafeEqual } from "crypto";
+
 // Outbound Telegram via the Bot API HTTP endpoint (no SDK dependency — plain fetch).
 //
 // Env:
@@ -22,6 +24,23 @@ export function isTelegramConfigured(): boolean {
 
 export function isWebhookSecretSet(): boolean {
   return Boolean(process.env.TELEGRAM_WEBHOOK_SECRET);
+}
+
+/**
+ * Constant-time verification for Telegram's x-telegram-bot-api-secret-token
+ * header. Hashes both inputs to fixed-length digests so timingSafeEqual never
+ * leaks secret length.
+ */
+export function verifyTelegramWebhookSecret(
+  providedHeader: string | string[] | undefined,
+  expectedSecret: string | undefined
+): boolean {
+  if (!expectedSecret || typeof providedHeader !== "string" || providedHeader.length === 0) {
+    return false;
+  }
+  const providedDigest = createHash("sha256").update(providedHeader, "utf8").digest();
+  const expectedDigest = createHash("sha256").update(expectedSecret, "utf8").digest();
+  return timingSafeEqual(providedDigest, expectedDigest);
 }
 
 export interface TelegramSendResult {

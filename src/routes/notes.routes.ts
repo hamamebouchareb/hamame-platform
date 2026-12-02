@@ -5,6 +5,7 @@ import { paginationQuery, uuidParam } from "../lib/common-schemas";
 import { requireAuth } from "../middleware/auth";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
+import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 
 // docs/hamame_api_contract.md — "Question Bank & Sessions" section (personal notes, FR-20).
 const router = Router();
@@ -160,12 +161,15 @@ async function createNote(req: Request, res: Response, next: NextFunction) {
       typeof createNoteSchema
     >;
 
+    const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
+
     if (questionId) {
       const question = await prisma.question.findFirst({
         where: {
           id: questionId,
           status: "approved",
           unit: { module: { year: { faculty: { rolloutStatus: { in: ["beta", "live"] } } } } },
+          AND: [universityScopeFilter(viewerUniversityId)],
         },
         select: { id: true },
       });
@@ -175,7 +179,15 @@ async function createNote(req: Request, res: Response, next: NextFunction) {
     }
 
     if (lessonId) {
-      const lesson = await prisma.lesson.findUnique({ where: { id: lessonId }, select: { id: true } });
+      const lesson = await prisma.lesson.findFirst({
+        where: {
+          id: lessonId,
+          currentVersionId: { not: null },
+          unit: { module: { year: { faculty: { rolloutStatus: { in: ["beta", "live"] } } } } },
+          AND: [universityScopeFilter(viewerUniversityId)],
+        },
+        select: { id: true },
+      });
       if (!lesson) {
         throw new ApiError(404, "LESSON_NOT_FOUND", "No lesson exists with this id.");
       }

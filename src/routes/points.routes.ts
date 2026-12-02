@@ -186,6 +186,7 @@ async function redeemItem(req: Request, res: Response, next: NextFunction) {
 
       let subscriptionId: string | null = null;
       if (item.kind === "plan_days" && item.planId) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`subscription:${userId}`}))`;
         const now = new Date();
         const activeSubscription = await tx.subscription.findFirst({
           where: { userId, status: "active" },

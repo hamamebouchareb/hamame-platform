@@ -3,6 +3,8 @@ import { NextFunction, Request, Response, Router } from "express";
 import { z } from "zod";
 import { requireAuth } from "../middleware/auth";
 import { validateBody } from "../middleware/validate";
+import { ApiError } from "../lib/errors";
+import { isSafePushEndpoint } from "../lib/push/endpoint";
 import { prisma } from "../lib/prisma";
 
 // Push notifications (native Web Push / VAPID — confirmed decision, no third-party
@@ -14,7 +16,10 @@ const router = Router();
 router.use(requireAuth);
 
 const subscribeSchema = z.object({
-  endpoint: z.string().url(),
+  endpoint: z
+    .string()
+    .url()
+    .refine(isSafePushEndpoint, "Push endpoint must be a public HTTPS URL."),
   keys: z.object({
     p256dh: z.string().min(1),
     auth: z.string().min(1),
@@ -40,15 +45,23 @@ async function subscribe(req: Request, res: Response, next: NextFunction) {
     const { endpoint, keys, userAgent } = req.body as z.infer<typeof subscribeSchema>;
     const id = randomUUID();
 
-    await prisma.$executeRaw`
+    const updatedRows = await prisma.$executeRaw`
       INSERT INTO "push_subscriptions" ("id", "user_id", "endpoint", "p256dh_key", "auth_key", "user_agent")
       VALUES (${id}::uuid, ${userId}::uuid, ${endpoint}, ${keys.p256dh}, ${keys.auth}, ${userAgent ?? null})
       ON CONFLICT ("endpoint") DO UPDATE SET
-        "user_id" = ${userId}::uuid,
         "p256dh_key" = ${keys.p256dh},
         "auth_key" = ${keys.auth},
         "user_agent" = ${userAgent ?? null},
-        "last_seen_at" = now()`;
+        "last_seen_at" = now()
+      WHERE "push_subscriptions"."user_id" = ${userId}::uuid`;
+
+    if (updatedRows === 0) {
+      throw new ApiError(
+        409,
+        "ENDPOINT_OWNED_BY_ANOTHER_USER",
+        "This push subscription endpoint is already registered to another account."
+      );
+    }
 
     const subscription = await prisma.pushSubscription.findUniqueOrThrow({ where: { endpoint } });
     res.status(200).json({ subscription });

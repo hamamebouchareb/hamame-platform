@@ -1,3 +1,5 @@
+import { randomBytes } from "crypto";
+
 // Google OAuth (authorization-code flow) via plain HTTPS calls — no SDK
 // dependency, same precedent as src/lib/email.ts (Resend) and src/lib/sms.ts.
 //
@@ -43,8 +45,7 @@ function callbackUrl(): string {
 }
 
 export function mintOAuthState(): string {
-  const state =
-    Math.random().toString(36).slice(2) + Date.now().toString(36) + Math.random().toString(36).slice(2);
+  const state = randomBytes(32).toString("hex");
   pruneStates();
   pendingStates.set(state, Date.now() + STATE_TTL_MS);
   return state;
@@ -132,5 +133,5 @@ export async function exchangeCodeForProfile(code: string): Promise<GoogleProfil
 
 export function frontendLoginRedirect(accessToken: string): string {
   const base = (process.env.FRONTEND_URL ?? "http://localhost:3001").replace(/\/+$/, "");
-  return `${base}/login?google_token=${encodeURIComponent(accessToken)}`;
+  return `${base}/login#google_token=${encodeURIComponent(accessToken)}`;
 }

@@ -40,17 +40,20 @@ async function createRequest(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
     const body = req.body as { amountDzd: number; method: "manual"; note?: string | null };
-    const open = await prisma.payoutRequest.findFirst({ where: { userId, status: "pending" }, select: { id: true } });
-    if (open) {
-      throw new ApiError(409, "PENDING_EXISTS", "You already have a payout request awaiting review.");
-    }
-    const row = await prisma.payoutRequest.create({
-      data: {
-        userId,
-        amountDzd: body.amountDzd,
-        method: body.method,
-        note: body.note ?? null,
-      },
+    const row = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`payout:${userId}`}))`;
+      const open = await tx.payoutRequest.findFirst({ where: { userId, status: "pending" }, select: { id: true } });
+      if (open) {
+        throw new ApiError(409, "PENDING_EXISTS", "You already have a payout request awaiting review.");
+      }
+      return tx.payoutRequest.create({
+        data: {
+          userId,
+          amountDzd: body.amountDzd,
+          method: body.method,
+          note: body.note ?? null,
+        },
+      });
     });
     res.status(201).json({ request: row });
   } catch (err) {
@@ -155,10 +158,14 @@ async function decide(req: Request, res: Response, next: NextFunction) {
       throw new ApiError(409, "INVALID_TRANSITION", `A ${row.status} request cannot move to ${target}.`);
     }
 
-    const updated = await prisma.payoutRequest.update({
-      where: { id: row.id },
+    const claimed = await prisma.payoutRequest.updateMany({
+      where: { id: row.id, status: row.status },
       data: { status: target, decidedBy: adminId, decidedAt: new Date(), decisionNote: body.decisionNote ?? null },
     });
+    if (claimed.count === 0) {
+      throw new ApiError(409, "INVALID_TRANSITION", "This payout request was already decided.");
+    }
+    const updated = await prisma.payoutRequest.findUniqueOrThrow({ where: { id: row.id } });
     void createNotificationBestEffort({
       userId: row.userId,
       category: "prix",

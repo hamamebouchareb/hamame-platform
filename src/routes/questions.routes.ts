@@ -521,11 +521,17 @@ async function reportQuestion(req: Request, res: Response, next: NextFunction) {
     const { id } = req.params;
     const { reason, severity } = req.body as z.infer<typeof reportQuestionSchema>;
     const userId = req.auth!.userId;
+    const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
 
-    // Only approved questions are ever shown to students, so reporting a non-approved
-    // (or non-existent) one isn't a real, actionable report.
+    // Only approved, visible-faculty, in-scope questions are ever shown to students,
+    // so reporting a non-approved/out-of-scope (or non-existent) one resolves to 404.
     const question = await prisma.question.findFirst({
-      where: { id, status: "approved" },
+      where: {
+        id,
+        status: "approved",
+        unit: { module: { year: { faculty: { rolloutStatus: { in: ["beta", "live"] } } } } },
+        AND: [universityScopeFilter(viewerUniversityId)],
+      },
       select: { id: true },
     });
     if (!question) {

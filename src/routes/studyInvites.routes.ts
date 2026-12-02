@@ -157,9 +157,15 @@ async function decideInvite(req: Request, res: Response, next: NextFunction, dec
       throw new ApiError(409, "INVITE_ALREADY_DECIDED", "This invite has already been decided.");
     }
 
-    const updated = await prisma.studyInvite.update({
-      where: { id },
+    const claimed = await prisma.studyInvite.updateMany({
+      where: { id, status: "pending" },
       data: { status: decision, decidedAt: new Date() },
+    });
+    if (claimed.count === 0) {
+      throw new ApiError(409, "INVITE_ALREADY_DECIDED", "This invite has already been decided.");
+    }
+    const updated = await prisma.studyInvite.findUniqueOrThrow({
+      where: { id },
       include: inviteInclude,
     });
 
@@ -209,10 +215,14 @@ async function cancelInvite(req: Request, res: Response, next: NextFunction) {
       throw new ApiError(409, "INVITE_ALREADY_DECIDED", "This invite has already been decided.");
     }
 
-    const updated = await prisma.studyInvite.update({
-      where: { id },
+    const claimed = await prisma.studyInvite.updateMany({
+      where: { id, status: "pending" },
       data: { status: "cancelled", decidedAt: new Date() },
     });
+    if (claimed.count === 0) {
+      throw new ApiError(409, "INVITE_ALREADY_DECIDED", "This invite has already been decided.");
+    }
+    const updated = await prisma.studyInvite.findUniqueOrThrow({ where: { id } });
 
     res.status(200).json({ invite: updated });
   } catch (err) {
