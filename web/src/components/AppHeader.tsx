@@ -13,6 +13,7 @@ import { AskHamameButton } from "@/components/AskHamame";
 import { BrandLockup } from "@/components/BrandMark";
 import { AppSearch } from "@/components/AppSearch";
 import { MessengerDock } from "@/components/MessengerDock";
+import { NotesDrawerButton } from "@/components/NotesDrawer";
 import { Icon } from "@/components/Icon";
 import { ACCOUNT_NAV, NAV_GROUPS, PRIMARY_NAV, adminNavForRoles, isNavActive, type NavKeyEntry } from "@/lib/nav";
 import { Sidebar } from "@/components/layout/Sidebar";
@@ -176,6 +177,11 @@ export function AppHeader({
             </button>
           ) : null}
           <AskHamameButton />
+          {resolvedNav.length > 0 ? (
+            <div className="hidden sm:block">
+              <NotesDrawerButton />
+            </div>
+          ) : null}
           {resolvedNav.length > 0 ? (
             <div className="hidden sm:block">
               <MessengerDock userId={user.id} />

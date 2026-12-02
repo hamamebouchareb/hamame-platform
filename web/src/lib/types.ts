@@ -330,6 +330,8 @@ export interface ModuleProgress {
 // GET /api/notes and POST /api/notes
 export interface Note {
   id: string;
+  questionId?: string | null;
+  lessonId?: string | null;
   bodyText: string;
   /** Fixed-taxonomy tag slugs (see NOTE_TAG_META on the notes page). */
   tags: string[];

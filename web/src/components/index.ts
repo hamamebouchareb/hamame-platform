@@ -40,6 +40,7 @@ export { Footer } from "@/components/Footer";
 export { StudyTimer } from "@/components/StudyTimer";
 export { EnqueueReviewButton } from "@/components/EnqueueReviewButton";
 export { NoteComposer } from "@/components/NoteComposer";
+export { NotesDrawer, NotesDrawerButton } from "@/components/NotesDrawer";
 export { AiExplainPanel } from "@/components/AiExplainPanel";
 export { AskHamameProvider, AskHamameButton, useAskHamame } from "@/components/AskHamame";
 export { AiUpgradePrompt } from "@/components/AiUpgradePrompt";

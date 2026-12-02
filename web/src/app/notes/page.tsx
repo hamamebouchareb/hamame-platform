@@ -2,30 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLanguage } from "@/context/LanguageContext";
-import { localeFor, type I18nKey, type UiLanguage } from "@/lib/i18n";
+import { localeFor, type UiLanguage } from "@/lib/i18n";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { apiFetch, ApiError } from "@/lib/api";
 import { cx } from "@/lib/cx";
+import { NOTE_TAG_META, emitNotesChanged, onNotesChanged, tagLabel } from "@/lib/notes-sync";
 import { Button, Card, EmptyState, ErrorState, Input, LoadingSkeleton, PageShell } from "@/components";
+import { useToast } from "@/components/Toast";
 import type { Note } from "@/lib/types";
 
 const PAGE_LIMIT = 20;
-
-/** Fixed 6-tag taxonomy (gap analysis §11, MedSparkDZ-confirmed) — slugs match
- * the backend NOTE_TAGS; labels/emoji are display-only. */
-const NOTE_TAG_META: Array<{ slug: string; emoji: string; labelKey: I18nKey }> = [
-  { slug: "difficile", emoji: "🔴", labelKey: "notes.tagDifficult" },
-  { slug: "facile", emoji: "🟢", labelKey: "notes.tagEasy" },
-  { slug: "important", emoji: "⚡", labelKey: "notes.tagImportant" },
-  { slug: "a_reviser", emoji: "📚", labelKey: "notes.tagToReview" },
-  { slug: "compris", emoji: "✅", labelKey: "notes.tagUnderstood" },
-  { slug: "piege", emoji: "⚠️", labelKey: "notes.tagTricky" },
-];
-
-function tagLabel(slug: string, t: (key: I18nKey) => string): string {
-  const meta = NOTE_TAG_META.find((entry) => entry.slug === slug);
-  return meta ? `${meta.emoji} ${t(meta.labelKey)}` : slug;
-}
 
 interface NotesResponse {
   notes: Note[];
@@ -59,15 +45,19 @@ function filtersQuery(filters: NoteFilters): string {
 export default function NotesPage() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { lang, t } = useLanguage();
+  const toast = useToast();
 
   const [notes, setNotes] = useState<Note[]>([]);
   const [page, setPage] = useState(0); // 0 = nothing loaded yet
   const [total, setTotal] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [filters, setFilters] = useState<NoteFilters>(EMPTY_FILTERS);
   const [searchInput, setSearchInput] = useState("");
   const [editingTagsId, setEditingTagsId] = useState<string | null>(null);
+  const [editingBodyId, setEditingBodyId] = useState<string | null>(null);
+  const [editBodyText, setEditBodyText] = useState("");
   const [mutatingId, setMutatingId] = useState<string | null>(null);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -129,18 +119,69 @@ export default function NotesPage() {
     filtersRef.current = filters;
   });
 
-  async function patchNote(id: string, patch: { tags?: string[]; isFavorite?: boolean }) {
+  useEffect(() => {
+    return onNotesChanged((detail) => {
+      if (detail.action === "create" && detail.note) {
+        setNotes((prev) => [detail.note!, ...prev.filter((n) => n.id !== detail.note!.id)]);
+        setTotal((prev) => prev + 1);
+      } else if (detail.action === "update" && detail.note) {
+        setNotes((prev) => prev.map((n) => (n.id === detail.note!.id ? { ...n, ...detail.note! } : n)));
+      } else if (detail.action === "delete" && detail.id) {
+        setNotes((prev) => prev.filter((n) => n.id !== detail.id));
+        setTotal((prev) => Math.max(0, prev - 1));
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isHydrated || !user) return;
+    const onFocus = () => {
+      void loadPage(1, filtersRef.current);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void loadPage(1, filtersRef.current);
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [isHydrated, user, loadPage]);
+
+  async function patchNote(
+    id: string,
+    patch: { bodyText?: string; tags?: string[]; isFavorite?: boolean }
+  ) {
     setMutatingId(id);
+    setActionError(null);
     try {
       const { note } = await apiFetch<{ note: Note }>(`/notes/${id}`, {
         method: "PATCH",
         body: JSON.stringify(patch),
       });
       setNotes((prev) => prev.map((entry) => (entry.id === id ? { ...entry, ...note } : entry)));
+      emitNotesChanged({ action: "update", note });
       if (patch.tags !== undefined) setEditingTagsId(null);
-    } catch {
-      // Per-note failures stay local: the row simply doesn't change. A global
-      // banner would punish the whole list for one row's failed PATCH.
+      if (patch.bodyText !== undefined) setEditingBodyId(null);
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : t("notes.saveError"));
+    } finally {
+      setMutatingId(null);
+    }
+  }
+
+  async function deleteNote(id: string) {
+    setMutatingId(id);
+    setActionError(null);
+    try {
+      await apiFetch(`/notes/${id}`, { method: "DELETE" });
+      setNotes((prev) => prev.filter((entry) => entry.id !== id));
+      setTotal((prev) => Math.max(0, prev - 1));
+      emitNotesChanged({ action: "delete", id });
+      toast.success({ title: t("notes.deleted") });
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : t("notes.deleteError"));
     } finally {
       setMutatingId(null);
     }
@@ -228,6 +269,12 @@ export default function NotesPage() {
           ) : null}
         </div>
 
+        {actionError ? (
+          <p role="alert" className="mt-4 rounded-panel border border-danger/30 bg-danger/10 px-3 py-2 text-meta text-danger">
+            {actionError}
+          </p>
+        ) : null}
+
         {error ? (
           <ErrorState
             className="mt-4"
@@ -272,7 +319,40 @@ export default function NotesPage() {
                     {t("notes.lessonPrefix")} {note.lesson.title}
                   </p>
                 ) : null}
-                <p className="mt-1 text-body text-text-primary">{note.bodyText}</p>
+                {editingBodyId === note.id ? (
+                  <div className="mt-2 space-y-2">
+                    <textarea
+                      rows={3}
+                      maxLength={2000}
+                      value={editBodyText}
+                      onChange={(e) => setEditBodyText(e.target.value)}
+                      disabled={mutatingId === note.id}
+                      className="w-full rounded-input border border-border bg-surface-2 px-3 py-2 text-body text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={mutatingId === note.id}
+                        onClick={() => setEditingBodyId(null)}
+                      >
+                        {t("common.cancel")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        disabled={mutatingId === note.id || !editBodyText.trim()}
+                        onClick={() => void patchNote(note.id, { bodyText: editBodyText.trim() })}
+                      >
+                        {t("noteComposer.save")}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="mt-1 whitespace-pre-wrap text-body text-text-primary">{note.bodyText}</p>
+                )}
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   {note.tags.map((slug) => (
                     <span
@@ -304,6 +384,25 @@ export default function NotesPage() {
                     className="text-meta font-medium text-accent-soft underline underline-offset-2 hover:text-accent-soft/80"
                   >
                     Tags
+                  </button>
+                  <button
+                    type="button"
+                    disabled={mutatingId === note.id}
+                    onClick={() => {
+                      setEditingBodyId(note.id);
+                      setEditBodyText(note.bodyText);
+                    }}
+                    className="text-meta font-medium text-text-secondary hover:text-text-primary disabled:opacity-50"
+                  >
+                    {t("notes.edit")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={mutatingId === note.id}
+                    onClick={() => void deleteNote(note.id)}
+                    className="ml-auto text-meta font-medium text-danger hover:underline disabled:opacity-50"
+                  >
+                    {t("notes.delete")}
                   </button>
                 </div>
                 {editingTagsId === note.id ? (

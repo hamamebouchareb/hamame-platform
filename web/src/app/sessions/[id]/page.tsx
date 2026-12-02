@@ -7,7 +7,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { extractParagraphs } from "@/lib/richtext";
-import { ConfirmDialog, EnqueueReviewButton, LoadingSkeleton, Modal, NoteComposer, QuestionCard, StudyTimer } from "@/components";
+import { ConfirmDialog, EnqueueReviewButton, LoadingSkeleton, Modal, NoteComposer, NotesDrawerButton, QuestionCard, StudyTimer } from "@/components";
 import { Icon } from "@/components/Icon";
 import { useToast } from "@/components/Toast";
 import type { AnswerAttemptResponse, AnswerStatsResponse, SessionDetail, SessionQuestionEntry } from "@/lib/types";
@@ -648,6 +648,7 @@ export default function SessionQuestionPage() {
                   {formatRemaining(timerSeconds)}
                 </span>
               ) : null}
+              <NotesDrawerButton className={iconButtonBase} />
               <button
                 type="button"
                 onClick={toggleMarkForReview}
