@@ -29,7 +29,6 @@
     "@google/genai": "^2.31.0",
     "@prisma/client": "^6.10.1",
     "bcryptjs": "^2.4.3",
-    "compression": "^1.8.2",
     "cors": "^2.8.6",
     "dotenv": "^16.4.5",
     "ecc-universal": "^2.2.3",

@@ -43,13 +43,6 @@ jobs:
           if-no-files-found: error
 
       - name: Build Signed Release AAB (when keystore secrets are configured)
-        if: >-
-          ${{
-            secrets.ANDROID_KEYSTORE_BASE64 != '' &&
-            secrets.ANDROID_KEYSTORE_PASSWORD != '' &&
-            secrets.ANDROID_KEY_ALIAS != '' &&
-            secrets.ANDROID_KEY_PASSWORD != ''
-          }}
         working-directory: web/android
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -57,22 +50,21 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > app/release.keystore
-          ./gradlew bundleRelease \
-            -Pandroid.injected.signing.store.file="$PWD/app/release.keystore" \
-            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
-            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
-          rm -f app/release.keystore
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > app/release.keystore
+            ./gradlew bundleRelease \
+              -Pandroid.injected.signing.store.file="$PWD/app/release.keystore" \
+              -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+            rm -f app/release.keystore
+            echo "BUILT_AAB=true" >> "$GITHUB_ENV"
+          else
+            echo "Skipping signed release AAB (keystore secrets not configured)."
+          fi
 
       - name: Upload Signed Release AAB
-        if: >-
-          ${{
-            secrets.ANDROID_KEYSTORE_BASE64 != '' &&
-            secrets.ANDROID_KEYSTORE_PASSWORD != '' &&
-            secrets.ANDROID_KEY_ALIAS != '' &&
-            secrets.ANDROID_KEY_PASSWORD != ''
-          }}
+        if: env.BUILT_AAB == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: hamame-android-release-aab
