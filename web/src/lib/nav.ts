@@ -100,6 +100,7 @@ export const ADMIN_NAV: NavKeyEntry[] = [
   { href: "/admin/payouts", labelKey: "admin.payouts", icon: "payout" },
   { href: "/admin/simulations", labelKey: "admin.simulations", icon: "simulations" },
   { href: "/admin/limits", labelKey: "admin.limits", icon: "settings" },
+  { href: "/admin/points", labelKey: "admin.points", icon: "points" },
   { href: "/review", labelKey: "admin.review", icon: "revision" },
   { href: "/authoring", labelKey: "admin.authoring", icon: "notes" },
 ];

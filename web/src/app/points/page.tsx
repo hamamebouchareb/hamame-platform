@@ -1,6 +1,7 @@
 ﻿"use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type I18nKey, type UiLanguage } from "@/lib/i18n";
@@ -256,6 +257,19 @@ export default function PointsPage() {
                   {dailyClaimed ? t("pts.claimedButton") : t("pts.claimButton")}
                 </button>
               </div>
+            </section>
+
+            <section className="rounded-2xl border border-accent-primary/30 bg-surface-1 p-5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-text-primary">{t("pts.freeTitle")}</h2>
+                <p className="text-xs text-text-secondary">{t("pts.freeDesc")}</p>
+              </div>
+              <Link
+                href="/wallet"
+                className="shrink-0 rounded-full border border-border bg-surface-2 px-3.5 py-2 text-xs font-semibold text-text-primary transition hover:bg-surface-3"
+              >
+                {t("pts.goWallet")}
+              </Link>
             </section>
 
             <section className="rounded-2xl border border-border bg-surface-1 p-6">

@@ -314,6 +314,18 @@ function assertKindInvariants(kind: ShopKind, body: { planId?: string; badgeId?:
   }
 }
 
+async function listAdminShopItems(req: Request, res: Response, next: NextFunction) {
+  try {
+    const items = await prisma.pointsShopItem.findMany({
+      orderBy: { costPoints: "asc" },
+      include: { plan: { select: { id: true, name: true } }, badge: { select: { id: true, name: true } } },
+    });
+    res.json({ items: items.map(serializeItem) });
+  } catch (err) {
+    next(err);
+  }
+}
+
 async function createShopItem(req: Request, res: Response, next: NextFunction) {
   try {
     const body = req.body as {
@@ -482,6 +494,7 @@ router.post(
 router.get("/redemptions", validateQuery(paginationQuery), listMyRedemptions);
 
 router.use("/admin", requireAdmin);
+router.get("/admin/shop-items", listAdminShopItems);
 router.post("/admin/shop-items", validateBody(shopItemBody), createShopItem);
 router.patch("/admin/shop-items/:id", validateParams(uuidParam("id")), validateBody(shopItemBody.partial()), updateShopItem);
 router.delete("/admin/shop-items/:id", validateParams(uuidParam("id")), deleteShopItem);

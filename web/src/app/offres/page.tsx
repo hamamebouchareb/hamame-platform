@@ -107,6 +107,16 @@ export default function OffersPage() {
           <section aria-labelledby="offers-jetons">
             <h2 id="offers-jetons" className="font-display text-h3 font-bold text-text-primary">{t("offers.jetonsTitle")}</h2>
             <p className="mt-2 text-body text-text-secondary">{t("offers.jetonsBody", { dzd: catalog.data.pricing.dzdPerJeton })}</p>
+            <div className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-2">
+              <Card className="flex flex-col gap-1 border-accent-primary/30">
+                <p className="font-display text-body font-semibold text-text-primary">{t("wal.modelPremiumTitle")}</p>
+                <p className="text-meta text-text-secondary">{t("wal.modelPremiumDesc")}</p>
+              </Card>
+              <Card className="flex flex-col gap-1">
+                <p className="font-display text-body font-semibold text-text-primary">{t("wal.modelAiTitle")}</p>
+                <p className="text-meta text-text-secondary">{t("wal.modelAiDesc")}</p>
+              </Card>
+            </div>
             <ol className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-3">
               {[t("offers.step1"), t("offers.step2"), t("offers.step3")].map((step, index) => (
                 <Card as="li" key={step} className="flex items-center gap-3">

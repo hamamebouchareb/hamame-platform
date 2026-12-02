@@ -382,11 +382,35 @@ function WalletContent() {
                 </p>
                 <p className="mt-2 text-meta text-text-tertiary">{t("wal.rate", { dzd: wallet.pricing.dzdPerJeton })}</p>
               </div>
-              <Button variant="outline" size="sm" onClick={() => void refresh()}>
-                {t("wal.refresh")}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  href="/subscription"
+                  className="inline-flex min-h-touch-target items-center justify-center rounded-control border border-border bg-surface-2 px-3 text-meta font-medium text-text-primary transition hover:bg-surface-3"
+                >
+                  {t("wal.goSubscription")}
+                </Link>
+                <Button variant="outline" size="sm" onClick={() => void refresh()}>
+                  {t("wal.refresh")}
+                </Button>
+              </div>
             </div>
           </Card>
+
+          <section aria-labelledby="wallet-model" className="grid gap-3 sm:grid-cols-2">
+            <h2 id="wallet-model" className="sr-only">{t("wal.modelTitle")}</h2>
+            <Card className="flex flex-col gap-1 border-accent-primary/30">
+              <p className="font-display text-body font-semibold text-text-primary">
+                {t("wal.modelPremiumTitle")}
+              </p>
+              <p className="text-meta text-text-secondary">{t("wal.modelPremiumDesc")}</p>
+            </Card>
+            <Card className="flex flex-col gap-1">
+              <p className="font-display text-body font-semibold text-text-primary">
+                {t("wal.modelAiTitle")}
+              </p>
+              <p className="text-meta text-text-secondary">{t("wal.modelAiDesc")}</p>
+            </Card>
+          </section>
 
           {notice && (
             <p
