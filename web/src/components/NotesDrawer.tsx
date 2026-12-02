@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { cx } from "@/lib/cx";
 import { useLanguage } from "@/context/LanguageContext";
@@ -26,11 +27,12 @@ export function NotesDrawerButton({ className }: { className?: string }) {
     <>
       <button
         type="button"
+        data-testid="notes-drawer-button"
         onClick={() => setOpen(true)}
         aria-label={t("notes.openDrawer")}
         title={t("notes.openDrawer")}
         className={cx(
-          "inline-flex min-h-touch-target min-w-touch-target items-center justify-center rounded-pill text-text-secondary transition hover:bg-surface-2 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+          "inline-flex min-h-touch-target min-w-touch-target shrink-0 items-center justify-center rounded-pill text-text-secondary transition hover:bg-surface-2 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
           className
         )}
       >
@@ -50,6 +52,11 @@ export function NotesDrawer({
 }) {
   const { t } = useLanguage();
   const toast = useToast();
+  const isClient = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
 
   const [notes, setNotes] = useState<Note[]>([]);
   const [loading, setLoading] = useState(false);
@@ -149,10 +156,11 @@ export function NotesDrawer({
     }
   }
 
-  if (!open) return null;
+  if (!open || !isClient) return null;
 
-  return (
+  return createPortal(
     <div
+      data-testid="notes-drawer-backdrop"
       className="fixed inset-0 z-50 flex justify-end bg-[color:var(--color-overlay)]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -161,8 +169,9 @@ export function NotesDrawer({
       <aside
         role="dialog"
         aria-modal="true"
+        data-testid="notes-drawer"
         aria-label={t("notes.drawerTitle")}
-        className="flex h-full w-full max-w-md flex-col border-l border-border bg-surface-1 text-text-primary shadow-card-lg"
+        className="flex h-dvh w-full max-w-md flex-col border-l border-border bg-surface-1 text-text-primary shadow-card-lg"
       >
         <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
           <div className="flex items-center gap-2">
@@ -175,7 +184,7 @@ export function NotesDrawer({
             <Link
               href="/notes"
               onClick={onClose}
-              className="text-caption font-medium text-accent-soft underline underline-offset-2 hover:text-text-primary"
+              className="text-caption font-semibold text-text-primary underline underline-offset-2 hover:opacity-80"
             >
               {t("noteComposer.viewAll")}
             </Link>
@@ -294,7 +303,7 @@ export function NotesDrawer({
                                 className={cx(
                                   "rounded-pill border px-2 py-0.5 text-[11px] font-medium",
                                   active
-                                    ? "border-accent-primary bg-accent-primary/15 text-accent-soft"
+                                    ? "border-accent-primary bg-accent-primary text-on-accent"
                                     : "border-border bg-surface-1 text-text-secondary"
                                 )}
                               >
@@ -380,6 +389,7 @@ export function NotesDrawer({
           )}
         </div>
       </aside>
-    </div>
+    </div>,
+    document.body
   );
 }

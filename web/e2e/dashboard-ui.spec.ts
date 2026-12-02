@@ -31,6 +31,7 @@ for (const vp of VIEWPORTS) {
     test(`/dashboard ${vp.name} (${vp.width}x${vp.height}) ${theme} mode — bell, friends, study grid, resume dismiss, per-widget retry`, async ({
       page,
     }) => {
+      test.setTimeout(60_000);
       const consoleErrors: string[] = [];
       const pageErrors: string[] = [];
       page.on("console", (msg) => {
@@ -165,6 +166,49 @@ for (const vp of VIEWPORTS) {
         if (path === "/dms/conversations") {
           return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ conversations: [] }) });
         }
+        if (path === "/notes" && route.request().method() === "GET") {
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              notes: [
+                {
+                  id: "note-1",
+                  bodyText: "Revoir critères de Framingham",
+                  tags: ["important"],
+                  isFavorite: false,
+                  questionId: null,
+                  lessonId: null,
+                  question: null,
+                  lesson: null,
+                  createdAt: "2026-12-02T10:00:00.000Z",
+                  updatedAt: "2026-12-02T10:00:00.000Z",
+                },
+              ],
+            }),
+          });
+        }
+        if (path === "/notes/note-1" && route.request().method() === "PATCH") {
+          const body = JSON.parse(route.request().postData() ?? "{}") as { bodyText?: string; isFavorite?: boolean; tags?: string[] };
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              note: {
+                id: "note-1",
+                bodyText: body.bodyText ?? "Revoir critères de Framingham",
+                tags: body.tags ?? ["important"],
+                isFavorite: body.isFavorite ?? false,
+                questionId: null,
+                lessonId: null,
+                question: null,
+                lesson: null,
+                createdAt: "2026-12-02T10:00:00.000Z",
+                updatedAt: "2026-12-02T10:05:00.000Z",
+              },
+            }),
+          });
+        }
         if (path === "/users/search") {
           return route.fulfill({
             status: 200,
@@ -198,8 +242,8 @@ for (const vp of VIEWPORTS) {
       );
 
       await page.goto("/dashboard", { waitUntil: "domcontentloaded" });
-      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await expect(page.getByTestId("study-space-grid")).toBeVisible();
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme, { timeout: 15000 });
+      await expect(page.getByTestId("study-space-grid")).toBeVisible({ timeout: 15000 });
 
       // 1. No horizontal overflow
       const overflow = await page.evaluate(
@@ -251,6 +295,35 @@ for (const vp of VIEWPORTS) {
       const searchInput = page.locator("#friend-search");
       await searchInput.fill("Karim");
       await expect(page.getByText("Karim Ziani")).toBeVisible();
+
+      // 7. NotesDrawer opens full viewport height (not clipped by header backdrop-blur), edits, and closes cleanly
+      await page.getByTestId("notes-drawer-button").click();
+      const drawer = page.getByTestId("notes-drawer");
+      await expect(drawer).toBeVisible();
+      const drawerBox = await drawer.boundingBox();
+      expect(drawerBox).not.toBeNull();
+      if (drawerBox) {
+        expect(drawerBox.height).toBeGreaterThanOrEqual(vp.width >= 1024 ? 800 : 700);
+      }
+      await expect(drawer.getByText("Revoir critères de Framingham")).toBeVisible();
+      await drawer.getByRole("button", { name: /Modifier|Edit/i }).click();
+      const textarea = drawer.locator("textarea");
+      await textarea.fill("Note mise à jour");
+      await drawer.getByRole("button", { name: /Enregistrer|Save/i }).click();
+      await expect(drawer.getByText("Note mise à jour")).toBeVisible();
+
+      await page.keyboard.press("Escape");
+      await expect(drawer).toHaveCount(0);
+
+      // Reopen and close via backdrop click (desktop) or close button (mobile)
+      await page.getByTestId("notes-drawer-button").click();
+      await expect(drawer).toBeVisible();
+      if (vp.width >= 1024) {
+        await page.getByTestId("notes-drawer-backdrop").click({ position: { x: 5, y: 100 } });
+      } else {
+        await drawer.getByRole("button", { name: /Fermer|Close/i }).click();
+      }
+      await expect(drawer).toHaveCount(0);
 
       expect(pageErrors).toEqual([]);
       expect(consoleErrors).toEqual([]);

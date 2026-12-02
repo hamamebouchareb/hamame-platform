@@ -177,11 +177,7 @@ export function AppHeader({
             </button>
           ) : null}
           <AskHamameButton />
-          {resolvedNav.length > 0 ? (
-            <div className="hidden sm:block">
-              <NotesDrawerButton />
-            </div>
-          ) : null}
+          {resolvedNav.length > 0 ? <NotesDrawerButton /> : null}
           {resolvedNav.length > 0 ? (
             <div className="hidden sm:block">
               <MessengerDock userId={user.id} />
