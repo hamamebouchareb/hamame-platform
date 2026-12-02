@@ -45,6 +45,10 @@ export function normalizePathname(originalUrl: string): string {
 }
 
 function clientIp(req: Request): string {
+  const cfIp = req.headers["cf-connecting-ip"];
+  if (typeof cfIp === "string" && cfIp.trim().length > 0) {
+    return cfIp.trim();
+  }
   const forwarded = req.headers["x-forwarded-for"];
   if (typeof forwarded === "string" && forwarded.length > 0) {
     const parts = forwarded

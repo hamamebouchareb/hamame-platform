@@ -225,6 +225,7 @@ async function getCatalog(_req: Request, res: Response, next: NextFunction) {
     const packs = await prisma.jetonPack.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
     const offers = await prisma.premiumOffer.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
     const aiPacks = await prisma.aiCreditPack.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
+    res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=600");
     res.json({
       pricing: { dzdPerJeton: DZD_PER_JETON, customMin: CUSTOM_MIN_JETONS, customMax: CUSTOM_MAX_JETONS },
       packs: packs.map(serializePack),

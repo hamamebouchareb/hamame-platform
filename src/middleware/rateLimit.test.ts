@@ -75,3 +75,47 @@ test("rateLimit instances use dedicated Maps so limits do not collide across ins
   assert.equal(aPassed, 1);
   assert.equal(bPassed, 1);
 });
+
+test("rateLimit prioritizes cf-connecting-ip over x-forwarded-for and falls back when empty", () => {
+  const limiter = rateLimit(60_000, 1);
+
+  const studentA = {
+    originalUrl: "/api/auth/login",
+    headers: { "cf-connecting-ip": "198.51.100.1", "x-forwarded-for": "172.70.0.1" },
+    socket: { remoteAddress: "127.0.0.1" },
+  } as unknown as Request;
+
+  const studentB = {
+    originalUrl: "/api/auth/login",
+    headers: { "cf-connecting-ip": "198.51.100.2", "x-forwarded-for": "172.70.0.1" },
+    socket: { remoteAddress: "127.0.0.1" },
+  } as unknown as Request;
+
+  const fallbackReq = {
+    originalUrl: "/api/auth/login",
+    headers: { "cf-connecting-ip": "   ", "x-forwarded-for": "203.0.113.55, 172.70.0.1" },
+    socket: { remoteAddress: "127.0.0.1" },
+  } as unknown as Request;
+
+  const resA1 = mockRes();
+  limiter(studentA, resA1.res, () => {});
+  assert.equal(resA1.getStatus(), 200);
+
+  // Different cf-connecting-ip sharing the same x-forwarded-for edge IP gets its own bucket.
+  const resB1 = mockRes();
+  limiter(studentB, resB1.res, () => {});
+  assert.equal(resB1.getStatus(), 200);
+
+  // Same cf-connecting-ip hits the limit.
+  const resA2 = mockRes();
+  limiter(studentA, resA2.res, () => {});
+  assert.equal(resA2.getStatus(), 429);
+
+  // Whitespace cf-connecting-ip falls back to last x-forwarded-for entry (172.70.0.1).
+  const resFallback1 = mockRes();
+  limiter(fallbackReq, resFallback1.res, () => {});
+  assert.equal(resFallback1.getStatus(), 200);
+  const resFallback2 = mockRes();
+  limiter(fallbackReq, resFallback2.res, () => {});
+  assert.equal(resFallback2.getStatus(), 429);
+});

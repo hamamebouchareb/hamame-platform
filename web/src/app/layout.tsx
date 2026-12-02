@@ -54,6 +54,11 @@ export const metadata: Metadata = {
     title: "Hamame — Plateforme QCM Médecine & Résidanat Algérie",
     description: "Hamame — Algerian medical & Résidanat exam prep platform",
   },
+  appleWebApp: {
+    capable: true,
+    title: "Hamame",
+    statusBarStyle: "default",
+  },
 };
 
 export default function RootLayout({

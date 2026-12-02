@@ -16,6 +16,7 @@ function serializePriceDzd(priceDzd: { toNumber: () => number } | null): number 
 async function listActivePlans(_req: Request, res: Response, next: NextFunction) {
   try {
     const plans = await prisma.plan.findMany({ where: { isActive: true } });
+    res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=600");
     res.status(200).json({
       plans: plans.map((plan) => ({
         ...plan,
