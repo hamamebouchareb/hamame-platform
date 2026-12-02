@@ -200,11 +200,15 @@ async function listFriendRequests(req: Request, res: Response, next: NextFunctio
     const requests = await prisma.friendship.findMany({
       where: { userIdB: me, status: "pending" },
       orderBy: { userIdA: "asc" },
-      include: { userA: { select: { id: true, fullName: true } } },
+      include: { userA: { select: { id: true, fullName: true, profilePhotoUrl: true } } },
     });
 
     res.status(200).json({
-      requests: requests.map((row) => ({ userId: row.userA.id, fullName: row.userA.fullName })),
+      requests: requests.map((row) => ({
+        userId: row.userA.id,
+        fullName: row.userA.fullName,
+        profilePhotoUrl: row.userA.profilePhotoUrl,
+      })),
     });
   } catch (err) {
     next(err);
@@ -220,7 +224,7 @@ async function listOutgoingRequests(req: Request, res: Response, next: NextFunct
     const requests = await prisma.friendship.findMany({
       where: { userIdA: me, status: "pending" },
       orderBy: { userIdB: "asc" },
-      include: { userB: { select: { id: true, fullName: true } } },
+      include: { userB: { select: { id: true, fullName: true, profilePhotoUrl: true } } },
     });
     // A pending row must not survive once the pair is already friends (a second
     // row in the other direction). Those leftovers are why "En attente" stayed
@@ -240,7 +244,11 @@ async function listOutgoingRequests(req: Request, res: Response, next: NextFunct
     }
     const live = requests.filter((row) => !friendIds.has(row.userB.id));
     res.status(200).json({
-      requests: live.map((row) => ({ userId: row.userB.id, fullName: row.userB.fullName })),
+      requests: live.map((row) => ({
+        userId: row.userB.id,
+        fullName: row.userB.fullName,
+        profilePhotoUrl: row.userB.profilePhotoUrl,
+      })),
     });
   } catch (err) {
     next(err);

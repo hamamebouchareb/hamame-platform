@@ -8,6 +8,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
+import { emitFriendsChanged } from "@/lib/sync-events";
 import {
   AppHeader,
   AvatarPickerModal,
@@ -213,6 +214,7 @@ export default function ProfilePage() {
       setUserResults((prev) =>
         prev.map((row) => (row.id === targetId ? { ...row, relationship: "pending_sent" as const } : row))
       );
+      emitFriendsChanged();
     } catch (err) {
       setRequestError(err instanceof ApiError ? err.message : t("profile.friendActionError"));
     } finally {
@@ -231,6 +233,7 @@ export default function ProfilePage() {
       setUserResults((prev) =>
         prev.map((row) => (row.id === targetId ? { ...row, relationship: "friend" as const } : row))
       );
+      emitFriendsChanged();
       friendsData.refetch();
     } catch (err) {
       setRequestError(err instanceof ApiError ? err.message : t("profile.friendActionError"));

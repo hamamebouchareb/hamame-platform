@@ -14,6 +14,8 @@ export interface ResumeBarProps {
   /** Primary call-to-action label. Defaults to the "resume studying" string. */
   primaryLabel?: string;
   primaryHref: string;
+  onDismiss?: () => void;
+  dismissLabel?: string;
   className?: string;
 }
 
@@ -29,6 +31,8 @@ export function ResumeBar({
   metaLoading,
   primaryLabel,
   primaryHref,
+  onDismiss,
+  dismissLabel,
   className,
 }: ResumeBarProps) {
   const { t } = useLanguage();
@@ -54,12 +58,25 @@ export function ResumeBar({
         {subtitle ? <p className="mt-1 text-meta text-text-secondary">{subtitle}</p> : null}
       </div>
 
-      <Link
-        href={primaryHref}
-        className="inline-flex min-h-touch-target w-full shrink-0 items-center justify-center rounded-control bg-accent-primary px-6 text-body font-semibold text-on-accent shadow-glow-primary transition hover:brightness-110 active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:w-auto"
-      >
-        {resolvedLabel}
-      </Link>
+      <div className="flex shrink-0 items-center gap-2">
+        <Link
+          href={primaryHref}
+          className="inline-flex min-h-touch-target min-w-0 flex-1 items-center justify-center rounded-control bg-accent-primary px-5 text-body font-semibold text-on-accent shadow-glow-primary transition hover:brightness-110 active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:flex-initial sm:px-6"
+        >
+          {resolvedLabel}
+        </Link>
+        {onDismiss ? (
+          <button
+            type="button"
+            onClick={onDismiss}
+            data-testid="resume-dismiss"
+            aria-label={dismissLabel ?? t("banner.dismiss")}
+            className="inline-flex min-h-touch-target min-w-touch-target shrink-0 items-center justify-center rounded-control border border-border bg-surface-2 px-2 text-body text-text-secondary transition hover:bg-surface-3 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+          >
+            ×
+          </button>
+        ) : null}
+      </div>
     </section>
   );
 }

@@ -13,15 +13,16 @@ import {
   AppHeader,
   Footer,
   FriendsPanel,
+  Icon,
   LoadingSkeleton,
   MetricCard,
   PremiumCard,
-  PrimaryTabs,
   ProfileHero,
   ResumeBar,
   VerifyEmailBanner,
   WeeklyActivity,
 } from "@/components";
+import type { IconName } from "@/components/Icon";
 import type {
   AiCredits,
   ExamReadiness,
@@ -30,20 +31,28 @@ import type {
   Subscription,
 } from "@/lib/types";
 
-// Study-space navigation — the four Hamame pillars (labels resolve via nav.* keys).
-const STUDY_TABS = [
-  { id: "qcm", labelKey: "nav.qcm" },
-  { id: "bibliotheque", labelKey: "nav.library" },
-  { id: "suivi", labelKey: "nav.progress" },
-  { id: "revision", labelKey: "nav.revision" },
-] as const;
+interface QuickAction {
+  id: string;
+  href: string;
+  icon: IconName;
+  titleKey: "nav.qcm" | "nav.library" | "nav.revision" | "nav.simulations" | "nav.progress" | "nav.notes";
+  descKey:
+    | "dashboard.quickQcmDesc"
+    | "dashboard.quickLibraryDesc"
+    | "dashboard.quickRevisionDesc"
+    | "dashboard.quickSimulationsDesc"
+    | "dashboard.quickSuiviDesc"
+    | "dashboard.quickNotesDesc";
+}
 
-const STUDY_DESTINATIONS: Record<string, string | null> = {
-  qcm: "/qcm",
-  bibliotheque: "/faculties",
-  suivi: "/suivi",
-  revision: "/revision",
-};
+const STUDY_ACTIONS: readonly QuickAction[] = [
+  { id: "qcm", href: "/qcm", icon: "qcm", titleKey: "nav.qcm", descKey: "dashboard.quickQcmDesc" },
+  { id: "library", href: "/faculties", icon: "library", titleKey: "nav.library", descKey: "dashboard.quickLibraryDesc" },
+  { id: "revision", href: "/revision", icon: "revision", titleKey: "nav.revision", descKey: "dashboard.quickRevisionDesc" },
+  { id: "simulations", href: "/simulations", icon: "simulations", titleKey: "nav.simulations", descKey: "dashboard.quickSimulationsDesc" },
+  { id: "suivi", href: "/suivi", icon: "progress", titleKey: "nav.progress", descKey: "dashboard.quickSuiviDesc" },
+  { id: "notes", href: "/notes", icon: "notes", titleKey: "nav.notes", descKey: "dashboard.quickNotesDesc" },
+];
 
 // Interrupted-session marker written by /sessions/[id] (see that page's persistence
 // effect). localStorage is deliberate — the backend has no active-session endpoint.
@@ -77,9 +86,10 @@ function readinessTone(label: ExamReadiness["label"]): "primary" | "success" | "
   }
 }
 
-function firstName(fullName: string): string {
-  const part = fullName.trim().split(/\s+/)[0];
-  return part || fullName;
+function firstName(fullName?: string | null): string {
+  const trimmed = (fullName ?? "").trim();
+  if (!trimmed) return "";
+  return trimmed.split(/\s+/)[0] || trimmed;
 }
 
 function formatActivity(
@@ -134,26 +144,35 @@ export default function DashboardPage() {
   useEffect(() => {
     setActiveSession(readActiveSession());
   }, []);
+
+  useEffect(() => {
+    if (!activeSession || !progress.data?.recentActivity) return;
+    const completed = progress.data.recentActivity.some(
+      (item) => item.type === "session" && item.id === activeSession.id
+    );
+    if (completed) {
+      try {
+        window.localStorage.removeItem(ACTIVE_SESSION_KEY);
+      } catch {
+        // Ignore storage errors.
+      }
+      setActiveSession(null);
+    }
+  }, [activeSession, progress.data]);
   /* eslint-enable react-hooks/set-state-in-effect */
+
+  function dismissActiveSession() {
+    try {
+      window.localStorage.removeItem(ACTIVE_SESSION_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+    setActiveSession(null);
+  }
 
   function handleLogout() {
     logout();
     router.push("/login");
-  }
-
-  function retryReadiness() {
-    router.refresh();
-    window.location.reload();
-  }
-
-  function handleStudyTab(id: string) {
-    const destination = STUDY_DESTINATIONS[id];
-    if (!destination) return;
-    if (destination.startsWith("#")) {
-      document.getElementById(destination.slice(1))?.scrollIntoView({ behavior: "smooth" });
-    } else {
-      router.push(destination);
-    }
   }
 
   if (!isHydrated || !user) {
@@ -214,7 +233,7 @@ export default function DashboardPage() {
       <AppHeader user={user} onLogout={handleLogout} />
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-card-padding py-section-gap">
-        <div className="grid gap-section-gap lg:grid-cols-[minmax(0,1fr)_280px] lg:items-start">
+        <div className="grid gap-section-gap lg:grid-cols-[minmax(0,1fr)_300px] lg:items-start">
           <div className="flex min-w-0 flex-col gap-section-gap">
             {/* 0. Email-verification nudge (warn-only: renders nothing when verified) */}
             <VerifyEmailBanner />
@@ -227,6 +246,8 @@ export default function DashboardPage() {
               metaLoading={!activeSession && hasAnyActivity && dueReviews.isLoading}
               primaryLabel={resumeBar.primaryLabel}
               primaryHref={resumeBar.primaryHref}
+              onDismiss={activeSession ? dismissActiveSession : undefined}
+              dismissLabel={t("dashboard.dismissSession")}
             />
 
             {/* 2. Hero / welcome */}
@@ -242,7 +263,7 @@ export default function DashboardPage() {
               }
               loading={readiness.isLoading}
               error={readiness.error}
-              onRetry={retryReadiness}
+              onRetry={readiness.refetch}
             />
 
             {/* 3. KPI row — max 3 */}
@@ -252,7 +273,7 @@ export default function DashboardPage() {
                 value={progress.data?.streak.currentStreakDays ?? 0}
                 loading={progress.isLoading}
                 error={progress.error ? t("dashboard.streakError") : null}
-                onRetry={retryReadiness}
+                onRetry={progress.refetch}
                 tone="primary"
               />
               <MetricCard
@@ -266,7 +287,7 @@ export default function DashboardPage() {
                 }
                 loading={progress.isLoading}
                 error={progress.error ? t("dashboard.accuracyError") : null}
-                onRetry={retryReadiness}
+                onRetry={progress.refetch}
                 tone="suivi"
               />
               <MetricCard
@@ -275,29 +296,50 @@ export default function DashboardPage() {
                 value={readinessData ? readinessData.score : "—"}
                 loading={readiness.isLoading}
                 error={readiness.error}
-                onRetry={retryReadiness}
+                onRetry={readiness.refetch}
                 tone={readinessData ? readinessTone(readinessData.label) : "neutral"}
               />
             </section>
 
-            {/* 4. Study-space nav */}
-            <section aria-label={t("dashboard.studySpace")}>
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-display text-h2 font-semibold text-text-primary">{t("dashboard.studySpace")}</h2>
-                <PrimaryTabs
-                  tabs={STUDY_TABS.map((tab) => ({ id: tab.id, label: t(tab.labelKey) }))}
-                  activeId="qcm"
-                  onChange={handleStudyTab}
-                  ariaLabel={t("dashboard.studyFields")}
-                />
+            {/* 4. Study Space quick-action grid */}
+            <section aria-label={t("dashboard.studySpace")} data-testid="study-space-grid">
+              <h2 className="mb-3 font-display text-h2 font-semibold text-text-primary">{t("dashboard.studySpace")}</h2>
+              <div className="grid grid-cols-1 gap-card-gap sm:grid-cols-2 xl:grid-cols-3">
+                {STUDY_ACTIONS.map((action) => (
+                  <Link
+                    key={action.id}
+                    href={action.href}
+                    className="group flex items-start gap-3 rounded-card border border-border bg-surface-1 p-4 shadow-card transition hover:border-border-strong hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  >
+                    <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-control bg-surface-2 text-text-primary transition group-hover:bg-accent-primary group-hover:text-on-accent">
+                      <Icon name={action.icon} size={20} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="truncate font-display text-body font-semibold text-text-primary">
+                          {t(action.titleKey)}
+                        </span>
+                        {action.id === "revision" && dueReviewCount > 0 ? (
+                          <span className="shrink-0 rounded-pill bg-accent-primary px-2 py-0.5 text-caption font-bold tabular-nums text-on-accent">
+                            {dueReviewCount}
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="mt-0.5 block text-meta text-text-secondary">{t(action.descKey)}</span>
+                    </span>
+                  </Link>
+                ))}
               </div>
             </section>
 
             {/* 5. Recent activity */}
             <section id="activite" aria-label={t("dashboard.recentActivity")}>
-              <div className="mb-3 flex items-end justify-between gap-3">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                 <h2 className="font-display text-h2 font-semibold text-text-primary">{t("dashboard.recentActivity")}</h2>
-                <Link href="/historique" className="text-meta font-medium text-accent-soft hover:text-text-primary">
+                <Link
+                  href="/historique"
+                  className="inline-flex min-h-touch-target items-center rounded-pill border border-border bg-surface-2 px-3.5 text-meta font-semibold text-text-primary transition hover:border-border-strong hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                >
                   {t("dashboard.seeHistory")}
                 </Link>
               </div>
@@ -315,7 +357,7 @@ export default function DashboardPage() {
                 })}
                 loading={progress.isLoading}
                 error={progress.error ? t("dashboard.activityError", { error: progress.error }) : null}
-                onRetry={retryReadiness}
+                onRetry={progress.refetch}
                 emptyTitle={t("dashboard.noActivityTitle")}
                 emptyDescription={t("dashboard.noActivityDesc")}
                 emptyAction={{ label: t("dashboard.createQcm"), href: "/qcm" }}
@@ -324,7 +366,7 @@ export default function DashboardPage() {
           </div>
 
           {/* Secondary column */}
-          <aside className="flex flex-col gap-card-gap lg:sticky lg:top-6">
+          <aside className="flex min-w-0 flex-col gap-card-gap lg:sticky lg:top-6">
             {/* Credits */}
             <article
               className={[
@@ -343,7 +385,7 @@ export default function DashboardPage() {
                   <p className="text-body text-danger">{t("dashboard.balanceError", { error: credits.error })}</p>
                   <button
                     type="button"
-                    onClick={retryReadiness}
+                    onClick={credits.refetch}
                     className="mt-2 inline-flex min-h-touch-target items-center justify-center rounded-control border border-border bg-surface-1 px-3 text-meta font-medium text-text-primary transition hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:bg-surface-2"
                   >
                     {t("common.retry")}
@@ -491,12 +533,27 @@ export default function DashboardPage() {
               <ActivationCodeCard onRedeemed={subscription.refetch} />
             ) : null}
 
+            {/* Points quick card */}
+            <article className="rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-meta font-medium uppercase tracking-wide text-text-secondary">{t("dashboard.pointsCard")}</p>
+                <Icon name="points" size={18} className="text-warning" />
+              </div>
+              <p className="mt-1 text-meta text-text-secondary">{t("dashboard.pointsCardDesc")}</p>
+              <Link
+                href="/points"
+                className="mt-3 inline-flex min-h-touch-target items-center justify-center rounded-pill border border-border bg-surface-2 px-4 text-meta font-semibold text-text-primary transition hover:border-border-strong hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+              >
+                {t("dashboard.pointsCard")}
+              </Link>
+            </article>
+
             {/* Resources */}
             <article className="rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
               <p className="text-meta font-medium uppercase tracking-wide text-text-secondary">{t("dashboard.resources")}</p>
               <Link
                 href="/resources"
-                className="inline-flex min-h-touch-target items-center text-body font-medium text-accent-soft transition hover:text-accent-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                className="mt-3 inline-flex min-h-touch-target items-center justify-center rounded-pill border border-border bg-surface-2 px-4 text-meta font-semibold text-text-primary transition hover:border-border-strong hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
               >
                 {t("dashboard.allResources")}
               </Link>

@@ -9,6 +9,12 @@ import { useRequireAuth } from "@/lib/useRequireAuth";
 import { apiFetch, ApiError } from "@/lib/api";
 import { AppHeader, EmptyState, Footer, LoadingSkeleton } from "@/components";
 import { cx } from "@/lib/cx";
+import {
+  emitFriendsChanged,
+  emitNotificationsChanged,
+  onFriendsChanged,
+  onNotificationsChanged,
+} from "@/lib/sync-events";
 import type { NotificationItem } from "@/components/NotificationsBell";
 
 type NotificationTab = "all" | "social" | "prix" | "systeme";
@@ -49,6 +55,8 @@ export default function NotificationsPage() {
   const [total, setTotal] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
 
   function handleLogout() {
     logout();
@@ -95,24 +103,59 @@ export default function NotificationsPage() {
   }, [isHydrated, user, tab, loadPage]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
+  useEffect(() => {
+    if (!isHydrated || !user) return;
+    const unsubFriends = onFriendsChanged(() => void loadPage(page, tab));
+    const unsubNotifs = onNotificationsChanged(() => void loadPage(page, tab));
+    return () => {
+      unsubFriends();
+      unsubNotifs();
+    };
+  }, [isHydrated, user, page, tab, loadPage]);
+
   async function markRead(item: NotificationItem) {
     if (item.isRead) return;
+    setActionError(null);
     setItems((prev) => prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n)));
     setUnreadCount((c) => Math.max(0, c - 1));
     try {
       await apiFetch(`/notifications/${item.id}/read`, { method: "PATCH" });
-    } catch {
+      emitNotificationsChanged();
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : t("notifs.actionError"));
       if (user) void loadPage(page, tab);
     }
   }
 
   async function markAllRead() {
+    setActionError(null);
     try {
       await apiFetch("/notifications/read-all", { method: "POST" });
       setItems((prev) => prev.map((n) => ({ ...n, isRead: true })));
       setUnreadCount(0);
-    } catch {
+      emitNotificationsChanged();
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : t("notifs.actionError"));
       if (user) void loadPage(page, tab);
+    }
+  }
+
+  async function handleFriendDecision(userId: string, action: "accept" | "decline") {
+    if (busyRequestId) return;
+    setBusyRequestId(userId);
+    setActionError(null);
+    try {
+      if (action === "accept") {
+        await apiFetch(`/friends/${userId}/accept`, { method: "POST" });
+      } else {
+        await apiFetch(`/friends/${userId}`, { method: "DELETE" });
+      }
+      emitFriendsChanged();
+      await loadPage(page, tab);
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : t("notifs.actionError"));
+    } finally {
+      setBusyRequestId(null);
     }
   }
 
@@ -171,6 +214,12 @@ export default function NotificationsPage() {
           ))}
         </div>
 
+        {actionError ? (
+          <p role="alert" className="mt-3 rounded-control border border-danger/40 bg-surface-2 px-3 py-2 text-sm text-danger">
+            {actionError}
+          </p>
+        ) : null}
+
         {tab === "all" || tab === "social" ? (
           requests.length > 0 ? (
             <div className="mt-4 rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
@@ -179,22 +228,20 @@ export default function NotificationsPage() {
                 {requests.map((request) => (
                   <li key={request.userId} className="rounded-control border border-border px-3 py-2">
                     <p className="truncate text-body font-semibold text-text-primary">{request.fullName ?? "—"}</p>
-                    <div className="mt-1 flex gap-3">
+                    <div className="mt-2 flex gap-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          void apiFetch(`/friends/${request.userId}/accept`, { method: "POST" }).then(() => void loadPage(page, tab));
-                        }}
-                        className="text-caption font-semibold text-accent-soft"
+                        disabled={busyRequestId === request.userId}
+                        onClick={() => void handleFriendDecision(request.userId, "accept")}
+                        className="inline-flex min-h-8 items-center rounded-pill bg-accent-primary px-3 text-caption font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
                       >
-                        {t("friends.approve")}
+                        {busyRequestId === request.userId ? "…" : t("friends.approve")}
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          void apiFetch(`/friends/${request.userId}`, { method: "DELETE" }).then(() => void loadPage(page, tab));
-                        }}
-                        className="text-caption font-medium text-danger"
+                        disabled={busyRequestId === request.userId}
+                        onClick={() => void handleFriendDecision(request.userId, "decline")}
+                        className="inline-flex min-h-8 items-center rounded-pill border border-danger/40 px-3 text-caption font-medium text-danger transition hover:bg-surface-2 disabled:opacity-50"
                       >
                         {t("friends.decline")}
                       </button>

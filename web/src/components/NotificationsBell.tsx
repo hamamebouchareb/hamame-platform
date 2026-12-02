@@ -2,10 +2,16 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, ApiError } from "@/lib/api";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
 import { cx } from "@/lib/cx";
+import {
+  emitFriendsChanged,
+  emitNotificationsChanged,
+  onFriendsChanged,
+  onNotificationsChanged,
+} from "@/lib/sync-events";
 
 export type NotificationCategory = "social" | "prix" | "systeme";
 type NotificationTab = "all" | NotificationCategory;
@@ -50,6 +56,9 @@ export function NotificationsBell() {
   const [unreadCount, setUnreadCount] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
+  const [markingAll, setMarkingAll] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const isOpenRef = useRef(open);
   const tabRef = useRef<NotificationTab>(tab);
@@ -121,9 +130,19 @@ export function NotificationsBell() {
       void refreshUnread();
       if (isOpenRef.current) void loadList(tabRef.current);
     }, 45_000);
+    const unsubFriends = onFriendsChanged(() => {
+      void refreshUnread();
+      if (isOpenRef.current) void loadList(tabRef.current);
+    });
+    const unsubNotifs = onNotificationsChanged(() => {
+      void refreshUnread();
+      if (isOpenRef.current) void loadList(tabRef.current);
+    });
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearInterval(interval);
+      unsubFriends();
+      unsubNotifs();
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [refreshUnread, loadList]);
@@ -148,22 +167,51 @@ export function NotificationsBell() {
 
   async function markRead(item: NotificationItem) {
     if (item.isRead) return;
+    setActionError(null);
     setItems((prev) => prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n)));
     setUnreadCount((c) => Math.max(0, c - 1));
     try {
       await apiFetch(`/notifications/${item.id}/read`, { method: "PATCH" });
-    } catch {
+      emitNotificationsChanged();
+    } catch (err) {
+      setItems((prev) => prev.map((n) => (n.id === item.id ? { ...n, isRead: false } : n)));
+      setActionError(err instanceof ApiError ? err.message : t("notifs.actionError"));
       void refreshUnread();
     }
   }
 
   async function markAllRead() {
+    if (markingAll) return;
+    setMarkingAll(true);
+    setActionError(null);
     try {
       await apiFetch("/notifications/read-all", { method: "POST" });
       setItems((prev) => prev.map((n) => ({ ...n, isRead: true })));
       setUnreadCount(0);
-    } catch {
-      // Silent — the page offers the retry path.
+      emitNotificationsChanged();
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : t("notifs.actionError"));
+    } finally {
+      setMarkingAll(false);
+    }
+  }
+
+  async function handleFriendDecision(userId: string, action: "accept" | "decline") {
+    if (busyRequestId) return;
+    setBusyRequestId(userId);
+    setActionError(null);
+    try {
+      if (action === "accept") {
+        await apiFetch(`/friends/${userId}/accept`, { method: "POST" });
+      } else {
+        await apiFetch(`/friends/${userId}`, { method: "DELETE" });
+      }
+      emitFriendsChanged();
+      await loadList(tab);
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : t("notifs.actionError"));
+    } finally {
+      setBusyRequestId(null);
     }
   }
 
@@ -194,21 +242,28 @@ export function NotificationsBell() {
       {open ? (
         <div
           role="menu"
+          data-testid="notifications-panel"
           aria-label={t("nav.notifications")}
-          className="hamame-dialog-enter absolute right-0 top-full z-40 mt-2 max-h-[70vh] w-80 overflow-y-auto rounded-card border border-border bg-surface-2 p-2 shadow-card-lg"
+          className="hamame-dialog-enter fixed inset-x-3 top-16 z-50 max-h-[75vh] overflow-y-auto rounded-card border border-border bg-surface-2 p-2 shadow-card-lg sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-80"
         >
           <div className="flex items-center justify-between gap-2 px-2 py-1">
             <p className="text-body font-semibold text-text-primary">{t("nav.notifications")}</p>
             {unreadCount > 0 ? (
               <button
                 type="button"
+                disabled={markingAll}
                 onClick={() => void markAllRead()}
-                className="text-meta font-medium text-accent-soft underline underline-offset-2 hover:text-accent-soft/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                className="min-h-touch-target px-2 text-meta font-semibold text-text-primary underline underline-offset-2 transition hover:opacity-80 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
               >
-                {t("notifs.markAll")}
+                {markingAll ? "…" : t("notifs.markAll")}
               </button>
             ) : null}
           </div>
+          {actionError ? (
+            <p role="alert" className="mx-2 mb-1 rounded-control border border-danger/40 bg-surface-1 px-2.5 py-1.5 text-caption text-danger">
+              {actionError}
+            </p>
+          ) : null}
           <div className="flex gap-1 overflow-x-auto px-1 py-1" role="group" aria-label={t("notifs.filterAria")}>
             {TABS.map((entry) => (
               <button
@@ -233,22 +288,20 @@ export function NotificationsBell() {
                 <li key={request.userId} className="rounded-control px-3 py-2">
                   <p className="truncate text-body font-medium text-text-primary">{request.fullName ?? "—"}</p>
                   <p className="text-caption text-text-secondary">{t("friends.requests")}</p>
-                  <div className="mt-1 flex gap-3">
+                  <div className="mt-1.5 flex gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        void apiFetch(`/friends/${request.userId}/accept`, { method: "POST" }).then(() => loadList(tab));
-                      }}
-                      className="text-caption font-semibold text-accent-soft"
+                      disabled={busyRequestId === request.userId}
+                      onClick={() => void handleFriendDecision(request.userId, "accept")}
+                      className="inline-flex min-h-8 items-center rounded-pill bg-accent-primary px-3 text-caption font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
                     >
-                      {t("friends.approve")}
+                      {busyRequestId === request.userId ? "…" : t("friends.approve")}
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        void apiFetch(`/friends/${request.userId}`, { method: "DELETE" }).then(() => loadList(tab));
-                      }}
-                      className="text-caption font-medium text-danger"
+                      disabled={busyRequestId === request.userId}
+                      onClick={() => void handleFriendDecision(request.userId, "decline")}
+                      className="inline-flex min-h-8 items-center rounded-pill border border-danger/40 px-3 text-caption font-medium text-danger transition hover:bg-surface-3 disabled:opacity-50"
                     >
                       {t("friends.decline")}
                     </button>
@@ -292,7 +345,7 @@ export function NotificationsBell() {
             <Link
               href="/notifications"
               onClick={() => setOpen(false)}
-              className="block rounded-control px-3 py-2 text-center text-body font-medium text-accent-soft transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+              className="block rounded-control px-3 py-2 text-center text-body font-semibold text-text-primary transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               {t("bell.viewAll")}
             </Link>
