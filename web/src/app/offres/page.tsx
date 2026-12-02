@@ -5,6 +5,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
 import { useApiResource } from "@/lib/useApiResource";
+import { useIsNativeApp } from "@/lib/capacitor";
 import { ButtonLink, Card, ErrorState, Footer, LoadingSkeleton, PageShell } from "@/components";
 import { LegalBackRow } from "@/components/LegalBackRow";
 import type { AiCreditPack, PremiumOffer } from "@/lib/types";
@@ -30,6 +31,7 @@ function formatNumber(value: number, lang: UiLanguage): string {
 export default function OffersPage() {
   const { user, isHydrated, logout } = useAuth();
   const { lang, t } = useLanguage();
+  const isNative = useIsNativeApp();
   const plans = useApiResource<{ plans: PlanRow[] }>("/plans");
   const catalog = useApiResource<Catalog>("/wallet/catalog");
 
@@ -99,9 +101,11 @@ export default function OffersPage() {
                 </Card>
               ))}
             </ul>
-            <ButtonLink href={user ? "/subscription" : "/register"} className="mt-4">
-              {user ? t("offers.ctaPremium") : t("landing.ctaPrimary")}
-            </ButtonLink>
+            {!isNative && (
+              <ButtonLink href={user ? "/subscription" : "/register"} className="mt-4">
+                {user ? t("offers.ctaPremium") : t("landing.ctaPrimary")}
+              </ButtonLink>
+            )}
           </section>
 
           <section aria-labelledby="offers-jetons">

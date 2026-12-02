@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Hamame</string>
+    <string name="title_activity_main">Hamame</string>
+    <string name="package_name">app.hamame.med</string>
+    <string name="custom_url_scheme">app.hamame.med</string>
+</resources>

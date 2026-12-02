@@ -6,6 +6,7 @@ import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
 import { apiFetch, ApiError } from "@/lib/api";
+import { useIsNativeApp } from "@/lib/capacitor";
 import { cx } from "@/lib/cx";
 import {
   ActivationCodeCard,
@@ -34,6 +35,7 @@ function formatNumber(value: number, lang: UiLanguage): string {
 export default function SubscriptionPage() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { lang, t } = useLanguage();
+  const isNative = useIsNativeApp();
   const canFetch = isHydrated && !!user;
   // Admin/super_admin: the backend resolves an unrestricted Premium scope
   // (entitlements.ts), so the buy/activate sections below are noise — hide them.
@@ -227,7 +229,7 @@ export default function SubscriptionPage() {
             )}
           </Card>
 
-          {!isStaff && (
+          {!isStaff && !isNative && (
             <section aria-labelledby="premium-offers">
             <h2 id="premium-offers" className="font-display text-h3 font-bold text-text-primary">
               {t("prem.offersTitle")}

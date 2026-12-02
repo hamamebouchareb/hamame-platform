@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Hamame — Connexion requise</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: #0a0e17;
+        color: #f4f6fb;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      main {
+        width: 100%;
+        max-width: 380px;
+        padding: 28px 24px;
+        border-radius: 16px;
+        border: 1px solid #263252;
+        background: #131a2b;
+        text-align: center;
+      }
+      h1 {
+        margin: 0 0 10px;
+        font-size: 1.25rem;
+      }
+      p {
+        margin: 0 0 20px;
+        color: #9aa6c3;
+        font-size: 0.95rem;
+        line-height: 1.5;
+      }
+      button {
+        width: 100%;
+        min-height: 44px;
+        border: 0;
+        border-radius: 9999px;
+        background: #2563eb;
+        color: #ffffff;
+        font-size: 1rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:active {
+        opacity: 0.9;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Connexion internet requise</h1>
+      <p>Impossible de joindre Hamame. Vérifiez votre connexion internet puis réessayez.</p>
+      <button type="button" onclick="window.location.href='https://hamame.app'">Réessayer</button>
+    </main>
+  </body>
+</html>

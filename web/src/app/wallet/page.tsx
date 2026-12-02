@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useLanguage } from "@/context/LanguageContext";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { apiFetch, ApiError } from "@/lib/api";
+import { useIsNativeApp } from "@/lib/capacitor";
 import { localeFor, type I18nKey, type UiLanguage } from "@/lib/i18n";
 import { cx } from "@/lib/cx";
 import Link from "next/link";
@@ -128,6 +129,7 @@ function CopyRow({ label, value, display }: { label: string; value: string; disp
 function WalletContent() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { lang, t } = useLanguage();
+  const isNative = useIsNativeApp();
   const router = useRouter();
   const searchParams = useSearchParams();
   const returningOrderId = searchParams.get("order");
@@ -138,6 +140,7 @@ function WalletContent() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [tab, setTab] = useState<Tab>("online");
+  const activeTab: Tab = isNative ? "code" : tab;
   const [notice, setNotice] = useState<{ kind: "success" | "error" | "info"; text: string } | null>(null);
 
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
@@ -430,25 +433,27 @@ function WalletContent() {
             <h2 id="wallet-recharge" className="font-display text-h3 font-bold text-text-primary">
               {t("wal.rechargeTitle")}
             </h2>
-            <div role="tablist" className="mt-3 grid grid-cols-3 gap-1 rounded-control border border-border bg-surface-2 p-1">
-              {tabs.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === item.id}
-                  onClick={() => setTab(item.id)}
-                  className={cx(
-                    "min-h-touch-target rounded-control px-2 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                    tab === item.id ? "bg-surface-1 text-text-primary shadow-card" : "text-text-secondary hover:text-text-primary"
-                  )}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
+            {!isNative && (
+              <div role="tablist" className="mt-3 grid grid-cols-3 gap-1 rounded-control border border-border bg-surface-2 p-1">
+                {tabs.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === item.id}
+                    onClick={() => setTab(item.id)}
+                    className={cx(
+                      "min-h-touch-target rounded-control px-2 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                      activeTab === item.id ? "bg-surface-1 text-text-primary shadow-card" : "text-text-secondary hover:text-text-primary"
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
-            {tab === "online" && (
+            {!isNative && activeTab === "online" && (
               <div role="tabpanel" className="mt-4 flex flex-col gap-card-gap">
                 {!wallet.methods.online && (
                   <Card variant="elevated">
@@ -518,7 +523,7 @@ function WalletContent() {
               </div>
             )}
 
-            {tab === "transfer" && (
+            {!isNative && activeTab === "transfer" && (
               <div role="tabpanel" className="mt-4 flex flex-col gap-card-gap">
                 {!wallet.methods.transfer ? (
                   <Card variant="elevated">
@@ -621,7 +626,7 @@ function WalletContent() {
               </div>
             )}
 
-            {tab === "code" && (
+            {activeTab === "code" && (
               <div role="tabpanel" className="mt-4 flex flex-col gap-card-gap">
                 <Card as="section">
                   <h3 className="text-body font-semibold text-text-primary">{t("wal.codeTitle")}</h3>
@@ -641,28 +646,30 @@ function WalletContent() {
                     </Button>
                   </form>
                 </Card>
-                <Card as="section">
-                  <h3 className="text-body font-semibold text-text-primary">{t("wal.buyCodeTitle")}</h3>
-                  {contacts.length === 0 ? (
-                    <p className="mt-2 text-meta text-text-secondary">{t("wal.noContacts")}</p>
-                  ) : (
-                    <ul className="mt-3 flex flex-col gap-2">
-                      {contacts.map(({ name, href }) => (
-                        <li key={name}>
-                          <a
-                            href={href}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex min-h-touch-target items-center justify-between rounded-control border border-border px-4 text-body font-medium text-text-primary transition hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                          >
-                            <span>{name}</span>
-                            <span className="text-meta text-text-secondary">{t("wal.contact")} →</span>
-                          </a>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </Card>
+                {!isNative && (
+                  <Card as="section">
+                    <h3 className="text-body font-semibold text-text-primary">{t("wal.buyCodeTitle")}</h3>
+                    {contacts.length === 0 ? (
+                      <p className="mt-2 text-meta text-text-secondary">{t("wal.noContacts")}</p>
+                    ) : (
+                      <ul className="mt-3 flex flex-col gap-2">
+                        {contacts.map(({ name, href }) => (
+                          <li key={name}>
+                            <a
+                              href={href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex min-h-touch-target items-center justify-between rounded-control border border-border px-4 text-body font-medium text-text-primary transition hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                            >
+                              <span>{name}</span>
+                              <span className="text-meta text-text-secondary">{t("wal.contact")} →</span>
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </Card>
+                )}
               </div>
             )}
           </section>

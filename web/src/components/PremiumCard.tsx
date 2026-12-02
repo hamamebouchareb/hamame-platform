@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { cx } from "@/lib/cx";
+import { useIsNativeApp } from "@/lib/capacitor";
 import { useLanguage } from "@/context/LanguageContext";
 import { LoadingSkeleton } from "@/components/LoadingSkeleton";
 
@@ -49,6 +50,7 @@ export function PremiumCard({
   className,
 }: PremiumCardProps) {
   const { t } = useLanguage();
+  const isNative = useIsNativeApp();
   if (status === "loading") {
     return (
       <article className={cx("rounded-card border border-border bg-surface-1 p-card-padding shadow-card", className)}>
@@ -95,14 +97,14 @@ export function PremiumCard({
           <p className="mt-1 text-meta text-text-secondary">
             {t("premium.freeDesc")}
           </p>
-          {upgradeHref ? (
+          {!isNative && upgradeHref ? (
             <Link
               href={upgradeHref}
               className="mt-3 inline-flex min-h-touch-target w-full items-center justify-center rounded-control bg-accent-secondary px-4 text-body font-medium text-on-accent transition hover:brightness-110 active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               {t("premium.upgrade")}
             </Link>
-          ) : onUpgrade ? (
+          ) : !isNative && onUpgrade ? (
             <button
               type="button"
               onClick={onUpgrade}
@@ -142,7 +144,7 @@ export function PremiumCard({
           <p className="mt-1 text-meta text-text-secondary">
             {t("premium.cancelledDesc", { date: cancelsAt ?? renewsAt ?? t("premium.noDate") })}
           </p>
-          {upgradeHref ? (
+          {!isNative && upgradeHref ? (
             <Link
               href={upgradeHref}
               className="mt-3 inline-flex min-h-touch-target w-full items-center justify-center rounded-control bg-accent-secondary px-4 text-body font-medium text-on-accent transition hover:brightness-110 active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"

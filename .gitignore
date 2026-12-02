@@ -82,3 +82,13 @@ docs/verification/import-manifest-*.json
 # src/scripts/import-hb-db.ts, never committed. Source hb-db/out-years/ quiz
 # JSON stays untracked too; only code + verification logs are tracked.
 hb-db/hamame-batch*.json
+
+# Gemini upload pack (duplicate file tree for external AI analysis) — never commit
+gemini-upload*/
+
+# Capacitor / Android build artifacts
+web/android/.gradle/
+web/android/build/
+web/android/app/build/
+web/android/local.properties
+web/android/app/release.keystore

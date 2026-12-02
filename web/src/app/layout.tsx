@@ -5,6 +5,7 @@ import { AuthProvider } from "@/context/AuthContext";
 import { LanguageProvider } from "@/context/LanguageContext";
 import { ThemeProvider } from "@/context/ThemeContext";
 import { AskHamameProvider, NetworkStatusBanner, ToastProvider } from "@/components";
+import { CapacitorBridge } from "@/components/CapacitorBridge";
 
 const manrope = Manrope({
   variable: "--font-hamame-sans",
@@ -86,6 +87,7 @@ export default function RootLayout({
           <LanguageProvider>
             <ThemeProvider>
               <ToastProvider>
+                <CapacitorBridge />
                 <NetworkStatusBanner />
                 <AskHamameProvider>{children}</AskHamameProvider>
               </ToastProvider>

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { apiFetch, ApiError } from "@/lib/api";
+import { useIsNativeApp } from "@/lib/capacitor";
 import { useLanguage } from "@/context/LanguageContext";
 import { useToast } from "@/components/Toast";
 import { cx } from "@/lib/cx";
@@ -36,6 +37,7 @@ export function ActivationCodeCard({
 }) {
   const toast = useToast();
   const { t } = useLanguage();
+  const isNative = useIsNativeApp();
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -120,33 +122,35 @@ export function ActivationCodeCard({
         </p>
       ) : null}
 
-      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-        <span className="text-meta text-text-secondary">{t("activation.getCode")}</span>
-        {[
-          { name: "WhatsApp", href: contacts?.whatsapp },
-          { name: "Telegram", href: contacts?.telegram },
-          { name: "Instagram", href: contacts?.instagram },
-          { name: "Facebook", href: contacts?.facebook },
-        ]
-          .filter((c): c is { name: string; href: string } => Boolean(c.href && /^https?:\/\//i.test(c.href)))
-          .map((c) => (
-            <a
-              key={c.name}
-              href={c.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex min-h-touch-target items-center rounded-pill border border-border bg-surface-2 px-3 py-1 text-meta font-medium text-text-primary transition hover:bg-surface-3"
-            >
-              {c.name}
-            </a>
-          ))}
-        <Link
-          href="/wallet"
-          className="inline-flex min-h-touch-target items-center text-meta font-semibold text-accent-primary hover:underline"
-        >
-          {t("activation.orWallet")} →
-        </Link>
-      </div>
+      {!isNative && (
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3">
+          <span className="text-meta text-text-secondary">{t("activation.getCode")}</span>
+          {[
+            { name: "WhatsApp", href: contacts?.whatsapp },
+            { name: "Telegram", href: contacts?.telegram },
+            { name: "Instagram", href: contacts?.instagram },
+            { name: "Facebook", href: contacts?.facebook },
+          ]
+            .filter((c): c is { name: string; href: string } => Boolean(c.href && /^https?:\/\//i.test(c.href)))
+            .map((c) => (
+              <a
+                key={c.name}
+                href={c.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-touch-target items-center rounded-pill border border-border bg-surface-2 px-3 py-1 text-meta font-medium text-text-primary transition hover:bg-surface-3"
+              >
+                {c.name}
+              </a>
+            ))}
+          <Link
+            href="/wallet"
+            className="inline-flex min-h-touch-target items-center text-meta font-semibold text-accent-primary hover:underline"
+          >
+            {t("activation.orWallet")} →
+          </Link>
+        </div>
+      )}
     </section>
   );
 }
