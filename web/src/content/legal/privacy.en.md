@@ -1,6 +1,6 @@
 ## Privacy Policy
 
-Last updated: November 26, 2026. Publisher: Abderrahmane Hamame Bouchareb, Sétif, Algeria. Contact: hamamebouchareb@gmail.com.
+Last updated: December 2026. Official website: https://hamame.app. Publisher: Abderrahmane Hamame Bouchareb, Sétif, Algeria. Contact: hamamebouchareb@gmail.com.
 
 ### 1. Who we are
 
@@ -27,11 +27,11 @@ We process your data with your consent, given at sign-up, and to perform the ser
 
 ### 4. Artificial intelligence
 
-Some features (hints, explanations) send to an AI provider (Anthropic) the question text, its options, its place in the curriculum and an approximate performance level on the module. We do not send your name, email or identifier. AI answers can be wrong: please double-check them.
+Some features (hints, explanations, assistant) send to our AI provider (Google Gemini / Anthropic) the question text, its options, its place in the curriculum and an approximate performance level on the module. We do not send your name, email or identifier. AI answers can be wrong: please double-check them.
 
 ### 5. Providers and hosting
 
-We use: Supabase (database, Ireland region), Railway (application server), Vercel (website), Resend (email delivery), Twilio (SMS delivery), Google (optional sign-in) and Anthropic (AI features). We do not sell your data and we do not show advertising. Some of these providers are located outside Algeria, so your data may be processed abroad.
+We use: Supabase (database, Ireland region), Railway (application server), Vercel (website https://hamame.app), Resend (email delivery), Twilio (SMS delivery), Google (optional sign-in and Gemini AI) and Anthropic (AI features). We do not sell your data and we do not show advertising. Some of these providers are located outside Algeria, so your data may be processed abroad.
 
 ### 6. Browser storage
 

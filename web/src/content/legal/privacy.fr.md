@@ -1,6 +1,6 @@
 ## Politique de confidentialité
 
-Dernière mise à jour : 26 novembre 2026. Éditeur : Abderrahmane Hamame Bouchareb, Sétif, Algérie. Contact : hamamebouchareb@gmail.com.
+Dernière mise à jour : Décembre 2026. Site officiel : https://hamame.app. Éditeur : Abderrahmane Hamame Bouchareb, Sétif, Algérie. Contact : hamamebouchareb@gmail.com.
 
 ### 1. Qui sommes-nous
 
@@ -27,11 +27,11 @@ Nous traitons vos données avec votre consentement, donné à l'inscription, et 
 
 ### 4. Intelligence artificielle
 
-Certaines fonctions (indices, explications) envoient à un fournisseur d'intelligence artificielle (Anthropic) le texte de la question, ses options, sa place dans le programme et un niveau de performance approximatif sur le module. Nous n'envoyons ni votre nom, ni votre e-mail, ni votre identifiant. Les réponses de l'IA peuvent être inexactes : vérifiez-les.
+Certaines fonctions (indices, explications, assistant) envoient à notre fournisseur d'intelligence artificielle (Google Gemini / Anthropic) le texte de la question, ses options, sa place dans le programme et un niveau de performance approximatif sur le module. Nous n'envoyons ni votre nom, ni votre e-mail, ni votre identifiant. Les réponses de l'IA peuvent être inexactes : vérifiez-les.
 
 ### 5. Prestataires et hébergement
 
-Nous faisons appel à : Supabase (base de données, région Irlande), Railway (serveur de l'application), Vercel (site web), Resend (envoi d'e-mails), Twilio (envoi de SMS), Google (connexion facultative) et Anthropic (fonctions d'IA). Nous ne vendons pas vos données et nous n'affichons pas de publicité. Certains de ces prestataires se trouvent hors d'Algérie : vos données peuvent donc être traitées à l'étranger.
+Nous faisons appel à : Supabase (base de données, région Irlande), Railway (serveur de l'application), Vercel (site web https://hamame.app), Resend (envoi d'e-mails), Twilio (envoi de SMS), Google (connexion facultative et IA Gemini) et Anthropic (fonctions d'IA). Nous ne vendons pas vos données et nous n'affichons pas de publicité. Certains de ces prestataires se trouvent hors d'Algérie : vos données peuvent donc être traitées à l'étranger.
 
 ### 6. Stockage dans votre navigateur
 

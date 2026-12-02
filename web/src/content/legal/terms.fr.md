@@ -1,6 +1,6 @@
 ## Conditions générales d'utilisation
 
-Dernière mise à jour : 26 novembre 2026. Éditeur : Abderrahmane Hamame Bouchareb, Sétif, Algérie. Contact : hamamebouchareb@gmail.com.
+Dernière mise à jour : Décembre 2026. Site officiel : https://hamame.app. Éditeur : Abderrahmane Hamame Bouchareb, Sétif, Algérie. Contact : hamamebouchareb@gmail.com.
 
 ### 1. Objet
 
@@ -24,7 +24,7 @@ Hamame est un outil de préparation aux examens, pas un avis médical ni une ré
 
 ### 6. Offres et paiement
 
-L'offre gratuite donne accès à la banque de questions, aux modes entraînement et examen, à des statistiques de base et à un nombre limité de crédits d'IA. L'offre premium ajoute les cours officiels complets, des examens blancs illimités, davantage de crédits d'IA et une assistance prioritaire. Prix actuel du premium : 1 500 DA par mois ; le prix affiché au moment du paiement s'applique. Le paiement se fait pour l'instant hors de la plateforme ; après confirmation du paiement, un code d'activation vous est remis. Le code est personnel et à usage unique, et donne accès au premium pour la durée prévue. À l'expiration, votre compte repasse à l'offre gratuite. Remboursement : les codes d'activation utilisés ne sont pas remboursables, sauf obligation légale ou dysfonctionnement majeur du service ; contactez-nous par e-mail pour toute demande.
+L'offre gratuite donne accès à la banque de questions (dans la limite quotidienne affichée), aux modes entraînement et examen, à des statistiques de base, aux Points d'étude gratuits et à un quota quotidien de crédits d'IA. L'offre Premium ajoute les QCM illimités, les cours officiels complets, les simulations et un quota d'IA généreux (sans jamais facturer par QCM). Les tarifs affichés sur https://hamame.app/offres au moment de l'activation s'appliquent. L'activation peut se faire par code d'activation, virement CCP/BaridiMob via votre portefeuille de jetons prépayés, ou échange de Points d'étude gratuits. Le code est personnel et à usage unique. À l'expiration de la période couverte, votre compte repasse à l'offre gratuite. Remboursement : les codes d'activation utilisés et périodes entamées ne sont pas remboursables, sauf obligation légale ou dysfonctionnement majeur du service ; contactez-nous par e-mail pour toute demande.
 
 ### 7. Suspension et résiliation
 

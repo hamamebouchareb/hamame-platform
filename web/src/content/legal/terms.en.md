@@ -1,6 +1,6 @@
 ## Terms of Use
 
-Last updated: November 26, 2026. Publisher: Abderrahmane Hamame Bouchareb, Sétif, Algeria. Contact: hamamebouchareb@gmail.com.
+Last updated: December 2026. Official website: https://hamame.app. Publisher: Abderrahmane Hamame Bouchareb, Sétif, Algeria. Contact: hamamebouchareb@gmail.com.
 
 ### 1. Purpose
 
@@ -24,7 +24,7 @@ Hamame is an exam-preparation tool, not medical advice or a clinical reference. 
 
 ### 6. Plans and payment
 
-The free plan gives access to the question bank, practice and exam modes, basic statistics and a limited number of AI credits. The premium plan adds the full official courses, unlimited mock exams, more AI credits and priority support. Current premium price: 1,500 DZD per month; the price shown at the time of payment applies. Payment is currently made outside the platform; after we confirm payment, you receive an activation code. The code is personal and single-use, and gives premium access for the period it covers. When it ends, your account returns to the free plan. Refunds: redeemed activation codes are non-refundable, except where required by law or in case of a major service malfunction; contact us by email for any request.
+The free plan gives access to the question bank (within the displayed daily limit), practice and exam modes, basic statistics, free study Points, and a daily allowance of AI credits. Premium adds unlimited QCMs, full official courses, simulations, and a generous daily AI quota (never charged per QCM). The prices displayed on https://hamame.app/offres at the time of activation apply. Activation can be completed via an activation code, CCP/BaridiMob transfer through your prepaid tokens wallet, or redeeming free study Points. Activation codes are personal and single-use. When the covered period ends, your account returns to the free plan. Refunds: redeemed activation codes and started periods are non-refundable, except where required by law or in case of a major service malfunction; contact us by email for any request.
 
 ### 7. Suspension and termination
 

@@ -99,8 +99,8 @@ export default function OffersPage() {
                 </Card>
               ))}
             </ul>
-            <ButtonLink href="/subscription" className="mt-4">
-              {t("offers.ctaPremium")}
+            <ButtonLink href={user ? "/subscription" : "/register"} className="mt-4">
+              {user ? t("offers.ctaPremium") : t("landing.ctaPrimary")}
             </ButtonLink>
           </section>
 
@@ -142,10 +142,20 @@ export default function OffersPage() {
                 </Card>
               ))}
             </ul>
-            <ButtonLink href="/wallet" variant="outline" className="mt-4">
-              {t("offers.ctaWallet")}
+            <ButtonLink href={user ? "/wallet" : "/register"} variant="outline" className="mt-4">
+              {user ? t("offers.ctaWallet") : t("landing.ctaPrimary")}
             </ButtonLink>
           </section>
+
+          <Card className="flex flex-col gap-2 border-accent-primary/30">
+            <h2 className="font-display text-h3 font-bold text-text-primary">{t("pts.freeTitle")}</h2>
+            <p className="text-meta text-text-secondary">{t("pts.freeDesc")}</p>
+            <div>
+              <ButtonLink href={user ? "/points" : "/register"} variant="outline" size="sm" className="mt-1">
+                {user ? t("nav.points") : t("landing.ctaPrimary")}
+              </ButtonLink>
+            </div>
+          </Card>
 
           <section aria-labelledby="offers-faq">
             <h2 id="offers-faq" className="font-display text-h3 font-bold text-text-primary">{t("offers.faqTitle")}</h2>
