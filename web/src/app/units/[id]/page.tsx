@@ -13,6 +13,7 @@ import {
   EmptyState,
   LoadingSkeleton,
   PageShell,
+  RewardedQcmAdCard,
   curriculumTrail,
   isDailyLimitError,
 } from "@/components";
@@ -105,6 +106,11 @@ export default function UnitDetailPage() {
         <section aria-label={t("unitDetail.launchTitle")} className="mt-section-gap">
           <h2 className="font-display text-h3 font-semibold text-text-primary">{t("unitDetail.launchTitle")}</h2>
           <DailyQuestionsBanner refreshKey={quotaKey} className="mt-3" />
+          <RewardedQcmAdCard
+            refreshKey={quotaKey}
+            onRewarded={() => setQuotaKey((key) => key + 1)}
+            className="mt-3"
+          />
           <div className="mt-3 grid gap-card-gap sm:grid-cols-2">
             <button
               type="button"

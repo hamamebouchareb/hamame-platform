@@ -12,6 +12,7 @@ import {
   DailyQuestionsBanner,
   isDailyLimitError,
   PageShell,
+  RewardedQcmAdCard,
   SessionBuilder,
   type SessionBuilderPrefill,
   type SessionConfig,
@@ -124,6 +125,11 @@ export default function QcmBuilderClient({ initialMode = "practice" }: QcmBuilde
       {(authed) => (
         <>
           <DailyQuestionsBanner refreshKey={quotaKey} className="mt-section-gap" />
+          <RewardedQcmAdCard
+            refreshKey={quotaKey}
+            onRewarded={() => setQuotaKey((key) => key + 1)}
+            className="mt-3"
+          />
           <div className="mt-section-gap flex flex-wrap items-center justify-between gap-3">
             <Button
               type="button"

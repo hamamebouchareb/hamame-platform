@@ -49,3 +49,4 @@ export { VerifyEmailBanner } from "@/components/VerifyEmailBanner";
 export { LanguageToggle } from "@/components/LanguageToggle";
 export { GoogleSignInButton } from "@/components/GoogleSignInButton";
 export { NetworkStatusBanner } from "@/components/NetworkStatusBanner";
+export { RewardedQcmAdCard } from "@/components/RewardedQcmAdCard";

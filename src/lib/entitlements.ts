@@ -1,4 +1,5 @@
 import { Prisma, PrismaClient } from "@prisma/client";
+import { utcDateString } from "./admob-ssv";
 
 // Premium = an active, unexpired subscription on a paid plan. It unlocks every
 // question and resource of ONE faculty-year (Subscription.facultyId/yearId).
@@ -182,8 +183,18 @@ export interface DailyQuestionsView {
   isUnlimited: boolean;
 }
 
+export async function adBonusQuestionsToday(client: Client, userId: string, day: Date = new Date()): Promise<number> {
+  const agg = await client.adQcmReward.aggregate({
+    where: { userId, rewardDate: utcDateString(day) },
+    _sum: { bonusQuestions: true },
+  });
+  return agg._sum.bonusQuestions ?? 0;
+}
+
 export async function getDailyQuestionsView(client: Client, userId: string): Promise<DailyQuestionsView> {
-  const { limit, isUnlimited } = await resolveDailyQuestionPolicy(client, userId);
+  const { limit: baseLimit, isUnlimited } = await resolveDailyQuestionPolicy(client, userId);
+  const bonusToday = isUnlimited ? 0 : await adBonusQuestionsToday(client, userId);
+  const limit = isUnlimited ? baseLimit : baseLimit + bonusToday;
   const usedToday = await questionsUsedToday(client, userId);
   return {
     limit,

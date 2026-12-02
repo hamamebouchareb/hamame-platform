@@ -186,6 +186,7 @@ model User {
   rechargeCodesRedeemed          RechargeCode[]           @relation("RechargeCodeRedeemer")
   resourcePurchases              ResourcePurchase[]
   dailyQuestionUsage             DailyQuestionUsage[]
+  adQcmRewards                   AdQcmReward[]
 
   @@map("users")
 }
@@ -1601,4 +1602,20 @@ model PushPreference {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("push_preferences")
+}
+
+// Opt-in AdMob rewarded video ad unlocks (+15 bonus QCMs per ad, max 4 ads/day,
+// free tier only). transactionId is unique so AdMob SSV retries are idempotent.
+model AdQcmReward {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  transactionId  String   @unique @map("transaction_id")
+  rewardDate     String   @map("reward_date")
+  bonusQuestions Int      @default(15) @map("bonus_questions")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, rewardDate])
+  @@map("ad_qcm_rewards")
 }

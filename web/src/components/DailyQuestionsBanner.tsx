@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useLanguage } from "@/context/LanguageContext";
 import { apiFetch, ApiError } from "@/lib/api";
+import { useIsNativeApp } from "@/lib/capacitor";
 import { cx } from "@/lib/cx";
 import { ButtonLink } from "@/components/Button";
 import type { Entitlements } from "@/lib/types";
@@ -22,6 +23,7 @@ export interface DailyQuestionsBannerProps {
 // other years still draw on the same budget, which the server enforces anyway.
 export function DailyQuestionsBanner({ refreshKey = 0, className }: DailyQuestionsBannerProps) {
   const { t } = useLanguage();
+  const isNative = useIsNativeApp();
   const [entitlements, setEntitlements] = useState<Entitlements | null>(null);
 
   useEffect(() => {
@@ -58,9 +60,11 @@ export function DailyQuestionsBanner({ refreshKey = 0, className }: DailyQuestio
         </p>
         {exhausted && <p className="mt-0.5 text-caption text-text-secondary">{t("quota.reachedDesc")}</p>}
       </div>
-      <ButtonLink href="/subscription" size="sm" variant={exhausted ? "primary" : "outline"}>
-        {t("quota.cta")}
-      </ButtonLink>
+      {!isNative && (
+        <ButtonLink href="/subscription" size="sm" variant={exhausted ? "primary" : "outline"}>
+          {t("quota.cta")}
+        </ButtonLink>
+      )}
     </div>
   );
 }

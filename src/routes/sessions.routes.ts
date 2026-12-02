@@ -15,6 +15,7 @@ import { awardSessionPoints } from "../lib/points";
 import { createFlashcardFromQuestion, findFlashcardSourceQuestion } from "../lib/flashcard-from-question";
 import { resolveViewerUniversityId } from "../lib/university-scope";
 import {
+  adBonusQuestionsToday,
   nextUtcDay,
   questionsUsedToday,
   resolveDailyQuestionPolicy,
@@ -415,9 +416,14 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
   const shuffled = shuffle(candidates);
 
   const premiumScope = enforceDailyLimit ? await resolvePremiumScope(prisma, userId) : null;
-  const { limit: dailyLimit, isUnlimited } = enforceDailyLimit
+  const { limit: baseDailyLimit, isUnlimited } = enforceDailyLimit
     ? await resolveDailyQuestionPolicy(prisma, userId)
     : { limit: 0, isUnlimited: true };
+  const bonusDailyLimit =
+    enforceDailyLimit && !isUnlimited && !premiumScope?.unrestricted
+      ? await adBonusQuestionsToday(prisma, userId)
+      : 0;
+  const dailyLimit = isUnlimited ? baseDailyLimit : baseDailyLimit + bonusDailyLimit;
   const coveredYearId = premiumScope?.yearId ?? null;
   let allowAllResidanat = false;
   if (premiumScope?.allResidanatFaculties && coveredYearId) {
