@@ -1,4 +1,27 @@
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3000/api";
+const DEFAULT_TIMEOUT_MS = 20_000;
+const AI_TIMEOUT_MS = 45_000;
+
+function getUiLang(): "fr" | "en" {
+  if (typeof window === "undefined") return "fr";
+  try {
+    return window.localStorage.getItem("hamame_lang") === "en" ? "en" : "fr";
+  } catch {
+    return "fr";
+  }
+}
+
+function localizedNetworkMessage(): string {
+  return getUiLang() === "en"
+    ? "Unable to reach the server. Check your internet connection and try again."
+    : "Impossible de joindre le serveur. Vérifiez votre connexion internet et réessayez.";
+}
+
+function localizedTimeoutMessage(): string {
+  return getUiLang() === "en"
+    ? "The request timed out. Please try again."
+    : "La requête a expiré. Veuillez réessayer.";
+}
 
 export type ApiErrorDetails = { suspendedUntil?: string | null } & Record<string, unknown>;
 
@@ -58,10 +81,49 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    headers,
-  });
+  const timeoutMs = path === "/ai" || path.startsWith("/ai/") ? AI_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
+  const controller = new AbortController();
+  const externalSignal = options.signal;
+  let timedOut = false;
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason);
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiError(408, "REQUEST_TIMEOUT", localizedTimeoutMessage());
+    }
+    if (externalSignal?.aborted) {
+      throw err;
+    }
+    throw new ApiError(0, "NETWORK_ERROR", localizedNetworkMessage());
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
 
   if (response.status === 204) {
     return undefined as T;
@@ -74,14 +136,12 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
     const code = body?.error?.code ?? "UNKNOWN_ERROR";
     const message = body?.error?.message ?? "Something went wrong. Please try again.";
     const details = body?.error?.details;
-    if (response.status === 401 && code === "TOKEN_REVOKED") {
-      // Own older token died to a password/reset/link/restrict bump: drop it
-      // and bounce to login with an expiry message — but ONLY if storage still
-      // holds the token this request sent. A newer token swapped in meanwhile
-      // (e.g. a password change completing while an old request was in flight)
-      // must survive; clearing blindly would sign out the fresh session.
-      // Skipped on /login itself, where the page shows the message inline —
-      // same shape as the ACCOUNT_SUSPENDED redirect below.
+    if (response.status === 401 && token) {
+      // Any authenticated request returning 401 (expired, invalid, or revoked
+      // JWT): drop stored auth and bounce to login with an expiry notice — but
+      // ONLY if storage still holds the token this request sent. A newer token
+      // swapped in meanwhile must survive; clearing blindly would sign out a
+      // fresh session. Skipped on /login and /register.
       try {
         const raw = window.localStorage.getItem("hamame_auth");
         const stored = raw ? ((JSON.parse(raw) as { token?: string | null }).token ?? null) : null;
@@ -91,8 +151,12 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
       } catch {
         // Storage unavailable or unparseable — the redirect below still signs them out.
       }
-      if (typeof window !== "undefined" && window.location.pathname !== "/login") {
-        window.location.assign("/login?session=expired");
+      if (
+        typeof window !== "undefined" &&
+        window.location.pathname !== "/login" &&
+        window.location.pathname !== "/register"
+      ) {
+        window.location.assign("/login?reason=expired");
       }
     }
     if (response.status === 403 && code === "ACCOUNT_SUSPENDED") {

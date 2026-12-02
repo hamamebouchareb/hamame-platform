@@ -27,6 +27,7 @@ export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Google OAuth landing: the backend callback redirects here with
@@ -45,8 +46,8 @@ export default function LoginPage() {
       router.replace("/login");
       return;
     }
-    if (params.get("session") === "expired") {
-      setError(t("auth.sessionExpired"));
+    if (params.get("reason") === "expired" || params.get("session") === "expired") {
+      setInfo(t("auth.sessionExpired"));
       router.replace("/login");
       return;
     }
@@ -141,6 +142,16 @@ export default function LoginPage() {
               {t("auth.forgotLink")}
             </Link>
           </div>
+
+          {info && (
+            <p
+              role="status"
+              data-testid="session-expired-banner"
+              className="rounded-control border border-accent-primary/40 bg-surface-2 px-3 py-2 text-sm text-text-primary"
+            >
+              {info}
+            </p>
+          )}
 
           {error && (
             <p role="alert" className="rounded-control border border-danger/40 bg-surface-2 px-3 py-2 text-sm text-danger">
