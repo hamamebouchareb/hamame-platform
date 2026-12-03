@@ -1,0 +1,165 @@
+HAMAME — hb-db / Résidanat official_exam approval audit
+generated_at_utc: 2026-12-03T21:03:19.757Z
+script: src/scripts/verify-hb-approval-audit.ts (gitignored scratch harness)
+mode: READ-ONLY (SELECT / aggregate queries only; no INSERT, UPDATE, DELETE, or DDL)
+datasource: host=aws-0-eu-west-1.pooler.supabase.com port=5432 db=postgres queryKeys=connection_limit  [pooler transform :5432 -> :6543 + pgbouncer=true per handoff §34]
+note: no credential values are printed anywhere in this log.
+
+=== 1. TOTAL QUESTION TABLE — source x status ===
+source=hamame_authored status=approved rows=9
+source=hamame_authored status=draft rows=1
+source=hamame_authored status=rejected rows=1
+source=official_exam status=approved rows=23877
+TOTAL questions rows = 23888
+
+=== 2. official_exam BREAKDOWN ===
+official_exam status=approved rows=23877
+approved official_exam type=QCM rows=10646
+approved official_exam type=QCS rows=13121
+approved official_exam type=QROC rows=110
+approved official_exam examYear min=2000 max=2027 distinctYears=28 distinctSittingLabels=95 rowsWithoutExamYear=0
+approved official_exam universityScope global=23877 scoped=0
+
+=== 3. REVIEW METADATA — reviewedAt histogram (approved official_exam) ===
+reviewedAt_day=2026-11-07 reviewedBy=b5119037-ed04-483e-94a7-07c475839e59 reviewerName=Hamame Bou reviewerEmail=hamamebouchareb@gmail.com reviewerRoles=academic_reviewer,admin,instructor,moderator rows=16
+reviewedAt_day=2026-11-09 reviewedBy=27f52f12-df6b-43a6-be8a-12c0d4314aec reviewerName=Seed Content Author reviewerEmail=seed-author@hamame.dz reviewerRoles=academic_reviewer,admin,instructor rows=11425
+reviewedAt_day=2026-11-10 reviewedBy=27f52f12-df6b-43a6-be8a-12c0d4314aec reviewerName=Seed Content Author reviewerEmail=seed-author@hamame.dz reviewerRoles=academic_reviewer,admin,instructor rows=12436
+sum(reviewedAt histogram) = 23877
+approved official_exam rows missing reviewedAt/reviewedBy = 0
+
+=== 4. AUTHORING PROVENANCE — approved official_exam ===
+authoredBy=27f52f12-df6b-43a6-be8a-12c0d4314aec authorName=Seed Content Author authorEmail=seed-author@hamame.dz authorRoles=academic_reviewer,admin,instructor rows=23877
+seed-author constant used by the bulk-approval scratch helper = 27f52f12-df6b-43a6-be8a-12c0d4314aec
+
+=== 5. IMPORT TIMELINE — approved official_exam by createdAt day ===
+createdAt_day=2026-11-07 rows=16
+createdAt_day=2026-11-09 rows=16220
+createdAt_day=2026-11-10 rows=7641
+
+=== 6. FACULTY DISTRIBUTION — approved official_exam (unit -> module -> year -> faculty) ===
+faculty=Faculté de Médecine d'Alger rows=5590
+faculty=Faculté de Médecine de Blida rows=4626
+faculty=Faculté de Médecine de Constantine rows=3108
+faculty=Faculté de Médecine d'Annaba rows=2201
+faculty=Faculté de Médecine de Sétif rows=2149
+faculty=Faculté de Médecine de Tlemcen rows=1850
+faculty=Faculté de Médecine de Sidi Bel Abbès rows=1529
+faculty=Faculté de Médecine de Tizi Ouzou rows=1253
+faculty=Faculté de Médecine d'Oran rows=989
+faculty=Faculté de Médecine de Batna rows=582
+
+=== 7. FACET COVERAGE — approved official_exam (period / category / subcategory) ===
+period=Médico-chirurgicale rows=12527
+period=Sciences fondamentales rows=6911
+period=Dossiers cliniques rows=4423
+period=Clinique rows=16
+distinct categories = 60
+category=Hépato-gastro-entérologie rows=2294
+category=Gynécologie-obstétrique rows=1657
+category=Pédiatrie rows=1280
+category=Neurologie rows=1181
+category=Appareil locomoteur rows=1095
+category=Cardiologie rows=1008
+category=Anatomie et cytologie pathologiques rows=884
+category=Immunologie rows=836
+category=Orthopédie-traumatologie rows=815
+category=Endocrinologie rows=809
+category=Pneumologie rows=743
+category=Maladies infectieuses rows=682
+category=ORL rows=652
+category=Microbiologie rows=615
+category=Parasitologie-mycologie rows=533
+category=Psychiatrie rows=504
+category=Ophtalmologie rows=502
+category=Système endocrinien et reproduction (2e année) rows=488
+category=Urgences médico-chirurgicales rows=474
+category=Hématologie rows=452
+category=Urologie rows=438
+category=Appareil cardio-respiratoire (2e année) rows=424
+category=Onco-hématologie rows=397
+category=Épidémiologie rows=396
+category=Médecine du travail rows=338
+category=Médecine légale rows=333
+category=Appareil urinaire (2e année) rows=332
+category=Physiologie rows=318
+category=Dermatologie rows=316
+category=Cardio-respiratoire et sémiologie (3e année) rows=288
+category=Néphrologie rows=258
+category=Biochimie rows=244
+category=Uro-néphrologie rows=224
+category=Génétique rows=223
+category=Pharmacologie rows=218
+category=Appareil digestif (2e année) rows=186
+category=Endocrinologie, uro-néphrologie et reproduction (3e année) rows=185
+category=Digestif et hématopoïèse (3e année) rows=174
+category=Système nerveux et organes des sens (2e année) rows=173
+category=Anatomie rows=150
+category=Rhumatologie rows=131
+category=Embryologie rows=121
+category=Histologie rows=101
+category=Chirurgie générale rows=94
+category=Maladies systémiques rows=76
+category=Neurologie, locomoteur et cutané (3e année) rows=75
+category=Neurochirurgie rows=27
+category=Cytologie rows=27
+category=Hémobiologie rows=25
+category=Thérapeutique rows=14
+category=Chirurgie infantile rows=13
+category=Médecine physique et réadaptation rows=10
+category=Réanimation rows=9
+category=Gériatrie rows=8
+category=Chimie rows=7
+category=Oncologie médicale rows=7
+category=Biophysique rows=6
+category=Radiologie rows=3
+category=Sciences sociales et humaines rows=2
+category=Biostatistique rows=2
+approved official_exam rows with subcategory IS NULL = 46
+
+=== 8. CONTENT-DUPLICATE CHECK — approved official_exam (body_richtext::text) ===
+duplicateBodyGroups=315 extraRowsBeyondFirstCopy=356 distinctBodies=23521
+
+=== 8b. DUPLICATE GROUP CHARACTERISATION — approved official_exam ===
+groupSize=2 groups=284
+groupSize=3 groups=24
+groupSize=4 groups=5
+groupSize=5 groups=1
+groupSize=6 groups=1
+duplicateGroups=315 fullyIdenticalGroups=20 fullyIdenticalExtraRows=20 sameStemDifferentOptionsExtraRows=336
+rowsInDuplicateGroups type=QCM rows=420
+rowsInDuplicateGroups type=QCS rows=250
+rowsInDuplicateGroups type=QROC rows=1
+
+=== 8c. PILOT SURVIVORS — approved official_exam created 2026-11-07 (16 rows) ===
+pilot type=QCS period=Clinique subcategory=Traumatismes craniens et Hémorragies méningées examYear=2002 rows=4
+pilot type=QCS period=Clinique subcategory=Céphalées et algies faciales examYear=2002 rows=1
+pilot type=QCS period=Clinique subcategory=Coma examYear=2002 rows=1
+pilot type=QCS period=Clinique subcategory=Diagnostic des dyspnées laryngées examYear=2002 rows=1
+pilot type=QCS period=Clinique subcategory=Epistaxis examYear=2002 rows=1
+pilot type=QCS period=Clinique subcategory=Glaucomes examYear=2002 rows=1
+pilot type=QCS period=Clinique subcategory=Causes de cécité examYear=2002 rows=1
+pilot type=QCS period=Clinique subcategory=Maladie d'Alzheimer et autres démences examYear=2002 rows=1
+pilot type=QCS period=Clinique subcategory=Maladie de Parkinson et syndromes parkinsoniens examYear=2002 rows=1
+pilot type=QCS period=Clinique subcategory=Œil rouge examYear=2002 rows=1
+pilot type=QCS period=Clinique subcategory=Otite moyenne aiguë examYear=2002 rows=1
+pilot type=QCS period=Clinique subcategory=Sclérose en plaques (SEP) examYear=2002 rows=1
+pilot type=QCS period=Clinique subcategory=Infections du système nerveux central (SNC) examYear=2002 rows=1
+pilot rows whose body also appears on another approved row = 16
+pilot rows that are EXACT duplicates (same body + same options + same keys) = 16; pilot rows that are same-stem variants (different options) = 0
+off-canonical period='Clinique' rows = 16; of those, created on 2026-11-07 (pilot) = 16
+
+=== 9. BR-2 GATE — visibility surface ===
+official_exam rows still in pending_review (invisible to students) = 0
+all-sources status=approved rows=23886
+all-sources status=draft rows=1
+all-sources status=rejected rows=1
+
+=== 10. FACET HYGIENE — period values vs canonical epreuves set ===
+period=Médico-chirurgicale rows=12527 
+period=Sciences fondamentales rows=6911 
+period=Dossiers cliniques rows=4423 
+period=Clinique rows=16 <-- OFF-CANONICAL
+canonical epreuves (src/lib/residanat-taxonomy.ts EPREUVES) = Sciences fondamentales | Médico-chirurgicale | Dossiers cliniques
+
+finished_at_utc: 2026-12-03T21:03:42.029Z
+END OF AUDIT — read-only; no data was modified.

@@ -1,0 +1,199 @@
+HAMAME - production API outage diagnosis and recovery evidence
+generated_at_utc: 2026-12-03T20:56:27.5466104Z
+host: DESKTOP-TARE05B  os: windows
+note: no credential values, tokens, or JWTs are recorded in this log.
+note: HTTP response headers/bodies below are raw curl output, decoded as UTF-8.
+
+=== 1. LIVE PROBES - current production topology ===
+
+--- probe: API custom domain (the frontend's actual target)
+url: https://api.hamame.app/api/health
+response headers:
+HTTP/1.1 200 OK
+Date: Thu, 03 Dec 2026 20:56:31 GMT
+Content-Type: application/json; charset=utf-8
+Content-Length: 46
+Connection: keep-alive
+CF-Ray: a6457a768ff5ffe0-MAD
+CF-Cache-Status: DYNAMIC
+ETag: W/"2e-7F5nU0afMYZ1ul3mmpSsBWU/Xlo"
+Server: cloudflare
+Vary: Origin
+x-hikari-trace: bcn1.h9g5
+x-powered-by: Express
+x-railway-edge: bcn1
+x-railway-request-id: PgUEQzK6S5mHXUIyLPU1MQ
+Report-To: {"group":"cf-nel","max_age":604800,"endpoints":[{"url":"https://a.nel.cloudflare.com/report/v4?s=s%2F2FGVxvJDKVMnhkMukF1G91vpap5%2B4oykF0JCi6Gx6vQaZuANeZ54l5ZM5a5WseizpFAg0j%2Fu9%2BR8auo2FnZ6UxilR9JTrMMro4oM5HWswCOZ8wouqCI2bJBZ7MU7nH7g%3D%3D"}]}
+Nel: {"report_to":"cf-nel","success_fraction":0.0,"max_age":604800}
+alt-svc: h3=":443"; ma=86400
+response body:
+{"status":"ok","uptime":42629,"database":"ok"}
+
+--- probe: API custom domain - public plans
+url: https://api.hamame.app/api/plans
+response headers:
+HTTP/1.1 200 OK
+Date: Thu, 03 Dec 2026 20:56:33 GMT
+Content-Type: application/json; charset=utf-8
+Transfer-Encoding: chunked
+Connection: keep-alive
+CF-Ray: a6457a871dd8eca9-MAD
+CF-Cache-Status: DYNAMIC
+Cache-Control: public, s-maxage=300, stale-while-revalidate=600
+Nel: {"report_to":"cf-nel","success_fraction":0.0,"max_age":604800}
+ETag: W/"245-FQysv2MkhiKHxQqYa5VLqYzV5Lg"
+Server: cloudflare
+Vary: Origin, accept-encoding
+x-hikari-trace: bcn1.h9g5
+x-powered-by: Express
+x-railway-edge: bcn1
+x-railway-request-id: oihHUy7fSZeosV6i9I3ezw
+Report-To: {"group":"cf-nel","max_age":604800,"endpoints":[{"url":"https://a.nel.cloudflare.com/report/v4?s=RXBZxZDIVx%2BHq42TNv%2B21CqiUOE16pspOxX92%2FqQF27KOojDv8L6yvbHFXSFFf4DD%2BD%2BvZRyc6NVxzhzhW0%2Fs2oN%2BGUInZlIG%2FYLFBBB18uMrHji8DqaM%2Be%2BHmNC8pMQJg%3D%3D"}]}
+alt-svc: h3=":443"; ma=86400
+response body:
+{"plans":[{"id":"00000000-0000-0000-0000-000000000100","name":"free","priceDzd":0,"billingPeriod":null,"features":{"aiCredits":{"dailyAllowance":5,"monthlyAllowance":150},"description":"20 questions par jour, 5 crédits IA par jour, statistiques de base","dailyQuestionLimit":20},"isActive":true},{"id":"00000000-0000-0000-0000-000000000110","name":"premium","priceDzd":1500,"billingPeriod":"monthly","features":{"aiCredits":{"dailyAllowance":30,"monthlyAllowance":900},"description":"Toutes les questions et ressources de votre année, 30 crédits IA par jour"},"isActive":true}]}
+
+--- probe: API legacy Railway hostname
+url: https://hamame-platform-production.up.railway.app/api/health
+response headers:
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Date: Thu, 03 Dec 2026 20:56:34 GMT
+etag: W/"2e-vN5ZPcs1cyuQUYytJSkq+4/wnmE"
+Server: railway-hikari
+vary: Origin
+x-powered-by: Express
+x-railway-request-id: T70fYwu7QqmLndGN9fVATg
+Content-Length: 46
+x-hikari-trace: cdg1.e9jw
+x-railway-edge: cdg1
+Connection: keep-alive
+response body:
+{"status":"ok","uptime":42632,"database":"ok"}
+
+--- probe: Frontend (hamame.app) - headers only
+url: https://hamame.app/
+response headers:
+HTTP/1.1 200 OK
+Accept-Ranges: bytes
+Access-Control-Allow-Origin: *
+Age: 42415
+Cache-Control: public, max-age=0, must-revalidate
+Content-Disposition: inline
+Content-Length: 37359
+Content-Type: text/html; charset=utf-8
+Date: Thu, 03 Dec 2026 20:56:35 GMT
+Etag: "d6652063afcaa3b8a06109d1b3854885"
+Server: Vercel
+Strict-Transport-Security: max-age=63072000
+Vary: rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch
+X-Matched-Path: /
+X-Nextjs-Prerender: 1
+X-Nextjs-Stale-Time: 300
+X-Vercel-Cache: HIT
+X-Vercel-Id: cdg1::g7ncg-1796331395650-8110dd886c3c
+response body:
+(no body)
+
+--- probe: BROKEN - Vercel Express backend fallback
+url: https://hamame-platform.vercel.app/api/plans
+response headers:
+HTTP/1.1 500 Internal Server Error
+Cache-Control: public, max-age=0, must-revalidate
+Content-Length: 96
+Content-Type: text/plain; charset=utf-8
+Date: Thu, 03 Dec 2026 20:56:38 GMT
+Server: Vercel
+Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
+X-Vercel-Cache: MISS
+X-Vercel-Error: FUNCTION_INVOCATION_FAILED
+X-Vercel-Id: cdg1::2nst5-1796331396256-3ba9752ce455
+response body:
+A server error has occurred
+
+FUNCTION_INVOCATION_FAILED
+
+cdg1::2nst5-1796331396256-3ba9752ce455
+
+--- probe: BROKEN - z3cq frontend alias
+url: https://hamame-platform-z3cq.vercel.app/login
+response headers:
+HTTP/1.1 404 Not Found
+Cache-Control: public, max-age=0, must-revalidate
+Content-Length: 79
+Content-Type: text/plain; charset=utf-8
+Date: Thu, 03 Dec 2026 20:56:39 GMT
+Server: Vercel
+Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
+X-Vercel-Error: NOT_FOUND
+X-Vercel-Id: cdg1::2n674-1796331399067-b27285dae3b6
+response body:
+The page could not be found
+
+NOT_FOUND
+
+cdg1::2n674-1796331399067-b27285dae3b6
+
+=== 2. FRONTEND TO API BINDING PROOF (compiled bundle scan of hamame.app) ===
+The live Next.js bundle was fetched and searched for the API base URL.
+hamame.app <title>: Hamame — Plateforme QCM Médecine &amp; Résidanat Algérie
+chunks referenced by hamame.app HTML: 11
+MATCH /_next/static/immutable/chunks/3y64u53kninuw.js => https://api.hamame.app/api
+
+dns api.hamame.app:
+cmd.exe : Non-authoritative answer:
+At C:\Users\imad\AppData\Local\Temp\opencode\capture_prod_recovery.ps1:83 char:11
++ Add-Raw { & cmd.exe /c "nslookup api.hamame.app" }
++           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Non-authoritative answer::String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+
+Server:  dev.opt
+Address:  192.168.100.1
+
+Name:    api.hamame.app
+Addresses:  2a06:98c1:3120::c
+	  2a06:98c1:3121::c
+	  188.114.96.7
+	  188.114.97.7
+
+=== 3. OUTAGE EVIDENCE - Railway deployment inactive Nov 16, no successor until Nov 25 ===
+Source: GitHub deployments API for environment 'friendly-strength / production'.
+id | sha | created_at
+8251303859 | 5067c5c | 2026-12-03T09:05:04Z
+8240866033 | f42c503 | 2026-12-02T22:57:16Z
+8239433098 | 1fced9a | 2026-12-02T21:51:12Z
+8238527220 | 736a5fb | 2026-12-02T21:13:25Z
+8237647681 | ab78274 | 2026-12-02T20:36:41Z
+8234822603 | 29e52ea | 2026-12-02T18:42:33Z
+8230838143 | bd03d3f | 2026-12-02T15:39:07Z
+8229730744 | c4c826a | 2026-12-02T14:59:18Z
+8228895583 | 7e31eec | 2026-12-02T14:28:50Z
+8226429834 | 7ae696b | 2026-12-02T12:50:45Z
+8225858048 | f31a9ad | 2026-12-02T12:26:03Z
+8221106724 | 26147b5 | 2026-12-02T08:53:16Z
+8211698568 | c17b9ca | 2026-12-01T23:30:57Z
+8207799648 | 9456faa | 2026-12-01T20:32:54Z
+8196254982 | 5f1fb2c | 2026-12-01T13:00:23Z
+8195732785 | 87bdb59 | 2026-12-01T12:37:36Z
+8136489468 | 1462bf4 | 2026-11-28T22:21:07Z
+8132993115 | 865abd1 | 2026-11-28T17:27:28Z
+8130913865 | 709b5b4 | 2026-11-28T14:35:55Z
+8116825072 | 77af40a | 2026-11-27T18:27:12Z
+
+--- deployment 7712119320 (commit 59f5749) status history - the deployment that went inactive:
+inactive	2026-11-16T22:07:37Z	
+success	2026-11-11T14:04:18Z	
+in_progress	2026-11-11T14:02:21Z
+
+=== 4. CURRENT DEPLOYMENT (what production is running now) ===
+deployment_id: 8251303859
+commit_sha: 5067c5cbc994f5d15e0923e988759a8266ec8c04
+created_at: 2026-12-03T09:05:04Z
+success	2026-12-03T09:06:08Z
+in_progress	2026-12-03T09:05:05Z
+
+=== 5. COMMITS PUSHED DURING THE OUTAGE WINDOW (no Railway deployment was produced) ===
+git log 59f5749..d5be5a9:
+d5be5a9 | 2026-11-21T10:38:25+01:00 | chore: trigger production backend redeploy

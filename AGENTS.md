@@ -49,8 +49,8 @@ Two servers, three terminals (backend, frontend, and one for commands):
 | web | `npx tsc --noEmit -p web/tsconfig.json` | Frontend typecheck |
 | web | `npm run test:e2e --prefix web` | Playwright smoke (`web/e2e/`, `web/playwright.config.ts`) |
 
-There is **no `/api/health` route** — probe `GET /api/plans` (public) to confirm
-the API is up.
+Public `GET /api/health` exists (DB liveness probe, `src/routes/index.ts`) —
+probe it (or `GET /api/plans`) to confirm the API is up.
 
 Five feature-specific verification harnesses are wired as npm scripts and are the
 fastest way to re-check those subsystems: `verify:hints` (and `verify:hints:ai`,

@@ -2627,4 +2627,413 @@ awaits the owner's hand-transcription** (sujet + answer letters OK to paste;
 MBset explanations/commentary must NOT be; letters staged as PROVISIONAL keys
 labeled in the explanation field pending official corrigé).
 
+---
+
+## 40. November 2026 — the Résidanat bank goes live (Nov 6 → Nov 11)
+
+§39 ends on Oct 31 with 96 staged Constantine-2016 rows. Everything between
+Nov 6 and Nov 11 replaced that with a **23,877-row Résidanat bank** built from
+the hb-db corpus, and ended with an **owner decision to keep that bank
+approved** (§46). §39's "still open" items are reconciled in §45 and §52.
+
+### 40.1 Commit calendar
+
+| Date | Commit | Shipped |
+|---|---|---|
+| Nov 6 | `b3cae21` | Résidanat facets migration + hb-db importer (`src/scripts/import-hb-db.ts`, `prisma/migrations/20261106000000_add_question_residanat_facets/`, `src/lib/question-filters.ts`, questions/sessions routes) |
+| Nov 6 | `27537ba` | Migration made idempotent (direct-applied over 6543) |
+| Nov 7 | `f7f417a` | Pilot import of 20 hb-db questions (landed `pending_review`, BR-2 hidden) |
+| Nov 7 | `37d2458` | Session builder: résidanat facet selects (period / category / subcategory) |
+| Nov 7 | `d3633d2` | 20 pilot rows approved **through the review API** |
+| Nov 7 | `8c411f6` → `da19750` → `0966abe` → `ddd7677` | `/qcm/quiz` Quiz-creator page added, removed, restored, reverted — **net zero**; the builder absorbed it. Do not re-open this thread. |
+| Nov 7 | `c6375df` | Importer retries pooler drops (P1001/P1017) with backoff |
+| Nov 8 | *(no commit)* | Full-import attempts cancelled by pooler saturation; session cap raised 200 → 5,000 |
+| Nov 9 | `30f7555` | **Rebuild Résidanat QCM builder on the real hb-db catalogue** (MBset parity) |
+| Nov 9 | `ccaa92f`, `185b639` | Importer performance: cached scope lookups, bulk module/unit creation, per-year unit fingerprint prefetch |
+| Nov 9–10 | *(logs only)* | Full hb-db import, 4 resume runs |
+| Nov 10 | `bf14b44` | Evidence commit: the 5 full-import logs (UTF-16LE — git shows them as binary) |
+| Nov 10 | `f99dba1` | 13 hb-db questions whose answer key was recovered from hb-db PDFs |
+| Nov 10 | `6211bf1` | Player: responsive layout, auto practice explanation, 5,000-question sessions (+ session cap 200 → 5,000) |
+| Nov 10 | `f7afba5` | Builder counts, multi-faculty filters, question share card, results explanations |
+| Nov 11 | `59f5749` | Friends "pending" fix, chat/DM, revision due date, library CTA, groups labels; **removes** the `/associations`, `/admin/associations` and `/internships` pages |
+| Nov 21 | `d5be5a9` | Empty commit "trigger production backend redeploy" — **had no effect**; see §49 |
+| Nov 25 → Dec 3 | see §50, §51 | Hardening + launch batches |
+
+---
+
+## 41. Résidanat facets + hb-db importer (Nov 6) — `b3cae21`, `27537ba`
+
+- **Migration** `prisma/migrations/20261106000000_add_question_residanat_facets/migration.sql`:
+  3 nullable columns on `questions` (`category`, `subcategory`, `period`) + 5
+  indexes. Hand-written per the pooler-safe pattern (§ "Database & migrations")
+  because `prisma migrate diff` could not introspect the live DB (5432
+  `EMAXCONNSESSION`; 6543/pgbouncer hung).
+- **Applied manually over the transaction pooler**, not by `migrate deploy`
+  (the file was made idempotent for exactly this reason): raw evidence
+  `docs/verification/hb-migration-direct-apply.log` — 6/6 statements OK,
+  376–1136 ms each, `APPLY DONE`.
+- **Converter** `src/scripts/import-hb-db.ts` never writes to the DB: it
+  converts hb-db JSON into a batch file for `src/scripts/import-content.ts`.
+  Its header is the contract of record: *"Every converted question lands
+  `pending_review`; keys must be confirmed from official corrigés via the
+  review queue before students see them."*
+- **Filters** in `src/lib/question-filters.ts` + counts endpoint gained
+  `byPeriod` / `byCategory` / `bySubcategory`.
+- Evidence: `docs/verification/2026-11-06-hb-residanat-filters.md`,
+  `docs/verification/hb-db-convert.log`,
+  `docs/verification/import-content-dryrun-tiny.log`.
+
+## 42. Pilot 20 + BR-2 negative proof + approval through the review API (Nov 7) — `f7f417a`, `d3633d2`
+
+- 20 pilot QCS imported → **all landed `pending_review`** (BR-2 invisible):
+  raw `docs/verification/import-pilot-apply.log`.
+- **BR-2 negative proof** `docs/verification/import-pilot-verify.log`:
+  guest-visible rows under the unit = **0**, internal `pending_review` = **20**.
+- **Approved through the real API**, never by SQL: harness `tmp-approve-pilot.mjs`
+  called `POST /api/review/question/:id/approve` as the owner reviewer
+  `b5119037-ed04-483e-94a7-07c475839e59`. Raw:
+  `docs/verification/pilot-approve.log` (20 `approved <uuid>` lines) and
+  `pilot-approve-http.log`.
+- Reconciliation with today: the Nov 9 catalogue cleanup log records
+  *"pilot hb-db rows: 116 found, 100 delete, 16 already canonical"*, and the
+  Dec 3 audit (§46.3) finds exactly **16** approved rows created on Nov 7 — so
+  **4 of the 20 pilot rows were deleted on Nov 9** and 16 survived.
+
+## 43. Pooler saturation wall + session cap 200 → 5,000 (Nov 8)
+
+- Two full-import attempts were **cancelled by Supabase pooler saturation**
+  (P1001/P1017). Raw logs exist on disk but are **still untracked**:
+  `docs/verification/2026-11-08-hb-full-import-attempt1-cancelled.log`,
+  `docs/verification/2026-11-08-hb-full-import.log`.
+- Session cap raised 200 → 5,000 (schema ceiling only; the free plan stays
+  bounded by its daily limit of 20). Raw:
+  `docs/verification/2026-11-08-session-cap-5000.md.pre-reset-backup`
+  (untracked) — 5,001 → 400, 5,000 → 201.
+- Canonical pooler fix still open: owner appends `?connection_limit=8` to
+  Railway's `DATABASE_URL` and redeploys. Every November harness used the §34
+  workaround (`:5432→:6543` + `&pgbouncer=true`).
+
+## 44. MBset/MedSpark parity rebuild + catalogue cleanup (Nov 9) — `30f7555`, `ccaa92f`, `185b639`
+
+- `src/lib/residanat-taxonomy.ts` now owns the catalogue: 10 faculties,
+  **3 épreuves** (`Sciences fondamentales`, `Médico-chirurgicale`,
+  `Dossiers cliniques` — `EPREUVES`), 194 raw categories folded into **60
+  canonical specialties** (`CANONICAL_SPECIALTIES`).
+- `prisma/cleanup-catalog.ts` became the cleanup entry point;
+  `prisma/seed.ts` re-rostered the faculties; `prisma/seed-residanat.ts` was
+  deleted. Counts endpoint gained `byFaculty` / `byExamYear`.
+- **Structure-only recon** (no MedSpark/MBset content copied, §37 still holds):
+  `docs/verification/2026-11-09-mbset-medspark-builder-parity.md`. The live
+  MedSpark builder recon is still gated on the owner completing Telegram phone
+  verification — **open owner action**.
+- Catalogue cleanup applied: raw `docs/verification/2026-11-09-cleanup-catalog-apply.log`
+  (untracked) — 5 fixture faculties deleted, 319 years / 546 modules / 1,144
+  units removed, 10 real faculties renamed → `live`.
+  ⚠️ **This deleted the 96 Constantine-2016 rows of §39** — §39's "96 staged"
+  state no longer exists in the database.
+
+## 45. Full hb-db import (Nov 9–10) + 13 recovered keys — `bf14b44`, `f99dba1`
+
+Import facts (identical header in all four run logs):
+
+```
+rows: questions=24405
+valid: QCM=10633  QCS=13105  QROC=110   (= 23,848)
+rejected=557
+```
+
+| Run | Raw log | Outcome |
+|---|---|---|
+| 1 | `2026-11-09-hb-full-import.log` | killed at chunk 457/954 |
+| 2 | `2026-11-09-hb-full-import-resume.log` | `skipped-duplicate=11425`, died on a 45 s txn timeout |
+| 3 | `2026-11-09-hb-full-import-resume2.log` | `skipped-duplicate=11800`, died |
+| 4 | `2026-11-09-hb-full-import-resume3.log` | `skipped-duplicate=16220`, died |
+| 5 | `2026-11-10-hb-full-import-resume4.log` | **completion**: `skipped-duplicate=23480 rejected=557`, `created lessons=0 questions=368 options=1840` |
+
+- Every imported row landed `pending_review` (status literals in
+  `src/scripts/import-content.ts`).
+- **13 rows whose answer key was recovered from hb-db PDFs** (`f99dba1`):
+  `tmp-verify-rejected.ts` (PDF cross-match by option overlap ≥ 60 % plus
+  "+" marks) → `tmp-build-recovered.ts` →
+  `docs/verification/2026-11-10-hb-recovered-13-import.log`
+  (`created questions=13 options=65 units=2`).
+- The 557 rejected rows are still not imported. Their rejection reasons and
+  PDF cross-match live in `hb-db/rejected-questions.csv` (**untracked**).
+
+## 46. Bulk approval of the imported bank — OWNER DECISION to keep it approved
+
+### 46.1 Three different things that must not be conflated
+
+| Claim | Status | Evidence |
+|---|---|---|
+| **Import fact** — 23,877 rows imported Nov 7–10, every one landing `pending_review` | proven | `src/scripts/import-content.ts` status literals; the four run logs in §45; `2026-11-10-hb-recovered-13-import.log` |
+| **Owner decision** — the owner explicitly validated the imported question keys and chose to **keep the bank approved** (not reviewed row-by-row) | owner decision | scratch helper `tmp-approve-hb.ts` (untracked) + the `reviewedAt` / `reviewedBy` audit below. **No persisted stdout of the bulk runs exists** — the runs are reconstructed from DB review metadata + the helper's filter |
+| **Not proven** — that every one of the 23,877 keys matches an official corrigé | gap | only 13 keys were independently re-derived from hb-db PDFs (`f99dba1`); 557 rows were rejected for missing keys/explanations. **Say this plainly; do not imply a per-row corrigé audit exists** |
+
+### 46.2 Approval trail (read-only re-audit, Dec 3)
+
+Raw: **`docs/verification/2026-12-03-hb-approve-audit.log`**
+(harness `src/scripts/verify-hb-approval-audit.ts`, gitignored scratch;
+SELECT-only, no row was mutated).
+
+| reviewedAt day | reviewedBy | Rows | How |
+|---|---|---|---|
+| 2026-11-07 | `b5119037-ed04-483e-94a7-07c475839e59` (owner, `hamamebouchareb@gmail.com`; roles academic_reviewer/admin/instructor/moderator) | **16** | review API (pilot — §42) |
+| 2026-11-09 | `27f52f12-df6b-43a6-be8a-12c0d4314aec` (`seed-author@hamame.dz`) | **11,425** | bulk `updateMany` |
+| 2026-11-10 | same seed-author id | **12,436** | bulk `updateMany` — the sum of three runs (4,795 + 7,628 + 13) reconstructed from minute-level `reviewedAt` metadata and the scratch helper |
+| **total** | | **23,877** | |
+
+Every approved `official_exam` row is authored by the seed-author id, **0**
+rows are missing `reviewedAt`/`reviewedBy`, and **0** rows remain in
+`pending_review` — the bank is fully student-visible and has never been
+un-approved since.
+
+### 46.3 Number hygiene — measured, not assumed
+
+- **23,877** = approved + student-visible `official_exam` rows. It is **not**
+  an import counter (the importer's counter is 24,405 batch rows / 23,848
+  valid / 557 rejected). The no-scope visible total is **23,886** (the same
+  23,877 plus 9 `hamame_authored` approved rows).
+- By type: **QCM 10,646 / QCS 13,121 / QROC 110**. The builder requests
+  `types=QCS&types=QCM`, so it headlines **23,767** — it excludes the 110
+  QROC rows because QROC is **not auto-gradable**.
+- `examYear` spans **2000 → 2027** (28 distinct years, 95 distinct sitting
+  labels); **0** approved rows lack `examYear`; all rows are global
+  (`universityId IS NULL`).
+- Faculty distribution: Alger 5,590 · Blida 4,626 · Constantine 3,108 ·
+  Annaba 2,201 · Sétif 2,149 · Tlemcen 1,850 · Sidi Bel Abbès 1,529 ·
+  Tizi Ouzou 1,253 · Oran 989 · Batna 582.
+- Period facets: Médico-chirurgicale 12,527 · Sciences fondamentales 6,911 ·
+  Dossiers cliniques 4,423 · **Clinique 16 (off-canonical)**. Canonical set =
+  the 3 `EPREUVES` in `src/lib/residanat-taxonomy.ts`.
+- **46** approved rows have `subcategory IS NULL`.
+- **Duplicates, measured by `body_richtext::text`:** 23,877 rows →
+  **23,521 distinct stems**; 315 stems are shared by more than one row
+  (284 groups of 2, 24 of 3, 5 of 4, 1 of 5, 1 of 6).
+  - **20 groups are exact duplicates** (identical body + identical option set
+    + identical correct flags) = **20 redundant rows**.
+  - **336 extra rows share a stem but differ in options** — legitimate MCQ
+    variants (same question stem, different propositions). **Keep them.**
+  - All **16 off-canonical `Clinique` rows are exactly the 16 Nov-7 pilot
+    survivors, and all 16 are exact duplicates** of rows created Nov 9.
+  - → Recommended cleanup (owner call, **not executed**): delete those 16
+    rows plus the 4 remaining exact duplicates. That removes the off-canonical
+    period *and* 16 of the 20 redundant rows in one operation, leaving
+    **23,857 rows / 23,521 distinct stems**. Do this through a snapshot →
+    delete → re-query cycle per the verification discipline in AGENTS.md.
+
+## 47. Player rebuild + 5,000-question sessions + share/results (Nov 10) — `6211bf1`, `f7afba5`
+
+- `docs/verification/2026-11-10-player-5000-cap.log`: size 5,001 → 400,
+  **size 5,000 → 201 (57.8 s)**, GET session of 5,000 questions 13.9 s,
+  5,000/5,000 options carry `orderIndex`, 4,932/5,000 presented shuffled;
+  practice auto-explanation + keyboard shortcuts + navigator drawer verified in
+  a 390×760 browser pass; cleanup proved 0 sessions left. Known gap in the
+  same log: the `next dev` overlay showed "3 issues" pointing at
+  `web/src/app/layout.tsx` — **never investigated**.
+- `docs/verification/2026-11-10-bugfix-faculty-share-results.log`: multi-faculty
+  counts union (`A+B=10216`), `POST /sessions` with `facultyIds`, practice
+  answer `hasExplanation=true`, exam results before submit → 409
+  `SESSION_NOT_COMPLETED`, share payload `leakedCorrectness=false`.
+- Earlier UI runs failed and say so honestly:
+  `2026-11-10-ui-browser-verify.log` (share check FAIL, fatal click
+  intercepted, `CLEANUP FAIL DATABASE_URL missing`) and `…verify2.log`
+  (Suivant disabled → fatal; cleanup OK). The passing run is
+  `…verify3.log` (Nov 11 12:07: students answer approved rows, practice shows
+  the explanation, exam mode withholds correctness, `10140 questions
+  correspondant à cette sélection` for Alger+Blida, cleanup proved by
+  `deleteMeStatus=200` and a re-login 401 `ACCOUNT_DELETED`).
+  ⚠️ The three `ui-browser-verify*.log` files and the PNG folder are **still
+  untracked**.
+
+## 48. Nov 11 cleanup — friends/chat, revision due date, removal of `/associations` + `/internships` — `59f5749`
+
+- Friends: accepting now deletes the mirrored pending row; the outgoing list
+  filters rows whose pair is already accepted (`src/routes/friends.routes.ts`).
+  Plus chat/DM, revision due date, library CTA, groups labels.
+- **Feature removal:** `web/src/app/associations/page.tsx`,
+  `web/src/app/admin/associations/page.tsx` and
+  `web/src/app/internships/page.tsx` were **deleted** (verified in the diff)
+  and their routes unmounted in `src/routes/index.ts`; nav entries removed
+  from `web/src/lib/nav.ts`.
+  `docs/hamame_api_contract.md` was updated in the Nov 25+ batch and no longer
+  documents `/associations` or `/internships` (verified Dec 3) — **the drift
+  flagged in an earlier draft is closed**.
+
+## 49. PRODUCTION OUTAGE + RECOVERY (Nov 16 → Nov 25 → Dec 3)
+
+Raw evidence: **`docs/verification/2026-12-03-prod-api-recovery.log`**.
+
+### 49.1 What broke
+
+- The last Railway deployment before the outage was **7712119320** (commit
+  `59f5749`): `in_progress` → `success` (Nov 11 14:04:18 UTC) →
+  **`inactive` (Nov 16 22:07:37 UTC)**, with **no successor deployment**
+  recorded for the next nine days.
+- From Nov 16 the API hostname returned **HTTP 404** with
+  `x-railway-fallback: true` and body
+  `{"status":"error","code":404,"message":"Application not found"}` — i.e.
+  **no application attached to the hostname**, not a crashing process. The
+  frontend kept rendering (its bundle simply pointed at the dead API), so the
+  product looked alive while every authenticated call failed.
+- The **Vercel Express backend was not a usable fallback**: every request —
+  including a CORS `OPTIONS` preflight — returned **HTTP 500
+  `FUNCTION_INVOCATION_FAILED`**, i.e. the failure happened *before* Express
+  middleware. Root cause (repo-side, still unfixed): `src/app.ts` is a
+  Vercel-recognized Express path but exports only `createApp` (no default
+  export), while `src/server.ts` listens but does not import `express`; the
+  boot-time cron + DB jobs in `src/server.ts` are also serverless-unsafe.
+  A minimal fix would default-export the app from `src/app.ts` and guard the
+  cron/boot jobs behind `!process.env.VERCEL`.
+- `d5be5a9` ("trigger production backend redeploy", Nov 21) **produced no
+  Railway deployment**: it is an empty commit, and Railway skips empty commits
+  when watch paths are configured. Verified at the time — CI green, three
+  Vercel deployments succeeded, **zero** Railway deployments/statuses for
+  that SHA. Do not repeat the "push an empty commit" trick.
+
+### 49.2 Recovery timeline (from the GitHub deployments API)
+
+| Date (UTC) | Deployment | Commit | Note |
+|---|---|---|---|
+| Nov 11 14:02 | 7712119320 | `59f5749` | last pre-outage deploy → inactive Nov 16 22:07 |
+| Nov 21 10:38 | — | `d5be5a9` | empty commit, **no deployment produced** |
+| **Nov 25 14:05** | **8059766761** | `d5be5a9` | **first deploy after the 9-day gap** |
+| Nov 26 → Dec 3 | 20 deployments | `fb106ba` → `5067c5c` | normal cadence resumed, every one `success` |
+
+**Current production (verified Dec 3, 20:56 UTC):** deployment **8251303859**
+= commit **`5067c5c`**, status `success` at 09:06:08 UTC.
+`GET https://api.hamame.app/api/health` → `200 {"status":"ok","uptime":42629,"database":"ok"}`
+(served through Cloudflare → Railway; `x-hikari-trace` + `x-railway-edge`
+headers present), and `GET /api/plans` → `200` with the free/premium plans.
+
+### 49.3 Current production topology (Dec 3)
+
+- Frontend: **`https://hamame.app`** (Vercel, 200) — the live bundle contains
+  exactly one API base: `https://api.hamame.app/api` (proof in the recovery
+  log, §2).
+- API: **`https://api.hamame.app/api`** (Cloudflare proxy → Railway service in
+  project `friendly-strength` / `production`).
+- Legacy hostname still works: `https://hamame-platform-production.up.railway.app/api` → 200.
+- **Still broken (not needed in production, do not point anything at them):**
+  - `https://hamame-platform.vercel.app/api/*` → 500 `FUNCTION_INVOCATION_FAILED`
+    (the Express-on-Vercel fallback described in §49.1).
+  - `https://hamame-platform-z3cq.vercel.app/*` → 404 `NOT_FOUND` (alias/
+    project-assignment drift despite successful builds).
+
+### 49.4 What is NOT known about the outage
+
+The **root cause** of the Nov 16 deactivation was never confirmed: reading or
+changing Railway's service/domain/auto-deploy state requires an authenticated
+dashboard or API token, and by the time access was available the service had
+already been redeployed and healthy. Candidate explanations (service deleted
+and re-created, domain detached and re-attached, deployment expired and
+auto-deploy stopped) are **unverified**. Treat "Railway went inactive and was
+restored" as the fact; do not assert a mechanism.
+
+## 50. Nov 25 → Nov 28 hardening batch
+
+No commit touched the bank or the import path; this was hardening + product
+work. **No raw verification logs were committed for this batch** — the
+evidence is the commit set plus the Railway/Vercel deploy statuses.
+
+| Commit | Area | What shipped (file areas touched) |
+|---|---|---|
+| `8921331` | security | DM/groups XSS hardening, auth/role hierarchy, subscription + wallet concurrency (`src/routes` ×10, `src/lib` ×3, `src/middleware` ×2) |
+| `858b557` | sessions | scoring locks, `by_year` result sort, player state sync, builder filters |
+| `bc4e628` | ux | hydration fix, public UX, payment contacts, DB backup, social/AI/review hardening (+ `.env.example`, CI workflow) |
+| `27c0985` | web/api | dark mode, mobile layout, admin nav, curriculum counts |
+| `ab19c98` | legal | publisher, contact, effective date, jurisdiction filled in |
+| `fb106ba` | infra | DB-backup Docker environment-variable expansion fix |
+| `6627f75` | ai/web | Gemini 504 timeout fallback, body `min-w-0`, single Next CTA, free-plan copy |
+| `bed3e6d` | admin | `/admin/simulations` management UI + nav |
+| `e638319` | admin/entitlements | quota overrides, global/Résidanat toggles, builder cap, `/admin/limits` + **migration `20261127000000_add_user_quota_overrides`** |
+| `fc0b735` | reviews | full question/flashcard content + reveal flow in `/revision` |
+| `b3d55bb` | notes | inline `NoteComposer` across player, results, lessons |
+| `c98f982` | groups | search, URL deep-link, pending status, notifications, member/announcement removal, drive/chat fixes |
+
+## 51. Dec 1 → Dec 3 launch batch (also no committed raw logs)
+
+| Commit | Area | What shipped |
+|---|---|---|
+| `dfe5b9d` | web | Hamame favicon / `apple-icon` replacing the default Vercel icons |
+| `87bdb59` | profile | unified local avatar system + picker modal, `/profile` layout, light/dark contrast, avatar test (`src/lib/avatar.test.ts`), DM/friends/users routes updated |
+| `5f1fb2c` | web | `AppHeader` controls fit 390 px mobile viewports |
+| `9456faa` | seo | `metadataBase`, OpenGraph, `robots.txt`, `sitemap.xml` for hamame.app |
+| `c17b9ca` | seed | removed 4 placeholder `/resources/*.pdf` seed items (+ `cleanup-catalog`) |
+| `26147b5` | notes | `questionId`/`lessonId` filters, `DELETE /api/notes/:id`, `NotesDrawer` sidebar, real-time session/notes sync |
+| `f31a9ad` | points/wallet | Jetons vs Points UX clarified; `/admin/points` shop management |
+| `7ae696b` | public | landing page, `/offres`, `/terms`, `/privacy` upgraded for hamame.app |
+| `7e31eec` | security | 9 audit findings patched (push, scoping, TOCTOU, telegram, OAuth) |
+| `c4c826a` | web | offline banner, API timeouts, 401 session-expired UX (+ e2e) |
+| `bd03d3f` | perf | `cf-connecting-ip` rate limiting, PWA manifest, public catalog caching |
+| `29e52ea` | web | dashboard, notifications bell, friends-panel UX + sync (+ e2e) |
+| `ab78274` | web | `NotesDrawer` portalled to `document.body`, exposed on the mobile header (+ e2e) |
+| `736a5fb` | android | Capacitor Android shell (`web/android`, 53 files), Play-billing compliance, Android CI build workflow |
+| `1fced9a` | ads | opt-in AdMob rewarded video unlocks (+15 QCMs, max 4/day, native-only) + **migration `20261202213646_add_ad_qcm_rewards`** |
+| `f42c503` | ci | removed an unused compression dep; stopped `secrets.*` in `if` expressions in `android-build.yml` |
+| `5067c5c` | ci | Node.js 24 in the Android build workflow |
+
+## 52. Open items, what is NOT proven, and where the evidence lives
+
+### 52.1 Open items (owner decisions)
+
+1. **20 exact-duplicate rows still in the bank** (§46.3) — 16 of them are the
+   off-canonical `Clinique` pilot survivors. Delete after snapshot → verify.
+2. **46 rows with `subcategory IS NULL`** — facet hygiene pass.
+3. **557 rejected hb-db rows still not imported** — the recovery pipeline
+   exists (`tmp-verify-rejected.ts` → `tmp-build-recovered.ts`); 13 were
+   recovered this way.
+4. **Canonical pooler fix** — append `?connection_limit=8` to Railway's
+   `DATABASE_URL` and redeploy (§43).
+5. **`hamame-platform.vercel.app` (Express on Vercel) is still 500** and
+   **`hamame-platform-z3cq.vercel.app` is still 404** (§49.3) — either fix or
+   delete them so they stop looking like production.
+6. **MedSpark builder recon** still gated on the owner completing Telegram
+   phone verification (§44).
+7. **November UI/import logs are still untracked** — `2026-11-08-*` (×3),
+   `2026-11-09-cleanup-catalog-apply.log`, `2026-11-10-ui-browser-verify{,2,3}.log`
+   and the PNG folder. Commit them or delete them; they are currently
+   invisible to the next agent.
+8. **`docs/verification/2026-11-08-session-cap-5000.md.pre-reset-backup`** is
+   a *pre-reset* backup — rename or commit it under a clear name.
+9. **Nov 25 → Dec 3 work has no committed raw evidence** (§50, §51). The
+   Nov 10 `next dev` overlay "3 issues" in `web/src/app/layout.tsx` is still
+   uninvestigated.
+10. **Stray build artifacts in the tree:** `web/src/lib/share-message.js` and
+    `web/src/lib/share-message.js.map` sit next to the `.ts` source and are
+    untracked — compiled output, never commit them.
+11. **Answer-key provenance of the `hb-db/` corpus** — it is untracked and its
+    README states no licence/provenance beyond "Original `hb` unchanged". §37's
+    "no MedSpark harvesting" still holds (the importer copied nothing from a
+    live MBset response), but the corpus origin should be stated somewhere
+    durable.
+
+### 52.2 What is NOT proven (do not let anyone claim these)
+
+- That every one of the 23,877 answer keys matches an official corrigé —
+  only 13 were independently re-derived (§46.1).
+- The mechanism behind the Nov 16 Railway deactivation (§49.4).
+- Any UI behaviour in the Nov 25 → Dec 3 batches beyond what the commits and
+  the live deploy statuses show.
+
+### 52.3 Evidence index (tracked raw files)
+
+- November import: `docs/verification/2026-11-06-hb-residanat-filters.md`,
+  `hb-db-convert.log`, `hb-migration-direct-apply.log`,
+  `import-content-dryrun-tiny.log`, `import-pilot-apply.log`,
+  `import-pilot-verify.log`, `pilot-approve.log`, `pilot-approve-http.log`,
+  `2026-11-09-hb-full-import.log`, `2026-11-09-hb-full-import-resume.log`,
+  `…-resume2.log`, `2026-11-10-hb-full-import-resume3.log`, `…-resume4.log`,
+  `2026-11-10-hb-recovered-13-import.log`.
+- November product: `2026-11-09-mbset-medspark-builder-parity.md`,
+  `2026-11-10-player-5000-cap.log`,
+  `2026-11-10-bugfix-faculty-share-results.log`.
+- December (new, tracked): **`2026-12-03-hb-approve-audit.log`** (bank
+  approval audit + number hygiene) and **`2026-12-03-prod-api-recovery.log`**
+  (outage diagnosis + recovery proof + live topology).
+- Untracked but on disk: the `2026-11-08-*` logs, the Nov 9 cleanup log, the
+  three `ui-browser-verify*.log` files and their PNGs, `hb-db/` (source
+  corpus), `residanat-papers/extract-*.txt`.
+
+
 
