@@ -7,7 +7,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { extractParagraphs } from "@/lib/richtext";
-import { ConfirmDialog, EnqueueReviewButton, LoadingSkeleton, Modal, NoteComposer, NotesDrawerButton, QuestionCard, StudyTimer } from "@/components";
+import { EnqueueReviewButton, LoadingSkeleton, Modal, NoteComposer, NotesDrawerButton, QuestionCard, StudyTimer } from "@/components";
 import { Icon } from "@/components/Icon";
 import { useToast } from "@/components/Toast";
 import type { AnswerAttemptResponse, AnswerStatsResponse, SessionDetail, SessionQuestionEntry } from "@/lib/types";
@@ -108,6 +108,7 @@ export default function SessionQuestionPage() {
   const [isSubmittingAnswer, setIsSubmittingAnswer] = useState(false);
   const inFlightSubmitRef = useRef<Promise<void> | null>(null);
   const [isFinishing, setIsFinishing] = useState(false);
+  const [finishingTarget, setFinishingTarget] = useState<"results" | "sessions" | "dashboard" | null>(null);
   const [finishError, setFinishError] = useState<string | null>(null);
   const [exitOpen, setExitOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -126,6 +127,7 @@ export default function SessionQuestionPage() {
     setMarkedForReview({});
     setIsSubmittingAnswer(false);
     setIsFinishing(false);
+    setFinishingTarget(null);
     setFinishError(null);
     setTimeUp(false);
     autoFinishRef.current = false;
@@ -318,9 +320,11 @@ export default function SessionQuestionPage() {
     }
   }
 
-  async function handleFinishSession() {
+  async function handleFinishSession(destination: "results" | "sessions" | "dashboard" = "results") {
+    if (isFinishing) return;
     setFinishError(null);
     setIsFinishing(true);
+    setFinishingTarget(destination);
     try {
       // Persist unitIds for wrong/marked questions so results can start a targeted redo
       // without a backend shape change (results payload has no unitId).
@@ -337,17 +341,24 @@ export default function SessionQuestionPage() {
       }
       await apiFetch(`/sessions/${sessionId}/submit`, { method: "POST" });
       clearActiveSession();
-      router.push(`/sessions/${sessionId}/results`);
+      setExitOpen(false);
+      if (destination === "sessions") {
+        router.push("/historique");
+      } else if (destination === "dashboard") {
+        router.push("/dashboard");
+      } else {
+        router.push(`/sessions/${sessionId}/results`);
+      }
     } catch (err) {
       setFinishError(err instanceof ApiError ? err.message : t("player.submitError"));
       setIsFinishing(false);
+      setFinishingTarget(null);
     }
   }
 
-  function confirmExit() {
-    setExitOpen(false);
-    clearActiveSession();
-    router.push("/dashboard");
+  function openExitDialog() {
+    setFinishError(null);
+    setExitOpen(true);
   }
 
   const isTimedExam = !!session && session.mode === "exam" && timed && !session.completedAt;
@@ -610,7 +621,7 @@ export default function SessionQuestionPage() {
           <div className="mx-auto flex w-full max-w-5xl items-center gap-1 px-2 py-1.5 sm:gap-2 sm:px-4">
             <button
               type="button"
-              onClick={() => setExitOpen(true)}
+              onClick={openExitDialog}
               className={iconButton}
               aria-label={t("player.quit")}
               title={t("player.quit")}
@@ -680,7 +691,7 @@ export default function SessionQuestionPage() {
               </button>
               <button
                 type="button"
-                onClick={handleFinishSession}
+                onClick={openExitDialog}
                 disabled={isFinishing}
                 className={`ml-1 hidden min-h-touch-target items-center justify-center rounded-control bg-accent-qcm px-3 text-meta font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-60 sm:inline-flex ${focusRing}`}
               >
@@ -846,7 +857,7 @@ export default function SessionQuestionPage() {
                 <Icon name="chevronRight" size={18} />
               </button>
             ) : (
-              <button type="button" onClick={handleFinishSession} disabled={isFinishing} className={primaryButton}>
+              <button type="button" onClick={openExitDialog} disabled={isFinishing} className={primaryButton}>
                 {isFinishing ? t("player.finishing") : t("player.finish")}
               </button>
             )}
@@ -1025,7 +1036,10 @@ export default function SessionQuestionPage() {
             <div className="border-t border-border px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
               <button
                 type="button"
-                onClick={handleFinishSession}
+                onClick={() => {
+                  setNavOpen(false);
+                  openExitDialog();
+                }}
                 disabled={isFinishing}
                 className={`${primaryButton} w-full`}
               >
@@ -1107,16 +1121,72 @@ export default function SessionQuestionPage() {
         )}
       </Modal>
 
-      <ConfirmDialog
+      <Modal
         open={exitOpen}
+        onClose={() => {
+          if (!isFinishing) setExitOpen(false);
+        }}
         title={t("player.exitTitle")}
-        description={t("player.exitDesc")}
-        confirmLabel={t("player.quit")}
-        cancelLabel={t("player.exitCancel")}
-        tone="danger"
-        onConfirm={confirmExit}
-        onCancel={() => setExitOpen(false)}
-      />
+      >
+        <div className="flex flex-col gap-3">
+          <p className="text-meta text-text-secondary">
+            {t("player.exitDesc", { answered: answeredCount, total: questions.length })}
+          </p>
+
+          {finishError ? (
+            <p role="alert" className="rounded-input border border-danger/40 bg-danger/10 px-3 py-2 text-meta text-danger">
+              {finishError}
+            </p>
+          ) : null}
+
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => void handleFinishSession("results")}
+              disabled={isFinishing}
+              className={`flex min-h-touch-target w-full flex-col items-start justify-center rounded-control bg-accent-qcm px-4 py-2.5 text-left text-on-accent shadow-glow-qcm transition hover:brightness-110 active:scale-[0.99] disabled:opacity-60 ${focusRing}`}
+            >
+              <span className="text-body font-semibold">
+                {finishingTarget === "results" ? t("player.finishing") : t("player.exitResults")}
+              </span>
+              <span className="text-caption text-on-accent/85">{t("player.exitResultsHint")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleFinishSession("sessions")}
+              disabled={isFinishing}
+              className={`flex min-h-touch-target w-full flex-col items-start justify-center rounded-control border border-border bg-surface-2 px-4 py-2.5 text-left text-text-primary transition hover:bg-surface-3 active:scale-[0.99] disabled:opacity-60 ${focusRing}`}
+            >
+              <span className="text-body font-medium">
+                {finishingTarget === "sessions" ? t("player.finishing") : t("player.exitSessions")}
+              </span>
+              <span className="text-caption text-text-tertiary">{t("player.exitSessionsHint")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleFinishSession("dashboard")}
+              disabled={isFinishing}
+              className={`flex min-h-touch-target w-full flex-col items-start justify-center rounded-control border border-border bg-surface-2 px-4 py-2.5 text-left text-text-primary transition hover:bg-surface-3 active:scale-[0.99] disabled:opacity-60 ${focusRing}`}
+            >
+              <span className="text-body font-medium">
+                {finishingTarget === "dashboard" ? t("player.finishing") : t("player.exitDashboard")}
+              </span>
+              <span className="text-caption text-text-tertiary">{t("player.exitDashboardHint")}</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setExitOpen(false)}
+            disabled={isFinishing}
+            className={`mt-1 inline-flex min-h-touch-target w-full items-center justify-center rounded-control px-4 text-meta font-medium text-text-secondary transition hover:bg-surface-2 hover:text-text-primary disabled:opacity-50 ${focusRing}`}
+          >
+            {t("player.exitCancel")}
+          </button>
+        </div>
+      </Modal>
 
     </main>
   );

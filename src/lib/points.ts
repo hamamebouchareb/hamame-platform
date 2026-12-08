@@ -121,41 +121,87 @@ export async function awardSessionPoints(
     totalAwarded: 0,
   };
 
-  const sessionAward = await awardPoints(tx, {
-    userId,
-    reason: "session_complete",
-    refId: sessionId,
-    delta: SESSION_BASE_POINTS + SESSION_CORRECT_POINTS * correctCount,
-  });
-  if (sessionAward.status === "awarded") {
-    summary.sessionAwarded = true;
-    summary.totalAwarded += SESSION_BASE_POINTS + SESSION_CORRECT_POINTS * correctCount;
-  }
-
-  const dailyAward = await awardPoints(tx, {
-    userId,
-    reason: "daily_bonus",
-    refId: utcDateRef(),
-    delta: DAILY_BONUS_POINTS,
-  });
-  if (dailyAward.status === "awarded") {
-    summary.dailyAwarded = true;
-    summary.totalAwarded += DAILY_BONUS_POINTS;
-  }
-
+  // Build all candidate awards up front so we lock points_accounts ONCE, insert
+  // all ledger rows in 1 round-trip, and update points_accounts ONCE (3 queries
+  // total instead of 8-12 sequential round-trips).
+  const candidates: Array<{ reason: PointsReason; refId: string; delta: number }> = [
+    {
+      reason: "session_complete",
+      refId: sessionId,
+      delta: SESSION_BASE_POINTS + SESSION_CORRECT_POINTS * correctCount,
+    },
+    {
+      reason: "daily_bonus",
+      refId: utcDateRef(),
+      delta: DAILY_BONUS_POINTS,
+    },
+  ];
   for (const milestone of STREAK_MILESTONES) {
     if (streakDays < milestone) break;
-    const milestoneAward = await awardPoints(tx, {
-      userId,
+    candidates.push({
       reason: "streak_milestone",
       refId: `m${milestone}`,
       delta: STREAK_MILESTONE_POINTS,
     });
-    if (milestoneAward.status === "awarded") {
-      summary.milestoneAwardedCount += 1;
-      summary.totalAwarded += STREAK_MILESTONE_POINTS;
-    }
   }
+
+  const account = await lockPointsRow(tx, userId);
+
+  // Compute running balance_after for each candidate; if any candidate is skipped
+  // by ON CONFLICT, we still keep points_accounts.balance exact via SUM(delta).
+  const reasons = candidates.map((c) => c.reason);
+  const refIds = candidates.map((c) => c.refId);
+  const deltas = candidates.map((c) => c.delta);
+
+  const inserted = await tx.$queryRaw<Array<{ reason: string; delta: number }>>`
+    WITH candidate_rows AS (
+      SELECT
+        ordinality AS ord,
+        reason,
+        ref_id,
+        delta
+      FROM unnest(${reasons}::text[], ${refIds}::text[], ${deltas}::int[])
+        WITH ORDINALITY AS t(reason, ref_id, delta, ordinality)
+    ),
+    unclaimed AS (
+      SELECT
+        c.ord,
+        c.reason,
+        c.ref_id,
+        c.delta,
+        (${account.balance}::int + SUM(c.delta) OVER (ORDER BY c.ord))::int AS balance_after
+      FROM candidate_rows c
+      WHERE NOT EXISTS (
+        SELECT 1 FROM "points_ledger" pl
+        WHERE pl."user_id" = ${userId}::uuid
+          AND pl."reason" = c.reason
+          AND pl."ref_id" = c.ref_id
+      )
+    )
+    INSERT INTO "points_ledger" ("id", "user_id", "delta", "reason", "ref_id", "balance_after")
+    SELECT gen_random_uuid(), ${userId}::uuid, u.delta, u.reason, u.ref_id, u.balance_after
+    FROM unclaimed u
+    ON CONFLICT ("user_id", "reason", "ref_id") DO NOTHING
+    RETURNING "reason", "delta"`;
+
+  if (inserted.length === 0) {
+    return summary;
+  }
+
+  for (const row of inserted) {
+    summary.totalAwarded += row.delta;
+    if (row.reason === "session_complete") summary.sessionAwarded = true;
+    else if (row.reason === "daily_bonus") summary.dailyAwarded = true;
+    else if (row.reason === "streak_milestone") summary.milestoneAwardedCount += 1;
+  }
+
+  await tx.pointsAccount.update({
+    where: { userId },
+    data: {
+      balance: account.balance + summary.totalAwarded,
+      earnedTotal: { increment: summary.totalAwarded },
+    },
+  });
 
   return summary;
 }

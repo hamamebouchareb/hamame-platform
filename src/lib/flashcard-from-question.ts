@@ -128,3 +128,48 @@ export async function createFlashcardFromQuestion(
 
   return { flashcard, created: inserted > 0 };
 }
+
+// Batched variant of findFlashcardSourceQuestion + createFlashcardFromQuestion for
+// session submission: replaces 3*N sequential queries with 3 constant-time queries
+// regardless of how many questions were answered incorrectly.
+export async function batchCreateFlashcardsFromQuestions(
+  client: Prisma.TransactionClient | PrismaClient,
+  userId: string,
+  questionIds: string[],
+  viewerUniversityId: string | null
+): Promise<string[]> {
+  if (questionIds.length === 0) return [];
+
+  const sources = await client.question.findMany({
+    where: {
+      id: { in: questionIds },
+      status: "approved",
+      unit: { module: { year: { faculty: { rolloutStatus: { in: [...VISIBLE_ROLLOUT_STATUSES] } } } } },
+      AND: [universityScopeFilter(viewerUniversityId)],
+    },
+    select: { id: true, bodyRichtext: true, explanationRichtext: true },
+  });
+  if (sources.length === 0) return [];
+
+  const now = new Date();
+  await client.flashcard.createMany({
+    data: sources.map((source) => ({
+      id: randomUUID(),
+      userId,
+      front: truncate(extractRichtextText(source.bodyRichtext), FLASHCARD_TEXT_MAX_LENGTH),
+      back: truncate(extractRichtextText(source.explanationRichtext), FLASHCARD_TEXT_MAX_LENGTH),
+      sourceQuestionId: source.id,
+      updatedAt: now,
+    })),
+    skipDuplicates: true,
+  });
+
+  const cards = await client.flashcard.findMany({
+    where: {
+      userId,
+      sourceQuestionId: { in: sources.map((s) => s.id) },
+    },
+    select: { id: true },
+  });
+  return cards.map((c) => c.id);
+}

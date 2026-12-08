@@ -139,7 +139,7 @@ export async function checkAndAwardBadges(
   let sessionCount: number | null = null;
   let accuracyStats: { total: number; correct: number } | null = null;
 
-  const newlyAwarded: UserBadge[] = [];
+  const metBadgeIds: string[] = [];
 
   for (const badge of candidates) {
     const criteria = parseBadgeCriteria(badge.criteria);
@@ -164,27 +164,22 @@ export async function checkAndAwardBadges(
       }
       case "accuracy": {
         if (accuracyStats === null) {
-          // Same where-clause shape as GET /api/progress/me's accuracy field
-          // (progress.routes.ts) — kept in sync deliberately, not imported, for the same
-          // small-local-constant reasoning as AUTO_GRADABLE_TYPES above.
-          const total = await client.attempt.count({
-            where: {
-              sessionQuestion: {
-                session: { userId, completedAt: { not: null } },
-                question: { type: { in: [...AUTO_GRADABLE_TYPES] } },
-              },
-            },
-          });
-          const correct = await client.attempt.count({
-            where: {
-              isCorrect: true,
-              sessionQuestion: {
-                session: { userId, completedAt: { not: null } },
-                question: { type: { in: [...AUTO_GRADABLE_TYPES] } },
-              },
-            },
-          });
-          accuracyStats = { total, correct };
+          // Single-pass aggregate instead of two separate COUNT(*) queries.
+          const [row] = await client.$queryRaw<Array<{ total: bigint; correct: bigint }>>`
+            SELECT
+              COUNT(*)::bigint AS total,
+              COUNT(*) FILTER (WHERE a.is_correct = true)::bigint AS correct
+            FROM attempts a
+            INNER JOIN session_questions sq ON sq.id = a.session_question_id
+            INNER JOIN study_sessions s ON s.id = sq.session_id
+            INNER JOIN questions q ON q.id = sq.question_id
+            WHERE s.user_id = ${userId}::uuid
+              AND s.completed_at IS NOT NULL
+              AND q.type IN ('QCM', 'QCS')`;
+          accuracyStats = {
+            total: Number(row?.total ?? 0n),
+            correct: Number(row?.correct ?? 0n),
+          };
         }
         const minAttempts = criteria.minAttempts ?? 1;
         met =
@@ -195,14 +190,28 @@ export async function checkAndAwardBadges(
     }
 
     if (met) {
-      const { userBadge, created } = await awardBadgeIdempotent(client, userId, badge.id);
-      if (created) {
-        newlyAwarded.push(userBadge);
-      }
+      metBadgeIds.push(badge.id);
     }
   }
 
-  return newlyAwarded;
+  if (metBadgeIds.length === 0) {
+    return [];
+  }
+
+  // Batch-insert all newly met badges in a single ON CONFLICT DO NOTHING round-trip.
+  const earnedAt = new Date();
+  const inserted = await client.$queryRaw<Array<{ user_id: string; badge_id: string; earned_at: Date }>>`
+    INSERT INTO "user_badges" ("user_id", "badge_id", "earned_at")
+    SELECT ${userId}::uuid, bid, ${earnedAt}
+    FROM unnest(${metBadgeIds}::uuid[]) AS bid
+    ON CONFLICT ("user_id", "badge_id") DO NOTHING
+    RETURNING "user_id", "badge_id", "earned_at"`;
+
+  return inserted.map((row) => ({
+    userId: row.user_id,
+    badgeId: row.badge_id,
+    earnedAt: row.earned_at,
+  }));
 }
 
 // Push notifications — badge-earned type (V1 push feature, confirmed decisions: fires

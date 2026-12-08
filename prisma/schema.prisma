@@ -606,6 +606,7 @@ model ClinicalCasePart {
 
   question Question @relation(fields: [questionId], references: [id])
 
+  @@index([questionId, partOrder])
   @@map("clinical_case_parts")
 }
 
@@ -630,6 +631,7 @@ model StudySession {
   user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   sessionQuestions SessionQuestion[]
 
+  @@index([userId, startedAt(sort: Desc)])
   @@map("study_sessions")
 }
 
@@ -645,6 +647,8 @@ model SessionQuestion {
   question Question     @relation(fields: [questionId], references: [id])
   attempts Attempt[]
 
+  @@index([sessionId, presentedOrder])
+  @@index([sessionId, questionId])
   @@map("session_questions")
 }
 
@@ -659,6 +663,7 @@ model Attempt {
 
   sessionQuestion SessionQuestion @relation(fields: [sessionQuestionId], references: [id], onDelete: Cascade)
 
+  @@index([sessionQuestionId, answeredAt(sort: Desc)])
   @@map("attempts")
 }
 

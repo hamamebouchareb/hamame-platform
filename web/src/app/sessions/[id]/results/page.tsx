@@ -9,11 +9,15 @@ import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { extractParagraphs } from "@/lib/richtext";
 import { ExplanationBody } from "@/components/ExplanationBody";
+import { Icon } from "@/components/Icon";
 import { NoteComposer } from "@/components/NoteComposer";
 import { ShareWithFriend } from "@/components/ShareWithFriend";
 import type { SessionDetail, SessionResultItem, SessionSummary } from "@/lib/types";
 
 const LETTERS = "ABCDEFGHIJ".split("");
+const RESULTS_PAGE_SIZE = 25;
+
+type ResultFilter = "all" | "incorrect" | "correct" | "unanswered";
 
 /** Paper letter (explanation text) → letter shown for this session's option order. */
 function presentedLetterMap(options: { orderIndex?: number }[]): Record<string, string> {
@@ -43,7 +47,8 @@ export default function SessionResultsPage() {
     results: SessionResultItem[];
   }>(isHydrated && user ? `/sessions/${sessionId}/results` : null);
 
-  const [reviewMode, setReviewMode] = useState(false);
+  const [activeFilter, setActiveFilter] = useState<ResultFilter>("all");
+  const [visibleCount, setVisibleCount] = useState(RESULTS_PAGE_SIZE);
   const [redoError, setRedoError] = useState<string | null>(null);
   const [isRedoing, setIsRedoing] = useState(false);
 
@@ -62,11 +67,48 @@ export default function SessionResultsPage() {
   // and the per-question review stay visible either way.
   const showDetailedStats = data?.session.showStats !== false;
 
-  const visibleResults = useMemo(() => {
+  const filteredResults = useMemo(() => {
     if (!data) return [];
-    if (!reviewMode) return data.results;
-    return data.results.filter((r) => r.isCorrect === false || (isGradable(r.question.type) && !r.studentAnswer));
-  }, [data, reviewMode]);
+    switch (activeFilter) {
+      case "incorrect":
+        return data.results.filter((r) => r.isCorrect === false);
+      case "correct":
+        return data.results.filter((r) => r.isCorrect === true);
+      case "unanswered":
+        return data.results.filter((r) => r.studentAnswer === null);
+      default:
+        return data.results;
+    }
+  }, [data, activeFilter]);
+
+  const paginatedResults = useMemo(
+    () => filteredResults.slice(0, visibleCount),
+    [filteredResults, visibleCount]
+  );
+
+  const remainingCount = Math.max(0, filteredResults.length - paginatedResults.length);
+
+  function selectFilter(next: ResultFilter) {
+    setActiveFilter(next);
+    setVisibleCount(RESULTS_PAGE_SIZE);
+  }
+
+  function jumpToResultCard(sessionQuestionId: string) {
+    if (!data) return;
+    // Ensure the target card is rendered (switch to "all" if hidden by current filter
+    // and expand visibleCount to include its index) before scrolling to it.
+    let targetIdx = filteredResults.findIndex((r) => r.sessionQuestionId === sessionQuestionId);
+    if (targetIdx === -1) {
+      setActiveFilter("all");
+      targetIdx = data.results.findIndex((r) => r.sessionQuestionId === sessionQuestionId);
+    }
+    if (targetIdx >= visibleCount) {
+      setVisibleCount(Math.ceil((targetIdx + 1) / RESULTS_PAGE_SIZE) * RESULTS_PAGE_SIZE);
+    }
+    window.requestAnimationFrame(() => {
+      document.getElementById(`result-${sessionQuestionId}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
 
   async function startTargetedSession() {
     if (!data) return;
@@ -132,7 +174,37 @@ export default function SessionResultsPage() {
     <main className="min-h-screen bg-background pb-16 text-text-primary">
       <div className="h-0.5 w-full bg-accent-qcm" aria-hidden />
 
-      <div className="mx-auto max-w-3xl px-card-padding py-section-gap">
+      {/* Sticky top navigation bar — users can always jump straight to Dashboard,
+          My Sessions, or New Session without scrolling past 100+ reviewed questions. */}
+      <header className="sticky top-0 z-30 border-b border-border bg-surface-1/95 backdrop-blur">
+        <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-card-padding">
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <Link
+              href="/dashboard"
+              className="inline-flex min-h-touch-target items-center gap-1.5 rounded-control border border-border bg-surface-2 px-3 text-meta font-medium text-text-primary transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            >
+              <Icon name="dashboard" size={16} />
+              <span>{t("results.navDashboard")}</span>
+            </Link>
+            <Link
+              href="/historique"
+              className="inline-flex min-h-touch-target items-center gap-1.5 rounded-control border border-border bg-surface-2 px-3 text-meta font-medium text-text-primary transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            >
+              <Icon name="history" size={16} />
+              <span>{t("results.navSessions")}</span>
+            </Link>
+          </div>
+          <Link
+            href="/qcm"
+            className="inline-flex min-h-touch-target items-center gap-1.5 rounded-pill bg-accent-qcm px-3.5 text-meta font-semibold text-on-accent shadow-glow-qcm transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+          >
+            <Icon name="qcm" size={16} />
+            <span>{t("results.navNewSession")}</span>
+          </Link>
+        </div>
+      </header>
+
+      <div className="mx-auto max-w-3xl px-3 py-5 sm:px-card-padding sm:py-section-gap">
         {isLoading && !data && (
           <div aria-busy aria-label={t("results.loading")}>
             <div className="hamame-skeleton h-10 w-40" />
@@ -208,7 +280,10 @@ export default function SessionResultsPage() {
             <div className="mt-6 flex flex-col gap-3 sm:flex-row">
               <button
                 type="button"
-                onClick={() => setReviewMode(true)}
+                onClick={() => {
+                  selectFilter(stats.incorrect > 0 ? "incorrect" : "unanswered");
+                  document.getElementById("results-detail-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }}
                 disabled={stats.weak.length === 0}
                 className="inline-flex min-h-touch-target flex-1 items-center justify-center rounded-control border border-border bg-surface-1 px-4 text-body font-medium text-text-primary transition hover:bg-surface-2 disabled:opacity-40"
               >
@@ -228,15 +303,6 @@ export default function SessionResultsPage() {
                 {redoError}
               </p>
             )}
-            {reviewMode && (
-              <button
-                type="button"
-                onClick={() => setReviewMode(false)}
-                className="mt-2 text-meta text-text-secondary underline"
-              >
-                {t("results.showAll")}
-              </button>
-            )}
 
             {/* Points à revoir — scannable list (hidden by the FR-16 showStats toggle) */}
             {showDetailedStats && (
@@ -247,41 +313,100 @@ export default function SessionResultsPage() {
                   {t("results.noWeak")}
                 </p>
               ) : (
-                <ol className="mt-3 divide-y divide-border border-y border-border">
-                  {stats.weak.map((item, index) => {
-                    const snippet = extractParagraphs(item.question.bodyRichtext)[0] ?? t("results.questionFallback");
-                    return (
-                      <li key={item.sessionQuestionId} className="flex gap-3 py-3">
-                        <span className="mt-0.5 h-2.5 w-2.5 shrink-0 rounded-full bg-danger" aria-hidden />
-                        {/* The snippet truncates on narrow screens; the row links to the
-                            question's full detail card below (title covers hover). */}
-                        <a
-                          href={`#result-${item.sessionQuestionId}`}
-                          title={snippet}
-                          className="min-w-0 rounded-control focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                        >
-                          <p className="text-meta text-text-tertiary">
-                            Q{item.presentedOrder + 1} · {item.question.type}
-                            {item.studentAnswer === null ? ` · ${t("results.unansweredShort")}` : ` · ${t("results.incorrectShort")}`}
-                          </p>
-                          <p className="truncate text-body text-text-primary">{snippet}</p>
-                        </a>
-                        <span className="sr-only">item {index + 1}</span>
-                      </li>
-                    );
-                  })}
-                </ol>
+                <>
+                  <ol className="mt-3 divide-y divide-border border-y border-border">
+                    {stats.weak.slice(0, 10).map((item, index) => {
+                      const snippet = extractParagraphs(item.question.bodyRichtext)[0] ?? t("results.questionFallback");
+                      return (
+                        <li key={item.sessionQuestionId} className="flex gap-3 py-3">
+                          <span className="mt-0.5 h-2.5 w-2.5 shrink-0 rounded-full bg-danger" aria-hidden />
+                          <button
+                            type="button"
+                            onClick={() => jumpToResultCard(item.sessionQuestionId)}
+                            title={snippet}
+                            className="min-w-0 flex-1 rounded-control text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                          >
+                            <p className="text-meta text-text-tertiary">
+                              Q{item.presentedOrder + 1} · {item.question.type}
+                              {item.studentAnswer === null ? ` · ${t("results.unansweredShort")}` : ` · ${t("results.incorrectShort")}`}
+                            </p>
+                            <p className="truncate text-body text-text-primary">{snippet}</p>
+                          </button>
+                          <span className="sr-only">item {index + 1}</span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                  {stats.weak.length > 10 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        selectFilter(stats.incorrect > 0 ? "incorrect" : "unanswered");
+                        document.getElementById("results-detail-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                      }}
+                      className="mt-2 text-meta font-medium text-accent-soft hover:underline"
+                    >
+                      {t("results.showingCount", { shown: 10, total: stats.weak.length })} — {t("results.reviewErrors")}
+                    </button>
+                  )}
+                </>
               )}
             </section>
             )}
 
             {/* Detailed results */}
-            <section className="mt-section-gap" aria-label={t("results.detailTitle")}>
-              <h2 className="font-display text-h2 font-semibold text-text-primary">
-                {reviewMode ? t("results.reviewTitle") : t("results.allTitle")}
-              </h2>
+            <section id="results-detail-section" className="mt-section-gap scroll-mt-20" aria-label={t("results.detailTitle")}>
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="font-display text-h2 font-semibold text-text-primary">
+                  {activeFilter === "incorrect" ? t("results.reviewTitle") : t("results.allTitle")}
+                </h2>
+                {filteredResults.length > 0 && (
+                  <p className="text-caption tabular-nums text-text-tertiary">
+                    {t("results.showingCount", { shown: paginatedResults.length, total: filteredResults.length })}
+                  </p>
+                )}
+              </div>
+
+              {/* Filter pills */}
+              <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label={t("results.detailTitle")}>
+                {(
+                  [
+                    { id: "all", label: t("results.filterAll"), count: data.results.length },
+                    { id: "incorrect", label: t("results.filterIncorrect"), count: stats.incorrect },
+                    { id: "correct", label: t("results.filterCorrect"), count: stats.correct },
+                    { id: "unanswered", label: t("results.filterUnanswered"), count: stats.unanswered },
+                  ] as const
+                ).map((pill) => {
+                  const selected = activeFilter === pill.id;
+                  return (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => selectFilter(pill.id)}
+                      className={[
+                        "inline-flex min-h-[36px] items-center gap-1.5 rounded-pill border px-3 text-meta font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                        selected
+                          ? "border-accent-qcm bg-accent-qcm/15 text-accent-soft"
+                          : "border-border bg-surface-1 text-text-secondary hover:bg-surface-2",
+                      ].join(" ")}
+                    >
+                      <span>{pill.label}</span>
+                      <span className="rounded-pill bg-surface-3 px-1.5 py-0.5 text-caption tabular-nums text-text-tertiary">
+                        {pill.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {paginatedResults.length === 0 ? (
+                <p className="mt-4 rounded-card border border-border bg-surface-1 p-card-padding text-body text-text-secondary">
+                  {t("results.filterEmpty")}
+                </p>
+              ) : (
               <ul className="mt-4 flex flex-col gap-card-gap">
-                {visibleResults.map((result) => (
+                {paginatedResults.map((result) => (
                   <li
                     key={result.sessionQuestionId}
                     id={`result-${result.sessionQuestionId}`}
@@ -415,16 +540,20 @@ export default function SessionResultsPage() {
                   </li>
                 ))}
               </ul>
-            </section>
+              )}
 
-            <div className="mt-section-gap">
-              <Link
-                href="/dashboard"
-                className="inline-flex min-h-touch-target items-center text-body font-medium text-accent-soft hover:underline"
-              >
-                {t("classement.backToDashboard")}
-              </Link>
-            </div>
+              {remainingCount > 0 && (
+                <div className="mt-5 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((prev) => prev + RESULTS_PAGE_SIZE)}
+                    className="inline-flex min-h-touch-target items-center justify-center rounded-control border border-border bg-surface-1 px-5 text-body font-medium text-text-primary transition hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  >
+                    {t("results.loadMore", { remaining: remainingCount })}
+                  </button>
+                </div>
+              )}
+            </section>
           </>
         )}
       </div>

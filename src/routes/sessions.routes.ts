@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NextFunction, Request, Response, Router } from "express";
 import { Prisma, Streak, StudySession } from "@prisma/client";
 import { z } from "zod";
@@ -12,18 +13,16 @@ import { sortQuestionIdsByKey } from "../lib/session-sort";
 import { computeSessionScore, isAutoGradableType } from "../lib/scoring";
 import { shuffle } from "../lib/shuffle";
 import { awardSessionPoints } from "../lib/points";
-import { createFlashcardFromQuestion, findFlashcardSourceQuestion } from "../lib/flashcard-from-question";
-import { resolveViewerUniversityId } from "../lib/university-scope";
+import { batchCreateFlashcardsFromQuestions } from "../lib/flashcard-from-question";
 import {
   adBonusQuestionsToday,
+  computeDailyQuestionPolicy,
   nextUtcDay,
+  parsePlanFeatures,
   questionsUsedToday,
-  resolveDailyQuestionPolicy,
-  resolvePremiumScope,
   utcDay,
 } from "../lib/entitlements";
 import { checkAndAwardBadges, notifyBadgeEarned } from "../lib/badge-awards";
-import { enqueueReviewQueueItem } from "./reviews.routes";
 import { isAiConfigured } from "../lib/ai/anthropic";
 import {
   ContextualHintError,
@@ -59,44 +58,60 @@ function startOfUtcDay(date: Date): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
 }
 
-function daysBetweenUtc(later: Date, earlier: Date): number {
-  const MS_PER_DAY = 24 * 60 * 60 * 1000;
-  return Math.round((startOfUtcDay(later).getTime() - startOfUtcDay(earlier).getTime()) / MS_PER_DAY);
+// 60s in-process cache for the free plan's `features` JSON so POST /api/sessions
+// doesn't hit `plans` on every session creation.
+let cachedFreePlan: { features: Prisma.JsonValue | undefined; expiresAt: number } | null = null;
+async function getFreePlanFeatures(): Promise<Prisma.JsonValue | undefined> {
+  const now = Date.now();
+  if (cachedFreePlan && cachedFreePlan.expiresAt > now) {
+    return cachedFreePlan.features;
+  }
+  const freePlan = await prisma.plan.findFirst({
+    where: { name: "free", isActive: true },
+    select: { features: true },
+  });
+  cachedFreePlan = { features: freePlan?.features, expiresAt: now + 60_000 };
+  return cachedFreePlan.features;
 }
 
-// Upserts the user's Streak row per the rules: no existing row (or, if the column
-// ever allowed it, a null lastActiveDate) starts a fresh streak of 1; a gap of exactly
-// one day extends it; a gap of 0 (already active today) leaves it unchanged so
-// multiple sessions in one day don't double-count; a gap of 2+ days resets it to 1.
-//
-// Returns the upserted row (previously void) so the caller can feed currentStreakDays
-// straight into the badge-award check below without a redundant re-query — this is the
-// transaction's own just-written value, not a fresh read of possibly-stale state.
+// Single atomic SQL upsert for Streak (1 DB round-trip instead of findUnique + upsert).
 async function updateStreakForUser(tx: Prisma.TransactionClient, userId: string): Promise<Streak> {
   const today = startOfUtcDay(new Date());
-  const existingStreak = await tx.streak.findUnique({ where: { userId } });
+  const [row] = await tx.$queryRaw<
+    Array<{
+      user_id: string;
+      current_streak_days: number;
+      longest_streak_days: number;
+      last_active_date: Date;
+      daily_goal_minutes: number;
+    }>
+  >`
+    INSERT INTO "streaks" ("user_id", "current_streak_days", "longest_streak_days", "last_active_date")
+    VALUES (${userId}::uuid, 1, 1, ${today}::date)
+    ON CONFLICT ("user_id") DO UPDATE SET
+      "current_streak_days" = CASE
+        WHEN (${today}::date - "streaks"."last_active_date") <= 0 THEN "streaks"."current_streak_days"
+        WHEN (${today}::date - "streaks"."last_active_date") = 1 THEN "streaks"."current_streak_days" + 1
+        ELSE 1
+      END,
+      "longest_streak_days" = GREATEST(
+        "streaks"."longest_streak_days",
+        CASE
+          WHEN (${today}::date - "streaks"."last_active_date") <= 0 THEN "streaks"."current_streak_days"
+          WHEN (${today}::date - "streaks"."last_active_date") = 1 THEN "streaks"."current_streak_days" + 1
+          ELSE 1
+        END
+      ),
+      "last_active_date" = ${today}::date
+    RETURNING "user_id", "current_streak_days", "longest_streak_days", "last_active_date", "daily_goal_minutes"`;
 
-  let currentStreakDays: number;
-  if (!existingStreak) {
-    currentStreakDays = 1;
-  } else {
-    const gapDays = daysBetweenUtc(today, existingStreak.lastActiveDate);
-    if (gapDays <= 0) {
-      currentStreakDays = existingStreak.currentStreakDays;
-    } else if (gapDays === 1) {
-      currentStreakDays = existingStreak.currentStreakDays + 1;
-    } else {
-      currentStreakDays = 1;
-    }
-  }
-
-  const longestStreakDays = Math.max(existingStreak?.longestStreakDays ?? 0, currentStreakDays);
-
-  return tx.streak.upsert({
-    where: { userId },
-    update: { currentStreakDays, longestStreakDays, lastActiveDate: today },
-    create: { userId, currentStreakDays, longestStreakDays, lastActiveDate: today },
-  });
+  return {
+    userId: row!.user_id,
+    currentStreakDays: row!.current_streak_days,
+    longestStreakDays: row!.longest_streak_days,
+    lastActiveDate: row!.last_active_date,
+    dailyGoalMinutes: row!.daily_goal_minutes,
+  };
 }
 
 // Fetches a session and enforces that it belongs to the requesting user. Shared by
@@ -393,12 +408,130 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     }
   }
 
-  // FR-10a: a session must never be built from another university's scoped questions.
-  // Sequential await rather than folding into a Promise.all, per the pooler guidance.
-  const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
+  // 1. Resolve user university scope + entitlement context in a single DB round-trip
+  // (replaces 6-7 sequential calls across resolveViewerUniversityId, resolvePremiumScope,
+  // and resolveDailyQuestionPolicy).
+  const userCtx = await prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      universityId: true,
+      yearId: true,
+      dailyQuestionLimitOverride: true,
+      unlimitedQuestionsOverride: true,
+      userRoles: { select: { role: { select: { name: true } } } },
+      subscriptions: {
+        where: {
+          status: "active",
+          currentPeriodEnd: { gt: new Date() },
+          plan: { priceDzd: { gt: 0 } },
+        },
+        orderBy: { currentPeriodEnd: "desc" },
+        take: 1,
+        select: {
+          yearId: true,
+          plan: { select: { features: true } },
+        },
+      },
+    },
+  });
+
+  const viewerUniversityId = userCtx?.universityId ?? null;
+  const isAdmin =
+    enforceDailyLimit &&
+    Boolean(
+      userCtx?.userRoles.some((ur) => ur.role.name === "admin" || ur.role.name === "super_admin")
+    );
+
+  let coveredYearId: string | null = null;
+  let allResidanatFaculties = false;
+  if (enforceDailyLimit && !isAdmin && userCtx) {
+    const activeSub = userCtx.subscriptions[0];
+    if (activeSub) {
+      coveredYearId = activeSub.yearId ?? userCtx.yearId ?? null;
+      const planFeatures = parsePlanFeatures(activeSub.plan.features);
+      allResidanatFaculties = planFeatures?.residanatAllFaculties === true;
+    }
+  }
+
+  let baseDailyLimit = 0;
+  let isUnlimited = true;
+  if (enforceDailyLimit) {
+    const freePlanFeatures = await getFreePlanFeatures();
+    const policy = computeDailyQuestionPolicy({
+      freePlanFeatures,
+      isAdmin,
+      userOverride: userCtx
+        ? {
+            dailyQuestionLimitOverride: userCtx.dailyQuestionLimitOverride,
+            unlimitedQuestionsOverride: userCtx.unlimitedQuestionsOverride,
+          }
+        : null,
+    });
+    baseDailyLimit = policy.limit;
+    isUnlimited = policy.isUnlimited;
+  }
+
+  const needsDailyLimitCheck = enforceDailyLimit && !isAdmin && !isUnlimited;
+  const bonusDailyLimit = needsDailyLimitCheck ? await adBonusQuestionsToday(prisma, userId) : 0;
+  const dailyLimit = isUnlimited ? baseDailyLimit : baseDailyLimit + bonusDailyLimit;
+
+  // Pre-resolve covered unitIds only when a limited user also holds a year-scoped subscription,
+  // avoiding a 3-table unit->module->year join on every candidate question.
+  let coveredUnitIds: Set<string> | null = null;
+  if (needsDailyLimitCheck && coveredYearId !== null) {
+    let allowAllResidanat = false;
+    if (allResidanatFaculties) {
+      const coveredYear = await prisma.year.findUnique({
+        where: { id: coveredYearId },
+        select: { label: true },
+      });
+      allowAllResidanat = coveredYear?.label === "Résidanat";
+    }
+    const unitRows = await prisma.unit.findMany({
+      where: allowAllResidanat
+        ? { module: { year: { OR: [{ id: coveredYearId }, { label: "Résidanat" }] } } }
+        : { module: { yearId: coveredYearId } },
+      select: { id: true },
+    });
+    coveredUnitIds = new Set(unitRows.map((u) => u.id));
+  }
+
+  const needUnitId = coveredUnitIds !== null;
+
+  // 2. Pack quick-filters (onlyIncorrect / onlyUnanswered) resolved before candidate fetch
+  // so onlyIncorrect pushes its small ID list straight into the indexed WHERE clause.
+  let answeredIds: Set<string> | null = null;
+  let effectiveQuestionIds = questionIds;
+  if (onlyUnanswered || onlyIncorrect) {
+    const latestRows = await prisma.$queryRaw<{ question_id: string; is_correct: boolean | null }[]>`
+      SELECT DISTINCT ON (sq.question_id)
+        sq.question_id,
+        a.is_correct
+      FROM attempts a
+      INNER JOIN session_questions sq ON sq.id = a.session_question_id
+      INNER JOIN study_sessions s ON s.id = sq.session_id
+      WHERE s.user_id = ${userId}::uuid
+      ORDER BY sq.question_id, a.answered_at DESC`;
+    if (onlyIncorrect) {
+      const incorrectSet = new Set<string>();
+      for (const r of latestRows) {
+        if (r.is_correct === false) incorrectSet.add(r.question_id);
+      }
+      if (effectiveQuestionIds) {
+        effectiveQuestionIds = effectiveQuestionIds.filter((qid) => incorrectSet.has(qid));
+      } else {
+        effectiveQuestionIds = [...incorrectSet];
+      }
+      if (effectiveQuestionIds.length === 0) {
+        throw new ApiError(400, "NO_MATCHING_QUESTIONS", "Aucune question ne correspond à ce filtre.");
+      }
+    } else if (onlyUnanswered) {
+      answeredIds = new Set(latestRows.map((r) => r.question_id));
+    }
+  }
 
   const where = buildQuestionWhere({
-    ids: questionIds,
+    ids: effectiveQuestionIds,
     unitIds,
     moduleIds,
     yearId,
@@ -426,82 +559,184 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     viewerUniversityId,
   });
 
-  // BR-4: question order is shuffled per attempt. Fetch every matching candidate id
-  // (+ its option ids, needed for the option-order snapshot below), then shuffle and
-  // cap at `size` in application code rather than relying on DB-level randomness.
-  let candidates = await prisma.question.findMany({
-    where,
-    select: {
-      id: true,
-      options: { select: { id: true } },
-      unit: { select: { module: { select: { yearId: true, year: { select: { label: true } } } } } },
-    },
-  });
+  // 3. Fast candidate sampling: fetch ONLY lightweight { id } (or { id, unitId }) using
+  // an indexed UUID-pivot window instead of pulling 117k questions + 541k options across
+  // the wire. Random v4 UUIDs are uniformly distributed across the PK btree, so starting
+  // at a fresh random pivot and wrapping around gives fast, uniform random sampling.
+  type CandidateRow = { id: string; unitId?: string };
+  let candidates: CandidateRow[];
+  const candidateSelect = needUnitId ? ({ id: true, unitId: true } as const) : ({ id: true } as const);
 
-  if ((onlyUnanswered || onlyIncorrect) && candidates.length > 0) {
-    // Newest attempt per question for this user across all sessions.
-    const latestRows = await prisma.$queryRaw<{ question_id: string; is_correct: boolean | null }[]>`
-      SELECT DISTINCT ON (sq.question_id)
-        sq.question_id,
-        a.is_correct
-      FROM attempts a
-      INNER JOIN session_questions sq ON sq.id = a.session_question_id
-      INNER JOIN study_sessions s ON s.id = sq.session_id
-      WHERE s.user_id = ${userId}::uuid
-      ORDER BY sq.question_id, a.answered_at DESC`;
-    const answeredIds = new Set<string>();
-    const incorrectIds = new Set<string>();
-    for (const r of latestRows) {
-      answeredIds.add(r.question_id);
-      if (r.is_correct === false) incorrectIds.add(r.question_id);
+  const hasSelectiveFilter = Boolean(
+    (unitIds && unitIds.length > 0) ||
+      (moduleIds && moduleIds.length > 0) ||
+      yearId ||
+      yearLabel ||
+      (yearLabels && yearLabels.length > 0) ||
+      examYear !== undefined ||
+      (examYears && examYears.length > 0) ||
+      examYearFrom !== undefined ||
+      examYearTo !== undefined ||
+      sittingLabel ||
+      (sittingFaculties && sittingFaculties.length > 0) ||
+      annalesFaculty ||
+      category ||
+      (categories && categories.length > 0) ||
+      subcategory ||
+      (subcategories && subcategories.length > 0) ||
+      period ||
+      (periods && periods.length > 0)
+  );
+
+  if (effectiveQuestionIds && effectiveQuestionIds.length > 0) {
+    candidates = await prisma.question.findMany({
+      where,
+      select: candidateSelect,
+    });
+    if (onlyIncorrect && candidates.length === 0) {
+      throw new ApiError(400, "NO_MATCHING_QUESTIONS", "Aucune question ne correspond à ce filtre.");
     }
-    if (onlyIncorrect) {
-      candidates = candidates.filter((c) => incorrectIds.has(c.id));
-    } else if (onlyUnanswered) {
-      candidates = candidates.filter((c) => !answeredIds.has(c.id));
+  } else if (hasSelectiveFilter) {
+    // Selective filters already hit secondary indexes (status+category, status+unit_id,
+    // exam_year, etc.). Avoid `ORDER BY id ASC` here so Postgres doesn't walk the 117k-row
+    // PK btree looking for matching rows.
+    const extraForUnanswered = answeredIds ? answeredIds.size : 0;
+    const boundedTake = Math.min(Math.max(size * 6, 1000), Math.max(size, 5000)) + extraForUnanswered;
+    let pool: CandidateRow[] = await prisma.question.findMany({
+      where,
+      take: boundedTake,
+      select: candidateSelect,
+    });
+    if (answeredIds && answeredIds.size > 0) {
+      pool = pool.filter((q) => !answeredIds!.has(q.id));
     }
-    if (candidates.length === 0) {
+    candidates = pool;
+    if (onlyUnanswered && candidates.length === 0) {
+      throw new ApiError(400, "NO_MATCHING_QUESTIONS", "Aucune question ne correspond à ce filtre.");
+    }
+  } else {
+    const pivot = randomUUID();
+    const extraForUnanswered = answeredIds ? answeredIds.size : 0;
+    const poolLimit = Math.min(Math.max(size * 4, 400), Math.max(size, 2000)) + extraForUnanswered;
+
+    let pool: CandidateRow[] = await prisma.question.findMany({
+      where: { AND: [where, { id: { gte: pivot } }] },
+      orderBy: { id: "asc" },
+      take: poolLimit,
+      select: candidateSelect,
+    });
+    if (answeredIds && answeredIds.size > 0) {
+      pool = pool.filter((q) => !answeredIds!.has(q.id));
+    }
+    if (pool.length < size) {
+      const wrapTake = Math.max(poolLimit - pool.length, size) + extraForUnanswered;
+      let wrap: CandidateRow[] = await prisma.question.findMany({
+        where: { AND: [where, { id: { lt: pivot } }] },
+        orderBy: { id: "asc" },
+        take: wrapTake,
+        select: candidateSelect,
+      });
+      if (answeredIds && answeredIds.size > 0) {
+        wrap = wrap.filter((q) => !answeredIds!.has(q.id));
+      }
+      pool = [...pool, ...wrap];
+    }
+    candidates = pool;
+    if (onlyUnanswered && candidates.length === 0) {
       throw new ApiError(400, "NO_MATCHING_QUESTIONS", "Aucune question ne correspond à ce filtre.");
     }
   }
 
   const shuffled = shuffle(candidates);
 
-  const premiumScope = enforceDailyLimit ? await resolvePremiumScope(prisma, userId) : null;
-  const { limit: baseDailyLimit, isUnlimited } = enforceDailyLimit
-    ? await resolveDailyQuestionPolicy(prisma, userId)
-    : { limit: 0, isUnlimited: true };
-  const bonusDailyLimit =
-    enforceDailyLimit && !isUnlimited && !premiumScope?.unrestricted
-      ? await adBonusQuestionsToday(prisma, userId)
-      : 0;
-  const dailyLimit = isUnlimited ? baseDailyLimit : baseDailyLimit + bonusDailyLimit;
-  const coveredYearId = premiumScope?.yearId ?? null;
-  let allowAllResidanat = false;
-  if (premiumScope?.allResidanatFaculties && coveredYearId) {
-    const coveredYear = await prisma.year.findUnique({
-      where: { id: coveredYearId },
-      select: { label: true },
-    });
-    allowAllResidanat = coveredYear?.label === "Résidanat";
-  }
+  let session: StudySession;
+  let sessionQuestionRows: Array<{
+    id: string;
+    questionId: string;
+    presentedOrder: number;
+    optionOrder?: string[];
+  }>;
+  let dailyQuestions: {
+    limit: number;
+    usedToday: number;
+    remaining: number;
+    isUnlimited: boolean;
+    premiumYearId: string | null;
+    limitedBySize: boolean;
+  } | null;
 
-  const { session, dailyQuestions } = await prisma.$transaction(async (tx) => {
-    // Serializes concurrent session builds for this user so two requests can't
-    // both spend the same remaining daily questions.
+  if (!needsDailyLimitCheck) {
+    // Fast path (unlimited / admin / simulations): no advisory lock or interactive
+    // $transaction needed — fetch options once, then insert study_sessions +
+    // session_questions in a single nested Prisma write (saves 3+ DB round-trips).
     let selected = shuffled.slice(0, size);
-    let limitedCount = 0;
-    let usedToday = 0;
-    if (enforceDailyLimit && !premiumScope?.unrestricted && !isUnlimited) {
+    selected = await orderSelectedQuestions(prisma, selected, sort);
+
+    const optionsByQuestionId = new Map<string, string[]>();
+    if (selected.length > 0) {
+      const optionRows = await prisma.questionOption.findMany({
+        where: { questionId: { in: selected.map((q) => q.id) } },
+        select: { id: true, questionId: true },
+      });
+      for (const opt of optionRows) {
+        let list = optionsByQuestionId.get(opt.questionId);
+        if (!list) {
+          list = [];
+          optionsByQuestionId.set(opt.questionId, list);
+        }
+        list.push(opt.id);
+      }
+    }
+
+    sessionQuestionRows = selected.map((question, index) => {
+      const optIds = optionsByQuestionId.get(question.id);
+      return {
+        id: randomUUID(),
+        questionId: question.id,
+        presentedOrder: index,
+        optionOrder: optIds && optIds.length > 0 ? shuffle(optIds) : undefined,
+      };
+    });
+
+    session = await prisma.studySession.create({
+      data: {
+        userId,
+        name,
+        mode,
+        isOfficialMock,
+        timeLimitSeconds,
+        resultSort: sort,
+        showStats,
+        startedAt: new Date(),
+        ...(sessionQuestionRows.length > 0
+          ? { sessionQuestions: { createMany: { data: sessionQuestionRows } } }
+          : {}),
+      },
+    });
+
+    dailyQuestions = enforceDailyLimit
+      ? {
+          limit: dailyLimit,
+          usedToday: 0,
+          remaining: dailyLimit,
+          isUnlimited,
+          premiumYearId: coveredYearId,
+          limitedBySize: selected.length < Math.min(size, shuffled.length),
+        }
+      : null;
+  } else {
+    const txResult = await prisma.$transaction(async (tx) => {
+      // Serializes concurrent session builds for this user so two requests can't
+      // both spend the same remaining daily questions.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`daily-questions:${userId}`}))`;
-      usedToday = await questionsUsedToday(tx, userId);
+      const usedToday = await questionsUsedToday(tx, userId);
       let remaining = Math.max(dailyLimit - usedToday, 0);
-      selected = [];
+      let limitedCount = 0;
+      let selected: CandidateRow[] = [];
       for (const question of shuffled) {
         if (selected.length >= size) break;
         const isCovered =
-          (coveredYearId !== null && question.unit.module.yearId === coveredYearId) ||
-          (allowAllResidanat && question.unit.module.year.label === "Résidanat");
+          coveredUnitIds !== null && question.unitId !== undefined && coveredUnitIds.has(question.unitId);
         if (isCovered) {
           selected.push(question);
         } else if (remaining > 0) {
@@ -524,65 +759,98 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
           VALUES (${userId}::uuid, ${utcDay()}::date, ${limitedCount})
           ON CONFLICT ("user_id", "day") DO UPDATE SET "used" = "daily_question_usage"."used" + EXCLUDED."used"`;
       }
-    }
 
-    selected = await orderSelectedQuestions(tx, selected, sort);
+      selected = await orderSelectedQuestions(tx, selected, sort);
 
-    const createdSession = await tx.studySession.create({
-      data: {
-        userId,
-        name,
-        mode,
-        isOfficialMock,
-        timeLimitSeconds,
-        resultSort: sort,
-        showStats,
-        startedAt: new Date(),
-      },
-    });
+      const optionsByQuestionId = new Map<string, string[]>();
+      if (selected.length > 0) {
+        const optionRows = await tx.questionOption.findMany({
+          where: { questionId: { in: selected.map((q) => q.id) } },
+          select: { id: true, questionId: true },
+        });
+        for (const opt of optionRows) {
+          let list = optionsByQuestionId.get(opt.questionId);
+          if (!list) {
+            list = [];
+            optionsByQuestionId.set(opt.questionId, list);
+          }
+          list.push(opt.id);
+        }
+      }
 
-    if (selected.length > 0) {
-      await tx.sessionQuestion.createMany({
-        data: selected.map((question, index) => ({
-          sessionId: createdSession.id,
+      const sqRows = selected.map((question, index) => {
+        const optIds = optionsByQuestionId.get(question.id);
+        return {
+          id: randomUUID(),
           questionId: question.id,
           presentedOrder: index,
-          // BR-4: option order is also shuffled per attempt, then snapshotted so it
-          // stays stable for the lifetime of this session.
-          optionOrder:
-            question.options.length > 0
-              ? shuffle(question.options.map((option) => option.id))
-              : undefined,
-        })),
+          optionOrder: optIds && optIds.length > 0 ? shuffle(optIds) : undefined,
+        };
       });
-    }
 
-    const usedAfter = usedToday + limitedCount;
-    return {
-      session: createdSession,
-      dailyQuestions: enforceDailyLimit
-        ? {
-            limit: dailyLimit,
-            usedToday: usedAfter,
-            remaining: isUnlimited ? dailyLimit : Math.max(dailyLimit - usedAfter, 0),
-            isUnlimited,
-            premiumYearId: coveredYearId,
-            limitedBySize: selected.length < Math.min(size, shuffled.length),
-          }
-        : null,
-    };
-    // Explicit budget (same P2034-under-latency class as submit/redeem).
-  }, { maxWait: 10000, timeout: 20000 });
+      const createdSession = await tx.studySession.create({
+        data: {
+          userId,
+          name,
+          mode,
+          isOfficialMock,
+          timeLimitSeconds,
+          resultSort: sort,
+          showStats,
+          startedAt: new Date(),
+          ...(sqRows.length > 0 ? { sessionQuestions: { createMany: { data: sqRows } } } : {}),
+        },
+      });
 
-  const fullSession = await loadSessionWithQuestions(session.id);
-  return { ...formatSessionForResponse(fullSession!), dailyQuestions };
+      const usedAfter = usedToday + limitedCount;
+      return {
+        session: createdSession,
+        sessionQuestionRows: sqRows,
+        dailyQuestions: {
+          limit: dailyLimit,
+          usedToday: usedAfter,
+          remaining: Math.max(dailyLimit - usedAfter, 0),
+          isUnlimited,
+          premiumYearId: coveredYearId,
+          limitedBySize: selected.length < Math.min(size, shuffled.length),
+        },
+      };
+    }, { maxWait: 10000, timeout: 20000 });
+
+    session = txResult.session;
+    sessionQuestionRows = txResult.sessionQuestionRows;
+    dailyQuestions = txResult.dailyQuestions;
+  }
+
+  // Minimal response: every frontend caller immediately navigates to /sessions/:id which
+  // loads full question bodies via GET /api/sessions/:id. Returning lightweight question
+  // stubs preserves `session.questions.length` checks without a redundant 5-table reload.
+  return {
+    id: session.id,
+    name: session.name,
+    mode: session.mode,
+    isOfficialMock: session.isOfficialMock,
+    timeLimitSeconds: session.timeLimitSeconds,
+    resultSort: session.resultSort,
+    showStats: session.showStats,
+    startedAt: session.startedAt,
+    completedAt: session.completedAt,
+    score: serializeScore(session.score),
+    questionCount: sessionQuestionRows.length,
+    questions: sessionQuestionRows.map((sq) => ({
+      sessionQuestionId: sq.id,
+      presentedOrder: sq.presentedOrder,
+      question: { id: sq.questionId },
+    })),
+    dailyQuestions,
+  };
 }
 
 // FR-15 result ordering — see createSessionSchema docs. Shuffle first (BR-4), then a
 // stable group-sort by curriculum key; ties keep their shuffled order so randomness
 // is preserved inside every group. 'random' skips this entirely.
 async function orderSelectedQuestions<T extends { id: string }>(
-  client: Prisma.TransactionClient,
+  client: Prisma.TransactionClient | typeof prisma,
   selected: T[],
   sort: "by_year" | "by_course" | "random"
 ): Promise<T[]> {
@@ -1086,11 +1354,6 @@ async function finalizeSession(req: Request, res: Response, next: NextFunction) 
       return;
     }
 
-    // Resolved before the transaction opens (and reused by the auto-flashcard hook inside
-    // it) so the FR-10a gate is re-checked at submit time, not just at session creation —
-    // a student's university could have changed in between.
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, session.userId);
-
     // Populated inside the transaction below (badge-award hook), read after it commits
     // to fire the badge-earned push (see notifyBadgeEarned's doc comment for why that
     // network call must happen outside the transaction, not inside it).
@@ -1102,51 +1365,58 @@ async function finalizeSession(req: Request, res: Response, next: NextFunction) 
       >`SELECT completed_at FROM study_sessions WHERE id = ${id}::uuid FOR UPDATE`;
       if (lockedSession?.completed_at) {
         const current = await tx.studySession.findUnique({ where: { id } });
-        return { session: current!, first: false };
+        return {
+          completedAt: current!.completedAt,
+          score: serializeScore(current!.score),
+          first: false,
+        };
       }
 
-      const sessionQuestions = await tx.sessionQuestion.findMany({
-        where: { sessionId: id },
-        select: {
-          question: { select: { id: true, type: true } },
-          attempts: { orderBy: { answeredAt: "desc" }, take: 1, select: { isCorrect: true } },
-        },
-      });
+      // Single indexed query joining session_questions + questions + latest attempt via LATERAL
+      // (uses session_questions_session_id_presented_order_idx + attempts_session_question_id_answered_at_idx).
+      const sqRows = await tx.$queryRaw<
+        Array<{ question_id: string; question_type: string; is_correct: boolean | null; has_attempt: boolean }>
+      >`
+        SELECT
+          sq.question_id,
+          q.type AS question_type,
+          la.is_correct,
+          (la.id IS NOT NULL) AS has_attempt
+        FROM session_questions sq
+        INNER JOIN questions q ON q.id = sq.question_id
+        LEFT JOIN LATERAL (
+          SELECT a.id, a.is_correct
+          FROM attempts a
+          WHERE a.session_question_id = sq.id
+          ORDER BY a.answered_at DESC
+          LIMIT 1
+        ) la ON true
+        WHERE sq.session_id = ${id}::uuid`;
 
-      // Score = % correct among ALL gradable (QCM/QCS) questions — QROC/clinical cases
-      // are excluded from both numerator and denominator (not auto-gradable yet, per the
-      // AI feature catalog). The denominator is every gradable question, answered or
-      // not: an unanswered gradable question counts as incorrect, so a student can't
-      // inflate their score by skipping ones they're unsure of (BR-4 score integrity,
-      // matters most for exam-mode/official-mock sessions).
-      // Scoring rule lives in src/lib/scoring.ts (moved verbatim, unit-tested);
-      // the comment block there documents the null-vs-0 and denominator rules.
-      // The gradable traversal stays here too: the review-queue loop below
-      // needs the rows (not just the number).
+      const sessionQuestions = sqRows.map((row) => ({
+        question: { id: row.question_id, type: row.question_type },
+        attempts: row.has_attempt ? [{ isCorrect: row.is_correct }] : [],
+      }));
+
       const gradableQuestions = sessionQuestions.filter((sq) => isAutoGradableType(sq.question.type));
       const score = computeSessionScore(sessionQuestions);
+      const completedAt = new Date();
 
-      // Conditional completion: exactly one concurrent submit wins the
-      // completedAt flip; losers skip ALL side-effect work below and return
-      // the stored row (same payload as the idempotent pre-check branch).
-      // Same atomic-claim discipline as the activation-code redeem path.
       const claimed = await tx.studySession.updateMany({
         where: { id, completedAt: null },
-        data: { completedAt: new Date(), score },
+        data: { completedAt, score },
       });
       if (claimed.count !== 1) {
         const current = await tx.studySession.findUnique({ where: { id } });
-        return { session: current!, first: false };
+        return {
+          completedAt: current!.completedAt,
+          score: serializeScore(current!.score),
+          first: false,
+        };
       }
 
       const streak = await updateStreakForUser(tx, session.userId);
 
-      // Points-award hook (Points economy, src/lib/points.ts): session-complete
-      // + first-submit-of-day daily bonus + retroactive streak milestones — one
-      // ledger claim per trigger, idempotent via (user, reason, ref) unique
-      // keys, so a replayed submit can never double-award. Same best-effort
-      // discipline as the badge hook below: a points failure must never block
-      // or roll back session completion.
       try {
         const correctCount = gradableQuestions.filter(
           (sq) => sq.attempts[0]?.isCorrect === true
@@ -1161,17 +1431,6 @@ async function finalizeSession(req: Request, res: Response, next: NextFunction) 
         console.error(`[sessions:submit] points-award failed for session ${id}`, err);
       }
 
-      // Automatic badge-award triggers (Section 9 item 5 of the handoff — previously
-      // manual-award-only by design). Evaluates streak/session-count/accuracy criteria
-      // against the state this same transaction just wrote (score above, streak just
-      // above) and awards any newly-met badges. See src/lib/badge-awards.ts for the
-      // criteria taxonomy and, in particular, why this is safe under concurrent session
-      // submits without needing a new migration (UserBadge's composite primary key
-      // already prevents a duplicate award row — this differs from the review-queue race
-      // fixed earlier this session, which had no constraint at all).
-      // Best-effort by design, same as the review-queue hook below — a badge-evaluation
-      // failure (e.g. a malformed criteria JSON from a future admin typo) must never
-      // block or roll back session completion.
       try {
         const newlyAwarded = await checkAndAwardBadges(tx, {
           userId: session.userId,
@@ -1182,35 +1441,50 @@ async function finalizeSession(req: Request, res: Response, next: NextFunction) 
         console.error(`[sessions:submit] badge-award check failed for session ${id}`, err);
       }
 
-      // Auto-enqueue on wrong answer (FR-26/27 spaced-repetition hook): any gradable
-      // question answered incorrectly is queued for review, due immediately, provided
-      // the user opted in via ReviewSettings.
-      // Additionally, a distinct Flashcard artifact is generated from each missed question:
-      // the card is created from the question's body/explanation rich text
-      // and enqueued into the SAME queue, so the student reviews a dedicated front/back
-      // card rather than only re-facing the original question. Both enqueues share the
-      // same idempotent engine; flashcards are deduped per (user, source question) so
-      // repeat wrong answers across sessions don't stack duplicate cards. Generation
-      // re-checks the same approved+visible-faculty gate as the manual from-question
-      // route (shared src/lib/flashcard-from-question.ts) — a hidden-faculty question
-      // never becomes a flashcard.
-      // Best-effort by design — a queue failure must never block or roll back session
-      // completion, so this block catches and logs its own errors.
+      // Batched auto-enqueue on wrong answer (FR-26/27 spaced-repetition hook):
+      // Replaces 6*N sequential queries with at most 4-5 constant-time batched queries.
       try {
-        const reviewSettings = await tx.reviewSettings.findUnique({ where: { userId: session.userId } });
-        if (reviewSettings?.isEnabled) {
-          for (const sq of gradableQuestions) {
-            if (sq.attempts[0]?.isCorrect === false) {
-              await enqueueReviewQueueItem(tx, { userId: session.userId, questionId: sq.question.id });
+        const wrongQuestionIds = [
+          ...new Set(
+            gradableQuestions
+              .filter((sq) => sq.attempts[0]?.isCorrect === false)
+              .map((sq) => sq.question.id)
+          ),
+        ];
+        if (wrongQuestionIds.length > 0) {
+          const reviewSettings = await tx.reviewSettings.findUnique({
+            where: { userId: session.userId },
+            select: { isEnabled: true },
+          });
+          if (reviewSettings?.isEnabled) {
+            const now = new Date();
+            // 1. Batch enqueue all missed questions (ON CONFLICT DO NOTHING)
+            await tx.$executeRaw`
+              INSERT INTO "review_queue_items" ("id", "user_id", "question_id", "due_at")
+              SELECT gen_random_uuid(), ${session.userId}::uuid, qid, ${now}
+              FROM unnest(${wrongQuestionIds}::uuid[]) AS qid
+              ON CONFLICT ("user_id", "question_id") DO NOTHING`;
 
-              const source = await findFlashcardSourceQuestion(tx, sq.question.id, viewerUniversityId);
-              if (source) {
-                // Dedup on (user, source question) now lives inside the shared helper,
-                // enforced by a unique index — the findFirst-then-create that used to be
-                // here raced under concurrent submits and could stack duplicate cards.
-                const { flashcard } = await createFlashcardFromQuestion(tx, session.userId, source);
-                await enqueueReviewQueueItem(tx, { userId: session.userId, flashcardId: flashcard.id });
-              }
+            // 2. Re-check FR-10a viewer university scope + batch create flashcards
+            const viewerRow = await tx.user.findUnique({
+              where: { id: session.userId },
+              select: { universityId: true },
+            });
+            const viewerUniversityId = viewerRow?.universityId ?? null;
+            const flashcardIds = await batchCreateFlashcardsFromQuestions(
+              tx,
+              session.userId,
+              wrongQuestionIds,
+              viewerUniversityId
+            );
+
+            // 3. Batch enqueue all generated/existing flashcards (ON CONFLICT DO NOTHING)
+            if (flashcardIds.length > 0) {
+              await tx.$executeRaw`
+                INSERT INTO "review_queue_items" ("id", "user_id", "flashcard_id", "due_at")
+                SELECT gen_random_uuid(), ${session.userId}::uuid, fid, ${now}
+                FROM unnest(${flashcardIds}::uuid[]) AS fid
+                ON CONFLICT ("user_id", "flashcard_id") DO NOTHING`;
             }
           }
         }
@@ -1218,34 +1492,25 @@ async function finalizeSession(req: Request, res: Response, next: NextFunction) 
         console.error(`[sessions:submit] review-queue auto-enqueue failed for session ${id}`, err);
       }
 
-      const completed = await tx.studySession.findUniqueOrThrow({ where: { id } });
-      return { session: completed, first: true };
-      // Explicit budget (measured 1.1-3.9 s quiet, 8.5 s stalled → P2034 at
-      // the 5 s default): submit must survive latency spikes.
+      return { completedAt, score, first: true };
     }, { maxWait: 10000, timeout: 20000 });
 
-    // first=false (lost the conditional claim above) implies
-    // newlyAwardedBadgeIds is empty — no pushes fire for a loser.
-    const finalSession = completedResult.session;
-
     // Badge-earned push (V1 push feature) — fired here, after the transaction has
-    // committed, using the plain `prisma` client (not `tx`, which is now closed). Best-
-    // effort: notifyBadgeEarned swallows its own errors, so a push failure can never turn
-    // an already-successful session submission into an error response.
+    // committed, using the plain `prisma` client (not `tx`, which is now closed).
     for (const badgeId of newlyAwardedBadgeIds) {
       await notifyBadgeEarned(prisma, session.userId, badgeId);
     }
 
     res.status(200).json({
       session: {
-        id: finalSession.id,
-        name: finalSession.name,
-        mode: finalSession.mode,
-        showStats: finalSession.showStats,
-        resultSort: finalSession.resultSort,
-        startedAt: finalSession.startedAt,
-        completedAt: finalSession.completedAt,
-        score: serializeScore(finalSession.score),
+        id: session.id,
+        name: session.name,
+        mode: session.mode,
+        showStats: session.showStats,
+        resultSort: session.resultSort,
+        startedAt: session.startedAt,
+        completedAt: completedResult.completedAt,
+        score: completedResult.score,
       },
     });
   } catch (err) {
@@ -1265,55 +1530,126 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
       throw new ApiError(409, "SESSION_NOT_COMPLETED", "This session has not been submitted yet.");
     }
 
-    const sessionQuestions = await prisma.sessionQuestion.findMany({
-      where: { sessionId: id },
-      orderBy: { presentedOrder: "asc" },
-      include: {
-        question: {
-          select: {
-            id: true,
-            type: true,
-            source: true,
-            difficulty: true,
-            bodyRichtext: true,
-            explanationRichtext: true,
-            options: {
-              orderBy: { orderIndex: "asc" },
-              select: { id: true, bodyText: true, isCorrect: true, orderIndex: true },
-            },
-            clinicalCaseParts: {
-              orderBy: { partOrder: "asc" },
-              select: { id: true, partOrder: true, promptText: true, expectedAnswerText: true },
-            },
-          },
-        },
-        attempts: { orderBy: { answeredAt: "desc" }, take: 1 },
-      },
-    });
+    // Single indexed query joining session_questions + questions + latest attempt via LATERAL
+    // (cuts 5 Prisma sub-queries down to 2-3 tight indexed queries).
+    const rows = await prisma.$queryRaw<
+      Array<{
+        sq_id: string;
+        presented_order: number;
+        option_order: Prisma.JsonValue;
+        question_id: string;
+        question_type: string;
+        question_source: string;
+        question_difficulty: string | null;
+        body_richtext: Prisma.JsonValue;
+        explanation_richtext: Prisma.JsonValue;
+        has_attempt: boolean;
+        selected_option_ids: Prisma.JsonValue;
+        free_text_answer: string | null;
+        is_correct: boolean | null;
+      }>
+    >`
+      SELECT
+        sq.id AS sq_id,
+        sq.presented_order,
+        sq.option_order,
+        q.id AS question_id,
+        q.type AS question_type,
+        q.source AS question_source,
+        q.difficulty AS question_difficulty,
+        q.body_richtext,
+        q.explanation_richtext,
+        (la.id IS NOT NULL) AS has_attempt,
+        la.selected_option_ids,
+        la.free_text_answer,
+        la.is_correct
+      FROM session_questions sq
+      INNER JOIN questions q ON q.id = sq.question_id
+      LEFT JOIN LATERAL (
+        SELECT a.id, a.selected_option_ids, a.free_text_answer, a.is_correct
+        FROM attempts a
+        WHERE a.session_question_id = sq.id
+        ORDER BY a.answered_at DESC
+        LIMIT 1
+      ) la ON true
+      WHERE sq.session_id = ${id}::uuid
+      ORDER BY sq.presented_order ASC`;
+
+    const questionIds = [...new Set(rows.map((r) => r.question_id))];
+    const clinicalCaseQuestionIds = [
+      ...new Set(rows.filter((r) => r.question_type === "CLINICAL_CASE").map((r) => r.question_id)),
+    ];
+
+    const optionsByQuestionId = new Map<
+      string,
+      Array<{ id: string; bodyText: string; isCorrect: boolean; orderIndex: number }>
+    >();
+    if (questionIds.length > 0) {
+      const optionRows = await prisma.questionOption.findMany({
+        where: { questionId: { in: questionIds } },
+        orderBy: { orderIndex: "asc" },
+        select: { id: true, questionId: true, bodyText: true, isCorrect: true, orderIndex: true },
+      });
+      for (const opt of optionRows) {
+        let list = optionsByQuestionId.get(opt.questionId);
+        if (!list) {
+          list = [];
+          optionsByQuestionId.set(opt.questionId, list);
+        }
+        list.push({
+          id: opt.id,
+          bodyText: opt.bodyText,
+          isCorrect: opt.isCorrect,
+          orderIndex: opt.orderIndex,
+        });
+      }
+    }
+
+    const partsByQuestionId = new Map<
+      string,
+      Array<{ id: string; partOrder: number; promptText: string; expectedAnswerText: string | null }>
+    >();
+    if (clinicalCaseQuestionIds.length > 0) {
+      const partRows = await prisma.clinicalCasePart.findMany({
+        where: { questionId: { in: clinicalCaseQuestionIds } },
+        orderBy: { partOrder: "asc" },
+        select: { id: true, questionId: true, partOrder: true, promptText: true, expectedAnswerText: true },
+      });
+      for (const part of partRows) {
+        let list = partsByQuestionId.get(part.questionId);
+        if (!list) {
+          list = [];
+          partsByQuestionId.set(part.questionId, list);
+        }
+        list.push({
+          id: part.id,
+          partOrder: part.partOrder,
+          promptText: part.promptText,
+          expectedAnswerText: part.expectedAnswerText,
+        });
+      }
+    }
 
     // Now that the session is submitted, revealing isCorrect / expectedAnswerText is
     // exactly the point of this endpoint (unlike everywhere else questions are surfaced).
-    const results = sessionQuestions.map((sessionQuestion) => {
-      const latestAttempt = sessionQuestion.attempts[0] ?? null;
-      return {
-        sessionQuestionId: sessionQuestion.id,
-        presentedOrder: sessionQuestion.presentedOrder,
-        question: {
-          id: sessionQuestion.question.id,
-          type: sessionQuestion.question.type,
-          source: sessionQuestion.question.source,
-          difficulty: sessionQuestion.question.difficulty,
-          bodyRichtext: sessionQuestion.question.bodyRichtext,
-        },
-        studentAnswer: latestAttempt
-          ? { selectedOptionIds: latestAttempt.selectedOptionIds, freeTextAnswer: latestAttempt.freeTextAnswer }
-          : null,
-        isCorrect: latestAttempt ? latestAttempt.isCorrect : null,
-        options: reorderOptions(sessionQuestion.question.options, sessionQuestion.optionOrder),
-        clinicalCaseParts: sessionQuestion.question.clinicalCaseParts,
-        explanation: sessionQuestion.question.explanationRichtext,
-      };
-    });
+    const results = rows.map((row) => ({
+      sessionQuestionId: row.sq_id,
+      presentedOrder: row.presented_order,
+      question: {
+        id: row.question_id,
+        type: row.question_type,
+        source: row.question_source,
+        difficulty: row.question_difficulty,
+        bodyRichtext: row.body_richtext,
+      },
+      studentAnswer: row.has_attempt
+        ? { selectedOptionIds: row.selected_option_ids, freeTextAnswer: row.free_text_answer }
+        : null,
+      isCorrect: row.has_attempt ? row.is_correct : null,
+      options: reorderOptions(optionsByQuestionId.get(row.question_id) ?? [], row.option_order),
+      clinicalCaseParts: partsByQuestionId.get(row.question_id) ?? [],
+      explanation: row.explanation_richtext,
+    }));
 
     res.status(200).json({
       session: {
