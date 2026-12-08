@@ -265,6 +265,7 @@ const createSessionSchema = z.object({
   examYearFrom: z.number().int().min(1000).max(9999).optional(),
   examYearTo: z.number().int().min(1000).max(9999).optional(),
   sittingLabel: z.string().min(1).max(120).optional(),
+  sittingFaculties: z.array(z.string().min(1).max(120)).max(50).optional(),
   yearLabel: z.string().min(1).max(60).optional(),
   // Résidanat facets (hb-db/MBset parity, migration 20261106000000).
   // Singular + plural both accepted; singular wins inside buildQuestionWhere.
@@ -305,6 +306,7 @@ export interface BuildSessionParams {
   examYearFrom?: number;
   examYearTo?: number;
   sittingLabel?: string;
+  sittingFaculties?: string[];
   yearLabel?: string;
   category?: string;
   categories?: string[];
@@ -340,6 +342,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     examYearFrom,
     examYearTo,
     sittingLabel,
+    sittingFaculties,
     yearLabel,
     category,
     categories,
@@ -392,6 +395,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     examYearFrom,
     examYearTo,
     sittingLabel,
+    sittingFaculties,
     yearLabel,
     category,
     categories,
@@ -573,6 +577,7 @@ async function createSession(req: Request, res: Response, next: NextFunction) {
       examYearFrom: body.examYearFrom,
       examYearTo: body.examYearTo,
       sittingLabel: body.sittingLabel,
+      sittingFaculties: body.sittingFaculties,
       yearLabel: body.yearLabel,
       category: body.category,
       categories: body.categories,

@@ -87,6 +87,7 @@ export default function QcmBuilderClient({ initialMode = "practice" }: QcmBuilde
           mode: config.mode,
           yearLabel: config.yearLabel,
           ...(config.facultyIds.length > 0 ? { facultyIds: config.facultyIds } : {}),
+          ...(config.sittingFaculties.length > 0 ? { sittingFaculties: config.sittingFaculties } : {}),
           ...(config.examYears.length > 0 ? { examYears: config.examYears } : {}),
           ...(config.periods.length > 0 ? { periods: config.periods } : {}),
           ...(config.categories.length > 0 ? { categories: config.categories } : {}),
@@ -151,6 +152,7 @@ export default function QcmBuilderClient({ initialMode = "practice" }: QcmBuilde
             className="mt-section-gap"
             initialMode={initialMode}
             initialFacultyId={authed.facultyId ?? null}
+            initialYearId={authed.yearId ?? null}
             entitlements={entitlements.data ?? null}
             prefill={prefill}
             onStart={handleStart}

@@ -72,6 +72,8 @@ export interface QuestionCountsResponse {
   byExamYear?: Array<{ examYear: number; count: number }>;
   /** "Whose paper" chips (faculty selection excluded), largest first. */
   byFaculty?: Array<{ facultyId: string; count: number }>;
+  /** Externat sitting-faculty chips extracted from sittingLabel (largest first). */
+  bySittingFaculty?: Array<{ faculty: string; count: number }>;
 }
 
 export interface LessonSummary {

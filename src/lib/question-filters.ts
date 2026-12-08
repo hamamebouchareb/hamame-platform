@@ -38,6 +38,9 @@ export interface QuestionFilterInput {
   examYearFrom?: number;
   examYearTo?: number;
   sittingLabel?: string;
+  // Externat sitting-faculty filter (matches faculty prefixes stored in sittingLabel,
+  // e.g. "Batna" matches "Batna" and "Batna 2024").
+  sittingFaculties?: string[];
   // Résidanat facets (hb-db/MBset parity, migration 20261106000000). Same
   // rule as examYear: NULL/untagged rows never match an explicit facet
   // filter. Singular wins over plural, mirroring type/types.
@@ -155,7 +158,18 @@ export function buildQuestionWhere(input: QuestionFilterInput): Prisma.QuestionW
   // unconditionally. Deliberately placed in the top-level AND array rather than as a
   // top-level `OR` key: a future caller that sets its own `where.OR` would silently
   // overwrite an OR key here and remove the gate with no type error.
-  where.AND = [universityScopeFilter(input.viewerUniversityId)];
+  const andConditions: Prisma.QuestionWhereInput[] = [universityScopeFilter(input.viewerUniversityId)];
+
+  if (input.sittingFaculties && input.sittingFaculties.length > 0) {
+    andConditions.push({
+      OR: input.sittingFaculties.flatMap((fac) => [
+        { sittingLabel: fac },
+        { sittingLabel: { startsWith: `${fac} ` } },
+      ]),
+    });
+  }
+
+  where.AND = andConditions;
 
   return where;
 }
