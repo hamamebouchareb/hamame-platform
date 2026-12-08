@@ -511,6 +511,11 @@ model LessonAttachment {
 
 model Question {
   id                    String    @id @default(uuid()) @db.Uuid
+  // Deterministic neutral hash ID (hm_<12-hex>) from unified QCM builds for
+  // idempotent bulk imports and safe backfill onto existing rows.
+  externalId            String?   @unique @map("external_id")
+  // Shared group token (cc_<10-hex>) linking sub-questions of a clinical case.
+  clinicalCaseGroupId   String?   @map("clinical_case_group_id")
   unitId                String    @map("unit_id") @db.Uuid // scoping for session builder filters
   type                  String // 'QCM' | 'QCS' | 'QROC' | 'CLINICAL_CASE'
   source                String // 'official_exam' | 'hamame_authored' | 'ai_generated'
@@ -568,6 +573,7 @@ model Question {
   @@index([category])
   @@index([subcategory])
   @@index([period])
+  @@index([clinicalCaseGroupId])
   @@map("questions")
 }
 

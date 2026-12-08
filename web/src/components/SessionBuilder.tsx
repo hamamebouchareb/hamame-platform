@@ -17,6 +17,17 @@ export type ResultSort = "by_year" | "by_course" | "random";
 /** Stage every Résidanat question lives under (src/lib/residanat-taxonomy.ts). */
 export const RESIDANAT_YEAR_LABEL = "Résidanat";
 
+const STAGE_OPTIONS: { value: string; labelKey: I18nKey }[] = [
+  { value: RESIDANAT_YEAR_LABEL, labelKey: "rb.stageResidanat" },
+  { value: "Year 1", labelKey: "rb.stageYear1" },
+  { value: "Year 2", labelKey: "rb.stageYear2" },
+  { value: "Year 3", labelKey: "rb.stageYear3" },
+  { value: "Year 4", labelKey: "rb.stageYear4" },
+  { value: "Year 5", labelKey: "rb.stageYear5" },
+  { value: "Year 6", labelKey: "rb.stageYear6" },
+  { value: "Externat Général", labelKey: "rb.stageExternatGeneral" },
+];
+
 export interface SessionConfig {
   mode: "practice" | "exam";
   name: string;
@@ -202,6 +213,7 @@ export function SessionBuilder({
 }: SessionBuilderProps) {
   const { t } = useLanguage();
   const [mode, setMode] = useState<"practice" | "exam">(initialMode);
+  const [yearLabel, setYearLabel] = useState<string>(RESIDANAT_YEAR_LABEL);
   const [facultyIds, setFacultyIds] = useState<string[]>([]);
   const [examYears, setExamYears] = useState<number[]>([]);
   const [periods, setPeriods] = useState<string[]>([]);
@@ -217,11 +229,25 @@ export function SessionBuilder({
   const [name, setName] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
 
+  const isResidanat = yearLabel === RESIDANAT_YEAR_LABEL;
+
+  function selectStage(nextLabel: string) {
+    if (nextLabel === yearLabel) return;
+    setYearLabel(nextLabel);
+    setFacultyIds([]);
+    setExamYears([]);
+    setPeriods([]);
+    setCategories([]);
+    setSubcategories([]);
+    setSpecialtySearch("");
+    setTopicSearch("");
+  }
+
   const faculties = useApiResource<{ faculties: Faculty[] }>("/faculties");
 
   const countsQuery = useMemo(() => {
     const params = new URLSearchParams();
-    params.append("yearLabel", RESIDANAT_YEAR_LABEL);
+    params.append("yearLabel", yearLabel);
     if (facultyIds.length > 0) params.append("facultyIds", facultyIds.join(","));
     if (examYears.length > 0) params.append("examYears", examYears.join(","));
     for (const period of periods) params.append("periods", period);
@@ -229,12 +255,12 @@ export function SessionBuilder({
     for (const subcategory of subcategories) params.append("subcategories", subcategory);
     for (const type of questionTypes) params.append("types", type);
     return params.toString();
-  }, [facultyIds, examYears, periods, categories, subcategories, questionTypes]);
+  }, [yearLabel, facultyIds, examYears, periods, categories, subcategories, questionTypes]);
 
   const counts = useApiResource<QuestionCountsResponse>(`/questions/counts?${countsQuery}`);
   const data = counts.data;
   const qrocCounts = useApiResource<QuestionCountsResponse>(
-    `/questions/counts?yearLabel=${encodeURIComponent(RESIDANAT_YEAR_LABEL)}&types=QROC`
+    `/questions/counts?yearLabel=${encodeURIComponent(yearLabel)}&types=QROC`
   );
   const hasQrocInBank = (qrocCounts.data?.total ?? 1) > 0;
 
@@ -297,16 +323,16 @@ export function SessionBuilder({
   }, [entitlements, isUnlimited, maxAllowed]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
-  // Preselect the student's own faculty once it is known to carry questions.
+  // Preselect the student's own faculty once it is known to carry questions (Résidanat only).
   const facultyPreselected = useRef(false);
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    if (facultyPreselected.current || !initialFacultyId) return;
+    if (!isResidanat || facultyPreselected.current || !initialFacultyId) return;
     if (facultyChips.some((chip) => chip.id === initialFacultyId)) {
       facultyPreselected.current = true;
       setFacultyIds([initialFacultyId]);
     }
-  }, [initialFacultyId, facultyChips]);
+  }, [isResidanat, initialFacultyId, facultyChips]);
 
   const prefillApplied = useRef(false);
   useEffect(() => {
@@ -358,7 +384,9 @@ export function SessionBuilder({
     .map((id) => facultyShortName(facultyById.get(id)?.name ?? ""))
     .filter(Boolean)
     .join(" + ");
-  const autoName = [RESIDANAT_YEAR_LABEL, facultyLabel, yearsLabel(examYears)].filter(Boolean).join(" ");
+  const activeStageOpt = STAGE_OPTIONS.find((opt) => opt.value === yearLabel);
+  const stageDisplayLabel = activeStageOpt ? t(activeStageOpt.labelKey) : yearLabel;
+  const autoName = [stageDisplayLabel, facultyLabel, yearsLabel(examYears)].filter(Boolean).join(" ");
   const sessionName = nameTouched && name.trim() ? name.trim() : autoName;
 
   function pickLastYears(n: number | null) {
@@ -375,7 +403,7 @@ export function SessionBuilder({
   const config: SessionConfig = {
     mode,
     name: sessionName,
-    yearLabel: RESIDANAT_YEAR_LABEL,
+    yearLabel,
     facultyIds,
     examYears,
     periods,
@@ -389,6 +417,16 @@ export function SessionBuilder({
   };
 
   const canStart = !isStarting && questionTypes.length > 0 && (total ?? 0) > 0 && (isUnlimited || maxAllowed > 0);
+  const showFacultyStep = isResidanat || facultyChips.length > 1;
+  const showYearStep = yearChips.length > 0;
+  const showPeriodStep = periodChips.length > 0;
+  let stepNum = 1;
+  const stageStepIndex = stepNum++;
+  const facultyStepIndex = showFacultyStep ? stepNum++ : 0;
+  const yearStepIndex = showYearStep ? stepNum++ : 0;
+  const periodStepIndex = showPeriodStep ? stepNum++ : 0;
+  const specialtyStepIndex = stepNum++;
+  const topicStepIndex = stepNum++;
 
   return (
     <form
@@ -410,88 +448,114 @@ export function SessionBuilder({
       />
 
       <Step
-        index={1}
-        title={t("rb.stepFaculty")}
-        done={facultyIds.length > 0}
-        hint={facultyIds.length > 0 ? facultyLabel : t("rb.facultyMultiHint")}
+        index={stageStepIndex}
+        title={t("rb.stepStage")}
+        done={true}
+        hint={t("rb.stageHint")}
       >
         <div className="flex flex-wrap gap-2">
-          <Chip selected={facultyIds.length === 0} onClick={() => setFacultyIds([])} disabled={isStarting}>
-            {t("rb.allFaculties")}
-          </Chip>
-          {facultyChips.map((chip) => (
+          {STAGE_OPTIONS.map((opt) => (
             <Chip
-              key={chip.id}
-              selected={facultyIds.includes(chip.id)}
-              onClick={() => setFacultyIds(toggle(facultyIds, chip.id))}
-              count={chip.count}
+              key={opt.value}
+              selected={yearLabel === opt.value}
+              onClick={() => selectStage(opt.value)}
               disabled={isStarting}
             >
-              {chip.label}
+              {t(opt.labelKey)}
             </Chip>
           ))}
         </div>
-        {faculties.error ? (
-          <ErrorState className="mt-2" message={t("builder.facultiesError")} onRetry={faculties.refetch} />
-        ) : null}
       </Step>
+
+      {showFacultyStep ? (
+        <Step
+          index={facultyStepIndex}
+          title={t("rb.stepFaculty")}
+          done={facultyIds.length > 0}
+          hint={facultyIds.length > 0 ? facultyLabel : t("rb.facultyMultiHint")}
+        >
+          <div className="flex flex-wrap gap-2">
+            <Chip selected={facultyIds.length === 0} onClick={() => setFacultyIds([])} disabled={isStarting}>
+              {t("rb.allFaculties")}
+            </Chip>
+            {facultyChips.map((chip) => (
+              <Chip
+                key={chip.id}
+                selected={facultyIds.includes(chip.id)}
+                onClick={() => setFacultyIds(toggle(facultyIds, chip.id))}
+                count={chip.count}
+                disabled={isStarting}
+              >
+                {chip.label}
+              </Chip>
+            ))}
+          </div>
+          {faculties.error ? (
+            <ErrorState className="mt-2" message={t("builder.facultiesError")} onRetry={faculties.refetch} />
+          ) : null}
+        </Step>
+      ) : null}
+
+      {showYearStep ? (
+        <Step
+          index={yearStepIndex}
+          title={t("rb.stepYears")}
+          done={examYears.length > 0}
+          hint={examYears.length > 0 ? yearsLabel(examYears) : t("rb.noYear")}
+        >
+          <div className="mb-3 flex flex-wrap gap-2">
+            <Chip selected={yearPreset === 3} onClick={() => pickLastYears(3)} disabled={isStarting}>
+              {t("rb.last3")}
+            </Chip>
+            <Chip selected={yearPreset === 5} onClick={() => pickLastYears(5)} disabled={isStarting}>
+              {t("rb.last5")}
+            </Chip>
+            <Chip selected={yearPreset === "all"} onClick={() => pickLastYears(null)} disabled={isStarting}>
+              {t("rb.allYears")}
+            </Chip>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {yearChips.map((entry) => (
+              <Chip
+                key={entry.examYear}
+                selected={examYears.includes(entry.examYear)}
+                onClick={() => setExamYears(toggle(examYears, entry.examYear))}
+                count={entry.count}
+                disabled={isStarting}
+              >
+                {entry.examYear}
+              </Chip>
+            ))}
+          </div>
+        </Step>
+      ) : null}
+
+      {showPeriodStep ? (
+        <Step index={periodStepIndex} title={t("rb.stepPaper")} done={periods.length > 0}>
+          <div className="flex flex-wrap gap-2">
+            <Chip selected={periods.length === 0} onClick={() => setPeriods([])} disabled={isStarting}>
+              {t("rb.allPaper")}
+            </Chip>
+            {periodChips.map((entry) => (
+              <Chip
+                key={entry.period}
+                selected={periods.includes(entry.period)}
+                onClick={() => setPeriods(toggle(periods, entry.period))}
+                count={entry.count}
+                disabled={isStarting}
+              >
+                {entry.period}
+              </Chip>
+            ))}
+          </div>
+        </Step>
+      ) : null}
 
       <Step
-        index={2}
-        title={t("rb.stepYears")}
-        done={examYears.length > 0}
-        hint={examYears.length > 0 ? yearsLabel(examYears) : t("rb.noYear")}
-      >
-        <div className="mb-3 flex flex-wrap gap-2">
-          <Chip selected={yearPreset === 3} onClick={() => pickLastYears(3)} disabled={isStarting}>
-            {t("rb.last3")}
-          </Chip>
-          <Chip selected={yearPreset === 5} onClick={() => pickLastYears(5)} disabled={isStarting}>
-            {t("rb.last5")}
-          </Chip>
-          <Chip selected={yearPreset === "all"} onClick={() => pickLastYears(null)} disabled={isStarting}>
-            {t("rb.allYears")}
-          </Chip>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {yearChips.map((entry) => (
-            <Chip
-              key={entry.examYear}
-              selected={examYears.includes(entry.examYear)}
-              onClick={() => setExamYears(toggle(examYears, entry.examYear))}
-              count={entry.count}
-              disabled={isStarting}
-            >
-              {entry.examYear}
-            </Chip>
-          ))}
-        </div>
-      </Step>
-
-      <Step index={3} title={t("rb.stepPaper")} done={periods.length > 0}>
-        <div className="flex flex-wrap gap-2">
-          <Chip selected={periods.length === 0} onClick={() => setPeriods([])} disabled={isStarting}>
-            {t("rb.allPaper")}
-          </Chip>
-          {periodChips.map((entry) => (
-            <Chip
-              key={entry.period}
-              selected={periods.includes(entry.period)}
-              onClick={() => setPeriods(toggle(periods, entry.period))}
-              count={entry.count}
-              disabled={isStarting}
-            >
-              {entry.period}
-            </Chip>
-          ))}
-        </div>
-      </Step>
-
-      <Step
-        index={4}
-        title={t("rb.stepSpecialties")}
+        index={specialtyStepIndex}
+        title={t(isResidanat ? "rb.stepSpecialties" : "rb.stepModules")}
         done={categories.length > 0}
-        hint={t("rb.specialtiesHint")}
+        hint={t(isResidanat ? "rb.specialtiesHint" : "rb.modulesHint")}
         aside={
           categories.length > 0 ? (
             <Button type="button" variant="ghost" size="sm" onClick={() => setCategories([])} disabled={isStarting}>
@@ -502,7 +566,7 @@ export function SessionBuilder({
       >
         <Input
           id="builder-specialty-search"
-          label={t("rb.searchSpecialty")}
+          label={t(isResidanat ? "rb.searchSpecialty" : "rb.searchModule")}
           value={specialtySearch}
           onChange={(event) => setSpecialtySearch(event.target.value)}
           disabled={isStarting}
@@ -524,7 +588,7 @@ export function SessionBuilder({
 
       {categories.length > 0 ? (
         <Step
-          index={5}
+          index={topicStepIndex}
           title={t("rb.stepTopics")}
           done={subcategories.length > 0}
           hint={t("rb.topicsHint")}
