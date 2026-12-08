@@ -117,6 +117,21 @@ function Pill({
   );
 }
 
+function filterModuleList(mods: PackModuleEntry[], searchTerm: string) {
+  const needle = searchTerm.trim().toLowerCase();
+  return mods
+    .map((mod) => {
+      if (!needle) return { mod, matchingCours: mod.cours, forceExpand: false };
+      const catMatches = mod.category.toLowerCase().includes(needle);
+      const matchingCours = catMatches
+        ? mod.cours
+        : mod.cours.filter((c) => c.subcategory.toLowerCase().includes(needle));
+      if (!catMatches && matchingCours.length === 0) return null;
+      return { mod, matchingCours, forceExpand: !catMatches && matchingCours.length > 0 };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+}
+
 function eligibleCountFor(statusFilter: StatusFilter, total: number, progress: PackProgress): number {
   if (statusFilter === "incorrect") return progress.incorrect;
   if (statusFilter === "unanswered") return progress.unanswered > 0 ? progress.unanswered : total;
@@ -157,6 +172,8 @@ export default function PackDetailClient({
   );
   const catalogMeta = useApiResource<PacksCatalogResponse>(isHydrated && user ? "/packs" : null);
 
+  const userFacultyId = user?.facultyId ?? null;
+
   // Resolve student's "Ma faculté" option from ?faculty= param, pack's own facultySlug, or user profile facultyId.
   const myFaculty = useMemo(() => {
     const list = catalogMeta.data?.faculties ?? [];
@@ -174,12 +191,12 @@ export default function PackDetailClient({
       const m = list.find((f) => f.slug === slug);
       if (m) return m;
     }
-    if (user?.facultyId) {
-      const m = list.find((f) => f.facultyId === user.facultyId);
+    if (userFacultyId) {
+      const m = list.find((f) => f.facultyId === userFacultyId);
       if (m) return m;
     }
     return null;
-  }, [catalogMeta.data, initialFacultySlug, packKey, user?.facultyId]);
+  }, [catalogMeta.data, initialFacultySlug, packKey, userFacultyId]);
 
   // Apply initial ?faculty= query filter once on Externat packs (and Résidanat Tab 2 when opened from a faculty).
   const initialSittingApplied = useRef(false);
@@ -288,22 +305,10 @@ export default function PackDetailClient({
     }
   }
 
-  function filterModuleList(mods: PackModuleEntry[]) {
-    const needle = search.trim().toLowerCase();
-    return mods
-      .map((mod) => {
-        if (!needle) return { mod, matchingCours: mod.cours, forceExpand: false };
-        const catMatches = mod.category.toLowerCase().includes(needle);
-        const matchingCours = catMatches
-          ? mod.cours
-          : mod.cours.filter((c) => c.subcategory.toLowerCase().includes(needle));
-        if (!catMatches && matchingCours.length === 0) return null;
-        return { mod, matchingCours, forceExpand: !catMatches && matchingCours.length > 0 };
-      })
-      .filter((item): item is NonNullable<typeof item> => item !== null);
-  }
-
-  const filteredModules = useMemo(() => (pack ? filterModuleList(pack.modules) : []), [pack, search]);
+  const filteredModules = useMemo(
+    () => (pack ? filterModuleList(pack.modules, search) : []),
+    [pack, search]
+  );
 
   async function launchPackSession(opts: {
     targetKey: string;
@@ -963,7 +968,7 @@ export default function PackDetailClient({
               {pack.programPillars && pack.programPillars.length > 0 ? (
                 <div className="flex flex-col gap-6">
                   {pack.programPillars.map((pillar) => {
-                    const pillarMods = filterModuleList(pillar.modules);
+                    const pillarMods = filterModuleList(pillar.modules, search);
                     if (pillarMods.length === 0) return null;
                     const pillarPct =
                       pillar.total > 0
