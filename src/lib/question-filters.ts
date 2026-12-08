@@ -22,8 +22,10 @@ export interface QuestionFilterInput {
   moduleId?: string;
   moduleIds?: string[];
   yearId?: string;
-  // Stage label ('Résidanat') — scopes across faculties without year ids.
+  // Stage label ('Résidanat' or 'Year 1'..'Year 6') — scopes across faculties without year ids.
   yearLabel?: string;
+  // Multi-stage pick (e.g. all Externat years for Résidanat Externat-program tab). Ignored when yearLabel is set.
+  yearLabels?: string[];
   facultyId?: string;
   // Multi-faculty pick (builder chips). Ignored when facultyId is set.
   facultyIds?: string[];
@@ -45,6 +47,9 @@ export interface QuestionFilterInput {
   // Externat sitting-faculty filter (matches faculty prefixes stored in sittingLabel,
   // e.g. "Batna" matches "Batna" and "Batna 2024"; "__UNSPECIFIED__" matches untagged/national rows).
   sittingFaculties?: string[];
+  // Combined faculty scope for faculty-specific Pack Annales Officielles (matches Résidanat
+  // rows by facultyId OR Externat rows by sittingFaculty prefix).
+  annalesFaculty?: { facultyId: string; sittingFaculty: string };
   // Specialty/topic/paper facets (migration 20261106000000). Same
   // rule as examYear: NULL/untagged rows never match an explicit facet
   // filter. Singular wins over plural, mirroring type/types.
@@ -136,6 +141,8 @@ export function buildQuestionWhere(input: QuestionFilterInput): Prisma.QuestionW
   }
   if (input.yearLabel) {
     yearFilter.label = input.yearLabel;
+  } else if (input.yearLabels && input.yearLabels.length > 0) {
+    yearFilter.label = { in: input.yearLabels };
   }
 
   const moduleFilter: Prisma.ModuleWhereInput = { year: yearFilter };
@@ -196,6 +203,19 @@ export function buildQuestionWhere(input: QuestionFilterInput): Prisma.QuestionW
             ]
           : [{ sittingLabel: fac }, { sittingLabel: { startsWith: `${fac} ` } }]
       ),
+    });
+  }
+
+  if (input.annalesFaculty) {
+    const { facultyId: aFacId, sittingFaculty: aSitting } = input.annalesFaculty;
+    andConditions.push({
+      OR: [
+        { unit: { module: { year: { label: "Résidanat", facultyId: aFacId } } } },
+        {
+          unit: { module: { year: { label: { not: "Résidanat" } } } },
+          OR: [{ sittingLabel: aSitting }, { sittingLabel: { startsWith: `${aSitting} ` } }],
+        },
+      ],
     });
   }
 

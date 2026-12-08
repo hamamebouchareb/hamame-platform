@@ -1,0 +1,26 @@
+=== HAMAME PACKS V2 UPGRADES SMOKE VERIFICATION (2026-12-08T15:00:54.673Z) ===
+Local API healthy on attempt 1 (status=200)
+
+--- 1. GET /api/packs (National, Constantine, Alger) ---
+GET /packs (National) -> 200 (2267ms) faculties=10 packs=18 freePack=annales-national(113204 Qs, isFree=true)
+  Faculties: ["Constantine:ext=32292/res=3108","Batna:ext=30673/res=1498","Sétif:ext=13269/res=2151","Alger:ext=4832/res=5614","Blida:ext=5041/res=4626","Annaba:ext=0/res=2202","Tlemcen:ext=0/res=1850","Sidi Bel Abbès:ext=0/res=1532","Oran:ext=458/res=989","Tizi Ouzou:ext=0/res=1253"]
+GET /packs?faculty=fac-constantine -> 200 (856ms) annales=35400 Y4=7804 res=3108
+GET /packs?faculty=fac-alger -> 200 (570ms) annales=10446 Y6=4406 res=5614
+
+--- 2. Super Résidanat Pack (Tab 1 & Tab 2 Program Pillars) ---
+GET /packs/residanat-fac-alger?tab=annales -> 200 (5615ms) total=5614 periods=3
+GET /packs/residanat-national?tab=externat_program -> 200 (1215ms) total=86816 pillars=["fondamentales:31266(31mods)","medicale:34137(15mods)","chirurgicale:21413(6mods)"]
+GET /packs/residanat-fac-alger?tab=externat_program&sittingFaculties=Alger -> 200 (490ms) total=4832
+
+--- 3. Dedicated Free Pack Detail (annales-national & annales-fac-alger) ---
+GET /packs/annales-national -> 200 (997ms) total=113204 modules=90 isFree=true
+GET /packs/annales-fac-alger -> 200 (374ms) total=10446 modules=51 isFree=true
+
+--- 4. Authenticated Session Launches & DailyQuestionUsage Check ---
+Registered disposable user id=456d27b7-3728-4ed1-93e2-d0cd14912508 email=verify-packs-v2-1796742073224@hamame.dz accessToken=[REDACTED]
+POST /sessions (Super Résidanat Tab 2 Alger) -> 201 questions=3
+Cleanup DELETE /users/me -> 200; subsequent GET /users/me -> 401
+Error: ASSERTION FAILED: Expected usedToday=5 (3+2), got 0
+    at assert (C:\dev\hamame1\src\scripts\verify-packs-v2-smoke.ts:8:20)
+    at main (C:\dev\hamame1\src\scripts\verify-packs-v2-smoke.ts:177:5)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)

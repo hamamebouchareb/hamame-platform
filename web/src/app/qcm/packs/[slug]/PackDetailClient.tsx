@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
@@ -26,11 +26,25 @@ import {
   UNSPECIFIED_SITTING_FACULTY,
   type Entitlements,
   type PackDetail,
+  type PackModuleEntry,
   type PackProgress,
+  type PacksCatalogResponse,
   type QuestionType,
+  type ResidanatPillarKey,
 } from "@/lib/types";
 
 type StatusFilter = "unanswered" | "all" | "incorrect";
+type ResidanatTab = "annales" | "externat_program";
+
+const EXTERNAT_YEAR_LABELS = [
+  "Year 1",
+  "Year 2",
+  "Year 3",
+  "Year 4",
+  "Year 5",
+  "Year 6",
+  "Externat Général",
+];
 
 const EXTERNAT_TITLE_KEYS: Record<number, I18nKey> = {
   1: "packs.externatYear1",
@@ -39,6 +53,12 @@ const EXTERNAT_TITLE_KEYS: Record<number, I18nKey> = {
   4: "packs.externatYear4",
   5: "packs.externatYear5",
   6: "packs.externatYear6",
+};
+
+const PILLAR_TITLE_KEYS: Record<ResidanatPillarKey, I18nKey> = {
+  fondamentales: "packs.pillarFondamentales",
+  medicale: "packs.pillarMedicale",
+  chirurgicale: "packs.pillarChirurgicale",
 };
 
 const TYPE_OPTIONS: { value: QuestionType; labelKey: I18nKey }[] = [
@@ -103,12 +123,21 @@ function eligibleCountFor(statusFilter: StatusFilter, total: number, progress: P
   return total;
 }
 
-export default function PackDetailClient({ packKey }: { packKey: string }) {
+export default function PackDetailClient({
+  packKey,
+  initialFacultySlug = null,
+  initialResTab = "annales",
+}: {
+  packKey: string;
+  initialFacultySlug?: string | null;
+  initialResTab?: ResidanatTab;
+}) {
   const router = useRouter();
   const { logout } = useAuth();
   const { user, isHydrated } = useRequireAuth();
   const { t } = useLanguage();
 
+  const [resTab, setResTab] = useState<ResidanatTab>(initialResTab);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("unanswered");
   const [questionTypes, setQuestionTypes] = useState<QuestionType[]>(["QCS", "QCM"]);
   const [sittingFaculties, setSittingFaculties] = useState<string[]>([]);
@@ -126,16 +155,56 @@ export default function PackDetailClient({ packKey }: { packKey: string }) {
   const entitlements = useApiResource<Entitlements>(
     isHydrated && user ? `/subscriptions/me/entitlements?_k=${quotaKey}` : null
   );
+  const catalogMeta = useApiResource<PacksCatalogResponse>(isHydrated && user ? "/packs" : null);
+
+  // Resolve student's "Ma faculté" option from ?faculty= param, pack's own facultySlug, or user profile facultyId.
+  const myFaculty = useMemo(() => {
+    const list = catalogMeta.data?.faculties ?? [];
+    if (initialFacultySlug) {
+      const m = list.find((f) => f.slug === initialFacultySlug);
+      if (m) return m;
+    }
+    if (packKey.startsWith("residanat-fac-")) {
+      const slug = packKey.slice("residanat-".length);
+      const m = list.find((f) => f.slug === slug);
+      if (m) return m;
+    }
+    if (packKey.startsWith("annales-fac-")) {
+      const slug = packKey.slice("annales-".length);
+      const m = list.find((f) => f.slug === slug);
+      if (m) return m;
+    }
+    if (user?.facultyId) {
+      const m = list.find((f) => f.facultyId === user.facultyId);
+      if (m) return m;
+    }
+    return null;
+  }, [catalogMeta.data, initialFacultySlug, packKey, user?.facultyId]);
+
+  // Apply initial ?faculty= query filter once on Externat packs (and Résidanat Tab 2 when opened from a faculty).
+  const initialSittingApplied = useRef(false);
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    if (initialSittingApplied.current || !myFaculty) return;
+    if (packKey.startsWith("externat-") && initialFacultySlug) {
+      initialSittingApplied.current = true;
+      setSittingFaculties([myFaculty.sittingFaculty]);
+    }
+  }, [myFaculty, packKey, initialFacultySlug]);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  const isResidanatPack = packKey.startsWith("residanat-");
 
   const packQuery = useMemo(() => {
     const params = new URLSearchParams();
+    if (isResidanatPack) params.append("tab", resTab);
     for (const type of questionTypes) params.append("types", type);
     for (const fac of sittingFaculties) params.append("sittingFaculties", fac);
     for (const period of periods) params.append("periods", period);
     if (examYears.length > 0) params.append("examYears", examYears.join(","));
     params.append("_k", String(quotaKey));
     return params.toString();
-  }, [questionTypes, sittingFaculties, periods, examYears, quotaKey]);
+  }, [isResidanatPack, resTab, questionTypes, sittingFaculties, periods, examYears, quotaKey]);
 
   const packRes = useApiResource<{ pack: PackDetail }>(
     isHydrated && user ? `/packs/${encodeURIComponent(packKey)}?${packQuery}` : null
@@ -149,6 +218,11 @@ export default function PackDetailClient({ packKey }: { packKey: string }) {
 
   const packTitle = useMemo(() => {
     if (!pack) return "";
+    if (pack.kind === "annales") {
+      return pack.shortFacultyName
+        ? t("packs.annalesFaculty", { faculty: pack.shortFacultyName })
+        : t("packs.annalesNational");
+    }
     if (pack.kind === "externat" && pack.yearNumber && EXTERNAT_TITLE_KEYS[pack.yearNumber]) {
       return t(EXTERNAT_TITLE_KEYS[pack.yearNumber]);
     }
@@ -188,10 +262,35 @@ export default function PackDetailClient({ packKey }: { packKey: string }) {
     (examYears.length > 0 ? 1 : 0) +
     (questionTypes.length !== 2 || !questionTypes.includes("QCS") || !questionTypes.includes("QCM") ? 1 : 0);
 
-  const filteredModules = useMemo(() => {
-    if (!pack) return [];
+  // Determine whether "Ma faculté" toggle is currently active for this pack + tab
+  const isMyFacultyActive = useMemo(() => {
+    if (!myFaculty || !pack) return false;
+    if (pack.kind === "externat" || (pack.kind === "residanat" && resTab === "externat_program")) {
+      return sittingFaculties.length === 1 && sittingFaculties[0] === myFaculty.sittingFaculty;
+    }
+    return pack.facultySlug === myFaculty.slug;
+  }, [myFaculty, pack, resTab, sittingFaculties]);
+
+  function handleScopeToggle(targetScope: "mine" | "all") {
+    if (!myFaculty || !pack) return;
+    if (pack.kind === "externat" || (pack.kind === "residanat" && resTab === "externat_program")) {
+      setSittingFaculties(targetScope === "mine" ? [myFaculty.sittingFaculty] : []);
+      return;
+    }
+    if (pack.kind === "residanat") {
+      const nextKey = targetScope === "mine" ? `residanat-${myFaculty.slug}` : "residanat-national";
+      if (nextKey !== packKey) router.push(`/qcm/packs/${nextKey}`);
+      return;
+    }
+    if (pack.kind === "annales") {
+      const nextKey = targetScope === "mine" ? `annales-${myFaculty.slug}` : "annales-national";
+      if (nextKey !== packKey) router.push(`/qcm/packs/${nextKey}`);
+    }
+  }
+
+  function filterModuleList(mods: PackModuleEntry[]) {
     const needle = search.trim().toLowerCase();
-    return pack.modules
+    return mods
       .map((mod) => {
         if (!needle) return { mod, matchingCours: mod.cours, forceExpand: false };
         const catMatches = mod.category.toLowerCase().includes(needle);
@@ -202,11 +301,14 @@ export default function PackDetailClient({ packKey }: { packKey: string }) {
         return { mod, matchingCours, forceExpand: !catMatches && matchingCours.length > 0 };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
-  }, [pack, search]);
+  }
+
+  const filteredModules = useMemo(() => (pack ? filterModuleList(pack.modules) : []), [pack, search]);
 
   async function launchPackSession(opts: {
     targetKey: string;
-    category?: string;
+    label?: string;
+    categories?: string[];
     subcategory?: string;
     total: number;
     progress: PackProgress;
@@ -220,28 +322,52 @@ export default function PackDetailClient({ packKey }: { packKey: string }) {
     const effectiveCap = isUnlimited ? sessionSize : Math.min(sessionSize, Math.max(1, maxQuota));
     const size = Math.max(1, Math.min(effectiveCap, poolCount));
 
-    const nameParts = [packTitle, opts.category, opts.subcategory].filter(Boolean);
+    const nameParts = [packTitle, opts.label, opts.subcategory].filter(Boolean);
     setStartingKey(opts.targetKey);
     setStartError(null);
+
+    const isProgramTab = pack.kind === "residanat" && resTab === "externat_program";
+
+    const payload: Record<string, unknown> = {
+      name: nameParts.join(" · "),
+      mode: "practice",
+      questionTypes,
+      size,
+      ...(examYears.length > 0 ? { examYears } : {}),
+      ...(opts.categories && opts.categories.length > 0 ? { categories: opts.categories } : {}),
+      ...(opts.subcategory ? { subcategories: [opts.subcategory] } : {}),
+      ...(useOnlyUnanswered ? { onlyUnanswered: true } : {}),
+      ...(useOnlyIncorrect ? { onlyIncorrect: true } : {}),
+    };
+
+    if (pack.kind === "externat") {
+      payload.yearLabel = pack.yearLabel;
+      if (sittingFaculties.length > 0) payload.sittingFaculties = sittingFaculties;
+    } else if (pack.kind === "residanat") {
+      if (isProgramTab) {
+        payload.yearLabels = EXTERNAT_YEAR_LABELS;
+        if (sittingFaculties.length > 0) payload.sittingFaculties = sittingFaculties;
+      } else {
+        payload.yearLabel = "Résidanat";
+        if (pack.facultyId) payload.facultyIds = [pack.facultyId];
+        if (periods.length > 0) payload.periods = periods;
+      }
+    } else if (pack.kind === "annales") {
+      payload.source = "official_exam";
+      if (pack.facultyId && pack.sittingFaculty) {
+        payload.annalesFaculty = {
+          facultyId: pack.facultyId,
+          sittingFaculty: pack.sittingFaculty,
+        };
+      } else if (sittingFaculties.length > 0) {
+        payload.sittingFaculties = sittingFaculties;
+      }
+    }
 
     try {
       const { session } = await apiFetch<{ session: { id: string } }>("/sessions", {
         method: "POST",
-        body: JSON.stringify({
-          name: nameParts.join(" · "),
-          mode: "practice",
-          yearLabel: pack.yearLabel,
-          ...(pack.facultyId ? { facultyIds: [pack.facultyId] } : {}),
-          ...(pack.kind === "externat" && sittingFaculties.length > 0 ? { sittingFaculties } : {}),
-          ...(pack.kind === "residanat" && periods.length > 0 ? { periods } : {}),
-          ...(examYears.length > 0 ? { examYears } : {}),
-          ...(opts.category ? { categories: [opts.category] } : {}),
-          ...(opts.subcategory ? { subcategories: [opts.subcategory] } : {}),
-          questionTypes,
-          size,
-          ...(useOnlyUnanswered ? { onlyUnanswered: true } : {}),
-          ...(useOnlyIncorrect ? { onlyIncorrect: true } : {}),
-        }),
+        body: JSON.stringify(payload),
       });
       router.push(`/sessions/${session.id}`);
     } catch (err) {
@@ -265,10 +391,160 @@ export default function PackDetailClient({ packKey }: { packKey: string }) {
     isUnlimited ? sessionSize : Math.min(sessionSize, Math.max(1, maxQuota))
   );
   const canLaunchHero =
-    !!pack &&
-    startingKey === null &&
-    heroPoolCount > 0 &&
-    (isUnlimited || maxQuota > 0);
+    !!pack && startingKey === null && heroPoolCount > 0 && (isUnlimited || maxQuota > 0);
+
+  function renderModuleRow(
+    item: { mod: PackModuleEntry; matchingCours: PackModuleEntry["cours"]; forceExpand: boolean },
+    isResAccent: boolean
+  ) {
+    const { mod, matchingCours, forceExpand } = item;
+    const expanded = forceExpand || expandedCategories.includes(mod.category);
+    const modPct =
+      mod.total > 0 ? Math.min(100, Math.round((mod.progress.resolved / mod.total) * 100)) : 0;
+    const modPool = eligibleCountFor(statusFilter, mod.total, mod.progress);
+    const modTargetKey = `mod:${mod.category}`;
+    const modDone = mod.total > 0 && mod.progress.unanswered === 0;
+
+    return (
+      <li key={mod.category} className="rounded-card border border-border bg-surface-1 shadow-card">
+        <div className="flex items-center justify-between gap-2 p-card-padding">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpandedCategories((prev) => toggle(prev, mod.category))}
+            className="flex min-h-touch-target min-w-0 flex-1 items-start gap-2.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+          >
+            <span className="mt-1 shrink-0 text-text-secondary" aria-hidden>
+              <Icon name={expanded ? "chevronDown" : "chevronRight"} size={18} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="truncate font-display text-body font-semibold text-text-primary">
+                  {mod.category}
+                </span>
+                {modDone ? (
+                  <span className="rounded-pill bg-success/15 px-2 py-0.5 text-caption font-semibold text-success">
+                    {t("packs.completedBadge")}
+                  </span>
+                ) : null}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-text-secondary tabular-nums">
+                <span>
+                  {t(mod.cours.length === 1 ? "packs.coursCountOne" : "packs.coursCountMany", {
+                    count: mod.cours.length,
+                  })}
+                </span>
+                <span aria-hidden>·</span>
+                <span>
+                  {t("packs.progressSolved", {
+                    resolved: mod.progress.resolved.toLocaleString(),
+                    total: mod.total.toLocaleString(),
+                  })}
+                </span>
+                {mod.progress.accuracy !== null ? (
+                  <>
+                    <span aria-hidden>·</span>
+                    <span className="text-accent-soft">{mod.progress.accuracy} %</span>
+                  </>
+                ) : null}
+              </div>
+              <div className="mt-2 h-1.5 overflow-hidden rounded-pill bg-surface-3" aria-hidden>
+                <div
+                  className={cx(
+                    "h-full rounded-pill transition-all duration-300",
+                    isResAccent ? "bg-accent-secondary" : "bg-accent-qcm"
+                  )}
+                  style={{ width: `${modPct}%` }}
+                />
+              </div>
+            </div>
+          </button>
+
+          <Button
+            type="button"
+            size="sm"
+            variant={modDone && statusFilter === "unanswered" ? "outline" : "primary"}
+            disabled={startingKey !== null || modPool <= 0 || (!isUnlimited && maxQuota <= 0)}
+            onClick={() =>
+              launchPackSession({
+                targetKey: modTargetKey,
+                label: mod.category,
+                categories: [mod.category],
+                total: mod.total,
+                progress: mod.progress,
+              })
+            }
+            className="shrink-0 rounded-pill"
+          >
+            {startingKey === modTargetKey ? t("packs.starting") : t("packs.startModule")}
+          </Button>
+        </div>
+
+        {expanded ? (
+          <ul className="flex flex-col divide-y divide-border border-t border-border bg-surface-2/40">
+            {matchingCours.map((c) => {
+              const cPct =
+                c.total > 0 ? Math.min(100, Math.round((c.progress.resolved / c.total) * 100)) : 0;
+              const cPool = eligibleCountFor(statusFilter, c.total, c.progress);
+              const cTargetKey = `cours:${mod.category}||${c.subcategory}`;
+              return (
+                <li
+                  key={c.subcategory}
+                  className="flex items-center justify-between gap-2 px-card-padding py-2.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-meta font-medium text-text-primary">
+                      {c.subcategory}
+                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-caption text-text-secondary tabular-nums">
+                      <span>
+                        {c.progress.resolved.toLocaleString()} / {c.total.toLocaleString()}
+                      </span>
+                      {c.progress.accuracy !== null ? (
+                        <>
+                          <span aria-hidden>·</span>
+                          <span className="text-accent-soft">{c.progress.accuracy} %</span>
+                        </>
+                      ) : null}
+                    </div>
+                    <div className="mt-1.5 h-1 max-w-xs overflow-hidden rounded-pill bg-surface-3" aria-hidden>
+                      <div
+                        className={cx(
+                          "h-full rounded-pill",
+                          isResAccent ? "bg-accent-secondary" : "bg-accent-qcm"
+                        )}
+                        style={{ width: `${cPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={startingKey !== null || cPool <= 0 || (!isUnlimited && maxQuota <= 0)}
+                    onClick={() =>
+                      launchPackSession({
+                        targetKey: cTargetKey,
+                        label: mod.category,
+                        categories: [mod.category],
+                        subcategory: c.subcategory,
+                        total: c.total,
+                        progress: c.progress,
+                      })
+                    }
+                    className="shrink-0 rounded-pill"
+                  >
+                    {startingKey === cTargetKey ? t("packs.starting") : t("packs.startCours")}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+      </li>
+    );
+  }
 
   return (
     <PageShell
@@ -288,6 +564,81 @@ export default function PackDetailClient({ packKey }: { packKey: string }) {
             className="mt-3"
           />
 
+          {/* SUPER RÉSIDANAT 2-TAB SWITCHER */}
+          {isResidanatPack ? (
+            <div
+              role="tablist"
+              aria-label={t("packs.resTabAria")}
+              className="mt-section-gap grid grid-cols-1 gap-1 rounded-card border border-border bg-surface-2 p-1 sm:grid-cols-2 sm:rounded-pill"
+            >
+              {(["annales", "externat_program"] as const).map((tabKey) => {
+                const active = resTab === tabKey;
+                return (
+                  <button
+                    key={tabKey}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setResTab(tabKey);
+                      setPeriods([]);
+                      setExamYears([]);
+                      if (tabKey === "externat_program" && myFaculty && packKey !== "residanat-national") {
+                        setSittingFaculties([myFaculty.sittingFaculty]);
+                      } else {
+                        setSittingFaculties([]);
+                      }
+                    }}
+                    className={cx(
+                      "min-h-touch-target truncate rounded-pill px-4 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                      active
+                        ? "bg-accent-secondary text-white shadow-glow-secondary"
+                        : "text-text-secondary hover:text-text-primary"
+                    )}
+                  >
+                    {t(tabKey === "annales" ? "packs.resTabAnnales" : "packs.resTabProgram")}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {/* QUICK "MA FACULTÉ ↔ TOUTES FACULTÉS" TOGGLE */}
+          {myFaculty && pack ? (
+            <div
+              role="group"
+              aria-label={t("packs.scopeToggleAria")}
+              className="mt-3 inline-flex max-w-full flex-wrap items-center gap-1 rounded-pill border border-border bg-surface-2 p-1"
+            >
+              <button
+                type="button"
+                aria-pressed={isMyFacultyActive}
+                onClick={() => handleScopeToggle("mine")}
+                className={cx(
+                  "min-h-touch-target rounded-pill px-3.5 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                  isMyFacultyActive
+                    ? "bg-accent-qcm text-white"
+                    : "text-text-secondary hover:text-text-primary"
+                )}
+              >
+                {t("packs.scopeMyFaculty", { faculty: myFaculty.shortName })}
+              </button>
+              <button
+                type="button"
+                aria-pressed={!isMyFacultyActive}
+                onClick={() => handleScopeToggle("all")}
+                className={cx(
+                  "min-h-touch-target rounded-pill px-3.5 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                  !isMyFacultyActive
+                    ? "bg-accent-qcm text-white"
+                    : "text-text-secondary hover:text-text-primary"
+                )}
+              >
+                {t("packs.scopeAllFaculties")}
+              </button>
+            </div>
+          ) : null}
+
           {packRes.isLoading && !pack ? (
             <div className="mt-section-gap flex flex-col gap-3" aria-busy="true">
               <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
@@ -301,20 +652,33 @@ export default function PackDetailClient({ packKey }: { packKey: string }) {
           ) : null}
 
           {pack ? (
-            <div className="mt-section-gap flex flex-col gap-4">
+            <div className="mt-4 flex flex-col gap-4">
               {/* PACK HERO PROGRESS + CONTINUER CTA */}
-              <Card className="border-border-strong bg-surface-1">
+              <Card
+                className={cx(
+                  "bg-surface-1",
+                  pack.isFree ? "border-success/50" : "border-border-strong"
+                )}
+              >
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2 text-meta text-text-secondary">
+                      {pack.isFree ? (
+                        <span className="rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success">
+                          {t("packs.freeBadge")}
+                        </span>
+                      ) : null}
                       <span className="rounded-pill bg-surface-2 px-2.5 py-0.5 font-semibold tabular-nums text-text-primary">
                         {t("packs.totalQcm", { count: pack.totalQuestions.toLocaleString() })}
                       </span>
                       <span>·</span>
                       <span>
-                        {t(pack.kind === "residanat" ? "packs.specialtiesCount" : "packs.modulesCount", {
-                          count: pack.modules.length,
-                        })}
+                        {t(
+                          pack.kind === "residanat" && resTab === "annales"
+                            ? "packs.specialtiesCount"
+                            : "packs.modulesCount",
+                          { count: pack.modules.length }
+                        )}
                       </span>
                       {pack.progress.accuracy !== null ? (
                         <>
@@ -325,6 +689,10 @@ export default function PackDetailClient({ packKey }: { packKey: string }) {
                         </>
                       ) : null}
                     </div>
+
+                    {isResidanatPack && resTab === "externat_program" ? (
+                      <p className="mt-2 text-meta text-text-secondary">{t("packs.resTabProgramSub")}</p>
+                    ) : null}
 
                     <div className="mt-3 flex items-center justify-between gap-2 text-meta font-medium text-text-primary tabular-nums">
                       <span>
@@ -339,7 +707,11 @@ export default function PackDetailClient({ packKey }: { packKey: string }) {
                       <div
                         className={cx(
                           "h-full rounded-pill transition-all duration-300",
-                          pack.kind === "residanat" ? "bg-accent-secondary" : "bg-accent-qcm"
+                          pack.isFree
+                            ? "bg-success"
+                            : pack.kind === "residanat"
+                              ? "bg-accent-secondary"
+                              : "bg-accent-qcm"
                         )}
                         style={{ width: `${packPct}%` }}
                       />
@@ -452,8 +824,8 @@ export default function PackDetailClient({ packKey }: { packKey: string }) {
 
                 {filtersOpen ? (
                   <div className="flex flex-col gap-4 border-t border-border pt-3">
-                    {/* Externat sitting faculty chips (including National / Non précisée) */}
-                    {pack.kind === "externat" && pack.bySittingFaculty.length > 0 ? (
+                    {/* Sitting faculty chips (Externat, Résidanat Tab 2, or National Annales) */}
+                    {pack.bySittingFaculty.length > 0 ? (
                       <fieldset>
                         <legend className="mb-2 text-meta font-medium text-text-secondary">
                           {t("rb.sittingFacultyLabel")}
@@ -483,8 +855,8 @@ export default function PackDetailClient({ packKey }: { packKey: string }) {
                       </fieldset>
                     ) : null}
 
-                    {/* Résidanat Épreuve chips */}
-                    {pack.kind === "residanat" && pack.byPeriod.length > 0 ? (
+                    {/* Résidanat Épreuve chips (Tab 1) */}
+                    {pack.byPeriod.length > 0 ? (
                       <fieldset>
                         <legend className="mb-2 text-meta font-medium text-text-secondary">
                           {t("rb.stepPaper")}
@@ -577,202 +949,105 @@ export default function PackDetailClient({ packKey }: { packKey: string }) {
               {/* MODULE / COURS SEARCH */}
               <Input
                 id="pack-module-search"
-                label={t(pack.kind === "residanat" ? "rb.stepSpecialties" : "rb.stepModules")}
+                label={t(
+                  pack.kind === "residanat" && resTab === "annales"
+                    ? "rb.stepSpecialties"
+                    : "rb.stepModules"
+                )}
                 placeholder={t("packs.searchModulePh")}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
 
-              {/* EXPANDABLE MODULE -> COURS LIST */}
-              {filteredModules.length === 0 ? (
+              {/* SUPER RÉSIDANAT TAB 2: 3 SYLLABUS PILLARS (Fondamentales / Médicale / Chirurgicale) */}
+              {pack.programPillars && pack.programPillars.length > 0 ? (
+                <div className="flex flex-col gap-6">
+                  {pack.programPillars.map((pillar) => {
+                    const pillarMods = filterModuleList(pillar.modules);
+                    if (pillarMods.length === 0) return null;
+                    const pillarPct =
+                      pillar.total > 0
+                        ? Math.min(100, Math.round((pillar.progress.resolved / pillar.total) * 100))
+                        : 0;
+                    const pillarPool = eligibleCountFor(statusFilter, pillar.total, pillar.progress);
+                    const pillarKey = `pillar:${pillar.key}`;
+                    const pillarTitle = t(PILLAR_TITLE_KEYS[pillar.key]);
+
+                    return (
+                      <section key={pillar.key} className="flex flex-col gap-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-border-strong bg-surface-2/60 p-card-padding">
+                          <div className="min-w-0 flex-1">
+                            <h2 className="font-display text-h3 font-semibold text-text-primary">
+                              {pillarTitle}
+                            </h2>
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-meta text-text-secondary tabular-nums">
+                              <span>
+                                {t("packs.modulesCount", { count: pillar.modules.length })}
+                              </span>
+                              <span aria-hidden>·</span>
+                              <span>
+                                {t("packs.progressSolved", {
+                                  resolved: pillar.progress.resolved.toLocaleString(),
+                                  total: pillar.total.toLocaleString(),
+                                })}
+                              </span>
+                              {pillar.progress.accuracy !== null ? (
+                                <>
+                                  <span aria-hidden>·</span>
+                                  <span className="text-accent-soft">
+                                    {pillar.progress.accuracy} %
+                                  </span>
+                                </>
+                              ) : null}
+                            </div>
+                            <div className="mt-2 h-1.5 max-w-md overflow-hidden rounded-pill bg-surface-3" aria-hidden>
+                              <div
+                                className="h-full rounded-pill bg-accent-secondary transition-all duration-300"
+                                style={{ width: `${pillarPct}%` }}
+                              />
+                            </div>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={
+                              startingKey !== null ||
+                              pillarPool <= 0 ||
+                              (!isUnlimited && maxQuota <= 0)
+                            }
+                            onClick={() =>
+                              launchPackSession({
+                                targetKey: pillarKey,
+                                label: pillarTitle,
+                                categories: pillar.modules.map((m) => m.category),
+                                total: pillar.total,
+                                progress: pillar.progress,
+                              })
+                            }
+                            className="shrink-0 rounded-pill"
+                          >
+                            {startingKey === pillarKey
+                              ? t("packs.starting")
+                              : t("packs.startPillar")}
+                          </Button>
+                        </div>
+
+                        <ul className="flex flex-col gap-3">
+                          {pillarMods.map((item) => renderModuleRow(item, true))}
+                        </ul>
+                      </section>
+                    );
+                  })}
+                </div>
+              ) : filteredModules.length === 0 ? (
                 <Card>
                   <p className="text-body text-text-secondary">{t("packs.emptyModules")}</p>
                 </Card>
               ) : (
                 <ul className="flex flex-col gap-3">
-                  {filteredModules.map(({ mod, matchingCours, forceExpand }) => {
-                    const expanded = forceExpand || expandedCategories.includes(mod.category);
-                    const modPct =
-                      mod.total > 0
-                        ? Math.min(100, Math.round((mod.progress.resolved / mod.total) * 100))
-                        : 0;
-                    const modPool = eligibleCountFor(statusFilter, mod.total, mod.progress);
-                    const modTargetKey = `mod:${mod.category}`;
-                    const modDone = mod.total > 0 && mod.progress.unanswered === 0;
-
-                    return (
-                      <li
-                        key={mod.category}
-                        className="rounded-card border border-border bg-surface-1 shadow-card"
-                      >
-                        <div className="flex items-center justify-between gap-2 p-card-padding">
-                          <button
-                            type="button"
-                            aria-expanded={expanded}
-                            onClick={() =>
-                              setExpandedCategories((prev) => toggle(prev, mod.category))
-                            }
-                            className="flex min-h-touch-target min-w-0 flex-1 items-start gap-2.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                          >
-                            <span className="mt-1 shrink-0 text-text-secondary" aria-hidden>
-                              <Icon name={expanded ? "chevronDown" : "chevronRight"} size={18} />
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="truncate font-display text-body font-semibold text-text-primary">
-                                  {mod.category}
-                                </span>
-                                {modDone ? (
-                                  <span className="rounded-pill bg-success/15 px-2 py-0.5 text-caption font-semibold text-success">
-                                    {t("packs.completedBadge")}
-                                  </span>
-                                ) : null}
-                              </div>
-                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-text-secondary tabular-nums">
-                                <span>
-                                  {t(
-                                    mod.cours.length === 1
-                                      ? "packs.coursCountOne"
-                                      : "packs.coursCountMany",
-                                    { count: mod.cours.length }
-                                  )}
-                                </span>
-                                <span aria-hidden>·</span>
-                                <span>
-                                  {t("packs.progressSolved", {
-                                    resolved: mod.progress.resolved.toLocaleString(),
-                                    total: mod.total.toLocaleString(),
-                                  })}
-                                </span>
-                                {mod.progress.accuracy !== null ? (
-                                  <>
-                                    <span aria-hidden>·</span>
-                                    <span className="text-accent-soft">
-                                      {mod.progress.accuracy} %
-                                    </span>
-                                  </>
-                                ) : null}
-                              </div>
-                              <div
-                                className="mt-2 h-1.5 overflow-hidden rounded-pill bg-surface-3"
-                                aria-hidden
-                              >
-                                <div
-                                  className={cx(
-                                    "h-full rounded-pill transition-all duration-300",
-                                    pack.kind === "residanat" ? "bg-accent-secondary" : "bg-accent-qcm"
-                                  )}
-                                  style={{ width: `${modPct}%` }}
-                                />
-                              </div>
-                            </div>
-                          </button>
-
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={modDone && statusFilter === "unanswered" ? "outline" : "primary"}
-                            disabled={
-                              startingKey !== null ||
-                              modPool <= 0 ||
-                              (!isUnlimited && maxQuota <= 0)
-                            }
-                            onClick={() =>
-                              launchPackSession({
-                                targetKey: modTargetKey,
-                                category: mod.category,
-                                total: mod.total,
-                                progress: mod.progress,
-                              })
-                            }
-                            className="shrink-0 rounded-pill"
-                          >
-                            {startingKey === modTargetKey
-                              ? t("packs.starting")
-                              : t("packs.startModule")}
-                          </Button>
-                        </div>
-
-                        {expanded ? (
-                          <ul className="flex flex-col divide-y divide-border border-t border-border bg-surface-2/40">
-                            {matchingCours.map((c) => {
-                              const cPct =
-                                c.total > 0
-                                  ? Math.min(100, Math.round((c.progress.resolved / c.total) * 100))
-                                  : 0;
-                              const cPool = eligibleCountFor(statusFilter, c.total, c.progress);
-                              const cTargetKey = `cours:${mod.category}||${c.subcategory}`;
-                              return (
-                                <li
-                                  key={c.subcategory}
-                                  className="flex items-center justify-between gap-2 px-card-padding py-2.5"
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <p className="truncate text-meta font-medium text-text-primary">
-                                      {c.subcategory}
-                                    </p>
-                                    <div className="mt-1 flex flex-wrap items-center gap-2 text-caption text-text-secondary tabular-nums">
-                                      <span>
-                                        {c.progress.resolved.toLocaleString()} /{" "}
-                                        {c.total.toLocaleString()}
-                                      </span>
-                                      {c.progress.accuracy !== null ? (
-                                        <>
-                                          <span aria-hidden>·</span>
-                                          <span className="text-accent-soft">
-                                            {c.progress.accuracy} %
-                                          </span>
-                                        </>
-                                      ) : null}
-                                    </div>
-                                    <div
-                                      className="mt-1.5 h-1 max-w-xs overflow-hidden rounded-pill bg-surface-3"
-                                      aria-hidden
-                                    >
-                                      <div
-                                        className={cx(
-                                          "h-full rounded-pill",
-                                          pack.kind === "residanat"
-                                            ? "bg-accent-secondary"
-                                            : "bg-accent-qcm"
-                                        )}
-                                        style={{ width: `${cPct}%` }}
-                                      />
-                                    </div>
-                                  </div>
-
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={
-                                      startingKey !== null ||
-                                      cPool <= 0 ||
-                                      (!isUnlimited && maxQuota <= 0)
-                                    }
-                                    onClick={() =>
-                                      launchPackSession({
-                                        targetKey: cTargetKey,
-                                        category: mod.category,
-                                        subcategory: c.subcategory,
-                                        total: c.total,
-                                        progress: c.progress,
-                                      })
-                                    }
-                                    className="shrink-0 rounded-pill"
-                                  >
-                                    {startingKey === cTargetKey
-                                      ? t("packs.starting")
-                                      : t("packs.startCours")}
-                                  </Button>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        ) : null}
-                      </li>
-                    );
-                  })}
+                  {filteredModules.map((item) =>
+                    renderModuleRow(item, pack.kind === "residanat")
+                  )}
                 </ul>
               )}
             </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
@@ -12,7 +12,7 @@ import { PageShell, ButtonLink, Card, ErrorState, LoadingSkeleton, Icon } from "
 import { accentText, accentVar, type AccentTone } from "@/components/FeatureCard";
 import { cx } from "@/lib/cx";
 import type { IconName } from "@/components/Icon";
-import type { PackSummary, SessionHistoryEntry, Year } from "@/lib/types";
+import type { PacksCatalogResponse, PackSummary, SessionHistoryEntry, Year } from "@/lib/types";
 
 interface HistoryResponse {
   sessions: SessionHistoryEntry[];
@@ -114,49 +114,101 @@ function cxCta(tone: AccentTone): string {
 
 function PackCard({
   pack,
+  selectedFacultySlug,
   isUserMatch,
   matchBadgeLabel,
+  onResetToNational,
 }: {
   pack: PackSummary;
+  selectedFacultySlug: string | null;
   isUserMatch: boolean;
   matchBadgeLabel?: string;
+  onResetToNational?: () => void;
 }) {
   const { t } = useLanguage();
   const tone: AccentTone = pack.kind === "residanat" ? "secondary" : "qcm";
   const title =
-    pack.kind === "externat" && pack.yearNumber && EXTERNAT_TITLE_KEYS[pack.yearNumber]
-      ? t(EXTERNAT_TITLE_KEYS[pack.yearNumber])
-      : pack.packKey === "residanat-national"
-        ? t("packs.residanatNational")
-        : t("packs.residanatFaculty", {
-            faculty: pack.shortFacultyName ?? pack.facultyName ?? "",
-          });
+    pack.kind === "annales"
+      ? pack.shortFacultyName
+        ? t("packs.annalesFaculty", { faculty: pack.shortFacultyName })
+        : t("packs.annalesNational")
+      : pack.kind === "externat" && pack.yearNumber && EXTERNAT_TITLE_KEYS[pack.yearNumber]
+        ? t(EXTERNAT_TITLE_KEYS[pack.yearNumber])
+        : pack.packKey === "residanat-national"
+          ? t("packs.residanatNational")
+          : t("packs.residanatFaculty", {
+              faculty: pack.shortFacultyName ?? pack.facultyName ?? "",
+            });
+
+  const href =
+    pack.kind === "externat" && selectedFacultySlug
+      ? `/qcm/packs/${pack.packKey}?faculty=${encodeURIComponent(selectedFacultySlug)}`
+      : `/qcm/packs/${pack.packKey}`;
 
   const pct =
     pack.totalQuestions > 0
       ? Math.min(100, Math.round((pack.progress.resolved / pack.totalQuestions) * 100))
       : 0;
   const hasStarted = pack.progress.resolved > 0;
+  const isEmpty = pack.totalQuestions === 0;
+
+  if (isEmpty) {
+    return (
+      <div className="flex min-w-0 flex-col justify-between gap-3 rounded-card-lg border border-border bg-surface-1/60 p-card-padding opacity-80">
+        <div>
+          <span className="rounded-pill bg-surface-2 px-2.5 py-0.5 text-caption font-semibold tabular-nums text-text-tertiary">
+            {t("packs.totalQcm", { count: "0" })}
+          </span>
+          <h3 className="mt-3 truncate font-display text-h3 font-semibold text-text-secondary">
+            {title}
+          </h3>
+          <p className="mt-1.5 text-meta text-text-tertiary">{t("packs.emptyForFaculty")}</p>
+        </div>
+        {onResetToNational ? (
+          <button
+            type="button"
+            onClick={onResetToNational}
+            className="inline-flex min-h-touch-target w-fit items-center gap-1.5 rounded-pill border border-border bg-surface-2 px-4 text-meta font-semibold text-accent-soft transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+          >
+            {t("packs.viewNationalLink")}
+          </button>
+        ) : null}
+      </div>
+    );
+  }
 
   return (
     <Link
-      href={`/qcm/packs/${pack.packKey}`}
+      href={href}
       className={cx(
         "group flex min-w-0 flex-col justify-between gap-4 rounded-card-lg border bg-surface-1 p-card-padding shadow-card transition hover:border-border-strong hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:bg-surface-2",
-        isUserMatch ? "border-accent-qcm/60" : "border-border"
+        pack.isFree
+          ? "border-success/50"
+          : isUserMatch
+            ? "border-accent-qcm/60"
+            : "border-border"
       )}
-      style={{ borderTop: `3px solid ${accentVar(tone)}` }}
+      style={{
+        borderTop: `3px solid ${pack.isFree ? "var(--color-success)" : accentVar(tone)}`,
+      }}
     >
       <div className="min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="rounded-pill bg-surface-2 px-2.5 py-0.5 text-caption font-semibold tabular-nums text-text-primary">
             {t("packs.totalQcm", { count: pack.totalQuestions.toLocaleString() })}
           </span>
-          {isUserMatch && matchBadgeLabel ? (
-            <span className={cxBadge(tone)}>{matchBadgeLabel}</span>
-          ) : pack.packKey === "residanat-national" ? (
-            <span className={cxBadge("secondary")}>{t("packs.residanatNationalBadge")}</span>
-          ) : null}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {pack.isFree ? (
+              <span className="shrink-0 rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success">
+                {t("packs.freeBadge")}
+              </span>
+            ) : null}
+            {!pack.isFree && isUserMatch && matchBadgeLabel ? (
+              <span className={cxBadge(tone)}>{matchBadgeLabel}</span>
+            ) : !pack.isFree && pack.packKey === "residanat-national" ? (
+              <span className={cxBadge("secondary")}>{t("packs.residanatNationalBadge")}</span>
+            ) : null}
+          </div>
         </div>
 
         <h3 className="mt-3 truncate font-display text-h3 font-semibold text-text-primary">
@@ -202,14 +254,18 @@ function PackCard({
           <div
             className={cx(
               "h-full rounded-pill transition-all duration-300",
-              tone === "secondary" ? "bg-accent-secondary" : "bg-accent-qcm"
+              pack.isFree
+                ? "bg-success"
+                : tone === "secondary"
+                  ? "bg-accent-secondary"
+                  : "bg-accent-qcm"
             )}
             style={{ width: `${pct}%` }}
           />
         </div>
 
         <div className="mt-3.5 flex items-center justify-between gap-2">
-          <span className="text-caption text-text-tertiary tabular-nums">
+          <span className="truncate text-caption text-text-tertiary tabular-nums">
             QCS {pack.byType.QCS.toLocaleString()} · QCM {pack.byType.QCM.toLocaleString()}
             {pack.byType.QROC > 0 ? ` · QROC ${pack.byType.QROC.toLocaleString()}` : ""}
           </span>
@@ -240,16 +296,42 @@ function PacksCatalog({
   userYearId: string | null;
 }) {
   const { t } = useLanguage();
-  const packsRes = useApiResource<{ packs: PackSummary[] }>(canFetch ? "/packs" : null);
+  const [selectedFaculty, setSelectedFaculty] = useState<string>("national");
+  const profileFacultyApplied = useRef(false);
+
+  const packsEndpoint = canFetch
+    ? selectedFaculty && selectedFaculty !== "national"
+      ? `/packs?faculty=${encodeURIComponent(selectedFaculty)}`
+      : "/packs"
+    : null;
+  const packsRes = useApiResource<PacksCatalogResponse>(packsEndpoint);
+
   const profileYears = useApiResource<{ years: Year[] }>(
     canFetch && userFacultyId && userYearId ? `/faculties/${userFacultyId}/years` : null
   );
+
+  // Auto-select the logged-in student's profile faculty once when the catalog first loads.
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    if (profileFacultyApplied.current || !userFacultyId || !packsRes.data?.faculties) return;
+    profileFacultyApplied.current = true;
+    const match = packsRes.data.faculties.find((f) => f.facultyId === userFacultyId);
+    if (match) setSelectedFaculty(match.slug);
+  }, [userFacultyId, packsRes.data]);
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   const userYearLabel = useMemo(() => {
     if (!userYearId || !profileYears.data?.years) return null;
     return profileYears.data.years.find((y) => y.id === userYearId)?.label ?? null;
   }, [userYearId, profileYears.data]);
 
+  const faculties = packsRes.data?.faculties ?? [];
+  const activeFacultyObj = faculties.find((f) => f.slug === selectedFaculty) ?? null;
+
+  const freePacks = useMemo(
+    () => (packsRes.data?.packs ?? []).filter((p) => p.kind === "annales"),
+    [packsRes.data]
+  );
   const externatPacks = useMemo(
     () => (packsRes.data?.packs ?? []).filter((p) => p.kind === "externat"),
     [packsRes.data]
@@ -275,6 +357,83 @@ function PacksCatalog({
 
   return (
     <div className="mt-section-gap flex flex-col gap-section-gap">
+      {/* FACULTY SWITCHER BAR */}
+      {faculties.length > 0 ? (
+        <section aria-label={t("packs.facultySwitcherAria")}>
+          <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1.5">
+            <button
+              type="button"
+              aria-pressed={selectedFaculty === "national"}
+              onClick={() => setSelectedFaculty("national")}
+              className={cx(
+                "inline-flex min-h-touch-target shrink-0 items-center gap-2 rounded-pill border px-4 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                selectedFaculty === "national"
+                  ? "border-accent-qcm bg-accent-qcm text-white shadow-glow-qcm"
+                  : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+              )}
+            >
+              {t("packs.facultyNational")}
+            </button>
+            {faculties.map((fac) => {
+              const active = selectedFaculty === fac.slug;
+              const totalFacCount = fac.externatCount + fac.residanatCount;
+              return (
+                <button
+                  key={fac.slug}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setSelectedFaculty(fac.slug)}
+                  className={cx(
+                    "inline-flex min-h-touch-target shrink-0 items-center gap-2 rounded-pill border px-3.5 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                    active
+                      ? "border-accent-qcm bg-accent-qcm text-white shadow-glow-qcm"
+                      : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                  )}
+                >
+                  <span>{fac.shortName}</span>
+                  <span
+                    className={cx(
+                      "rounded-pill px-1.5 py-0.5 text-caption font-semibold tabular-nums",
+                      active ? "bg-white/20 text-white" : "bg-surface-3 text-text-secondary"
+                    )}
+                  >
+                    {totalFacCount.toLocaleString()}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {activeFacultyObj ? (
+            <p className="mt-1.5 text-caption text-text-secondary">
+              {t("packs.facultyScopeHint", { faculty: activeFacultyObj.shortName })}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* DEDICATED FREE PACK: PACK ANNALES OFFICIELLES */}
+      {freePacks.length > 0 ? (
+        <section aria-labelledby="packs-free-heading">
+          <div>
+            <h2 id="packs-free-heading" className="font-display text-h3 font-semibold text-text-primary">
+              {t("packs.freeSection")}
+            </h2>
+            <p className="mt-1 text-meta text-text-secondary">{t("packs.freeSectionSub")}</p>
+          </div>
+          <div className="mt-4 grid grid-cols-1 gap-card-gap md:grid-cols-2">
+            {freePacks.map((pack) => (
+              <PackCard
+                key={pack.packKey}
+                pack={pack}
+                selectedFacultySlug={activeFacultyObj?.slug ?? null}
+                isUserMatch={false}
+              />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {/* EXTERNAT PACKS (YEARS 1–6) */}
       <section aria-labelledby="packs-externat-heading">
         <div>
           <h2 id="packs-externat-heading" className="font-display text-h3 font-semibold text-text-primary">
@@ -289,14 +448,17 @@ function PacksCatalog({
               <PackCard
                 key={pack.packKey}
                 pack={pack}
+                selectedFacultySlug={activeFacultyObj?.slug ?? null}
                 isUserMatch={isMatch}
                 matchBadgeLabel={t("packs.myYearBadge")}
+                onResetToNational={() => setSelectedFaculty("national")}
               />
             );
           })}
         </div>
       </section>
 
+      {/* RÉSIDANAT PACKS */}
       {residanatPacks.length > 0 ? (
         <section aria-labelledby="packs-residanat-heading">
           <div>
@@ -314,6 +476,7 @@ function PacksCatalog({
                 <PackCard
                   key={pack.packKey}
                   pack={pack}
+                  selectedFacultySlug={activeFacultyObj?.slug ?? null}
                   isUserMatch={isMatch}
                   matchBadgeLabel={
                     pack.facultyId !== null ? t("packs.myFacultyBadge") : t("packs.myYearBadge")

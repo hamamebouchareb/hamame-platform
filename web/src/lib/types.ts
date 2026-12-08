@@ -90,16 +90,29 @@ export interface PackProgress {
   accuracy: number | null;
 }
 
+/** Faculty switcher option returned by GET /api/packs. */
+export interface PackFacultyOption {
+  slug: string;
+  name: string;
+  shortName: string;
+  facultyId: string;
+  sittingFaculty: string;
+  externatCount: number;
+  residanatCount: number;
+}
+
 /** GET /api/packs — single catalog card entry. */
 export interface PackSummary {
   packKey: string;
-  kind: "externat" | "residanat";
+  kind: "annales" | "externat" | "residanat";
+  isFree: boolean;
   yearLabel: string;
   yearNumber: number | null;
   facultyId: string | null;
   facultySlug: string | null;
   facultyName: string | null;
   shortFacultyName: string | null;
+  sittingFaculty: string | null;
   totalQuestions: number;
   byType: { QCS: number; QCM: number; QROC: number };
   moduleCount: number;
@@ -107,6 +120,13 @@ export interface PackSummary {
   maxExamYear: number | null;
   examYearCount: number;
   progress: PackProgress;
+}
+
+/** GET /api/packs full payload. */
+export interface PacksCatalogResponse {
+  faculties: PackFacultyOption[];
+  selectedFaculty: string | null;
+  packs: PackSummary[];
 }
 
 export interface PackCoursEntry {
@@ -122,16 +142,28 @@ export interface PackModuleEntry {
   cours: PackCoursEntry[];
 }
 
+export type ResidanatPillarKey = "fondamentales" | "medicale" | "chirurgicale";
+
+export interface PackProgramPillar {
+  key: ResidanatPillarKey;
+  total: number;
+  progress: PackProgress;
+  modules: PackModuleEntry[];
+}
+
 /** GET /api/packs/:packKey — single pack drill-down with module -> cours tree & live facets. */
 export interface PackDetail {
   packKey: string;
-  kind: "externat" | "residanat";
+  kind: "annales" | "externat" | "residanat";
+  isFree: boolean;
+  tab?: "annales" | "externat_program";
   yearLabel: string;
   yearNumber: number | null;
   facultyId: string | null;
   facultySlug: string | null;
   facultyName: string | null;
   shortFacultyName: string | null;
+  sittingFaculty: string | null;
   totalQuestions: number;
   progress: PackProgress;
   byType: Array<{ type: string; count: number }>;
@@ -139,6 +171,7 @@ export interface PackDetail {
   byPeriod: Array<{ period: string; count: number }>;
   byExamYear: Array<{ examYear: number; count: number }>;
   modules: PackModuleEntry[];
+  programPillars?: PackProgramPillar[];
 }
 
 export interface LessonSummary {

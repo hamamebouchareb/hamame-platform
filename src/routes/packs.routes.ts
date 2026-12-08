@@ -24,10 +24,66 @@ const EXTERNAT_PACKS: readonly {
   { packKey: "externat-y6", yearNumber: 6, yearLabel: "Year 6" },
 ];
 
+// Canonical mapping between Faculty.slug and Externat sitting_label faculty prefix.
+const SLUG_TO_SITTING_FACULTY: Record<string, string> = {
+  "fac-alger": "Alger",
+  "fac-annaba": "Annaba",
+  "fac-batna": "Batna",
+  "fac-blida": "Blida",
+  "fac-constantine": "Constantine",
+  "fac-oran": "Oran",
+  "fac-setif": "Sétif",
+  "fac-sidi-bel-abbes": "Sidi Bel Abbès",
+  "fac-tizi-ouzou": "Tizi Ouzou",
+  "fac-tlemcen": "Tlemcen",
+};
+
+const SITTING_FACULTY_TO_SLUG: Record<string, string> = Object.fromEntries(
+  Object.entries(SLUG_TO_SITTING_FACULTY).map(([slug, name]) => [name, slug])
+);
+
+// Official Algerian Résidanat syllabus pillar mapping over canonical Externat modules
+// (read-time grouping only — zero duplicate DB rows).
+export type ResidanatPillarKey = "fondamentales" | "medicale" | "chirurgicale";
+
+const CHIRURGICALE_MODULES = new Set([
+  "Gastro-Hépato-Entérologie",
+  "Appareil Locomoteur",
+  "Gynécologie-Obstétrique",
+  "Uro-Néphrologie",
+  "ORL",
+  "Ophtalmologie",
+  "Chirurgie Générale",
+]);
+
+const MEDICALE_MODULES = new Set([
+  "Cardiologie",
+  "Pneumologie",
+  "Neurologie",
+  "Maladies Infectieuses",
+  "Hémato-Oncologie",
+  "Endocrinologie",
+  "Pédiatrie",
+  "Psychiatrie / Santé Mentale",
+  "Dermatologie",
+  "Gériatrie",
+  "Maladies Systémiques",
+  "Épidémiologie",
+  "Médecine du Travail",
+  "Médecine Légale",
+  "UMC",
+]);
+
+function classifyResidanatPillar(category: string): ResidanatPillarKey {
+  if (CHIRURGICALE_MODULES.has(category)) return "chirurgicale";
+  if (MEDICALE_MODULES.has(category)) return "medicale";
+  return "fondamentales";
+}
+
 // Stale-While-Revalidate in-memory LRU cache for catalog structure (60s fresh, 10m stale).
 const CACHE_FRESH_MS = 60_000;
 const CACHE_STALE_MS = 10 * 60_000;
-const CACHE_MAX = 200;
+const CACHE_MAX = 250;
 
 interface SwrEntry<T> {
   freshUntil: number;
@@ -114,18 +170,31 @@ function buildProgress(total: number, resolved: number, gradableAnswered: number
 }
 
 // ---------------------------------------------------------------------------
-// GET /api/packs — Ready-made Externat (Y1–Y6) & Résidanat (National + Faculty) catalog
+// GET /api/packs — Ready-made Free Annales, Externat (Y1–Y6) & Résidanat catalog
+// Optional ?faculty=<slug> scopes Externat Y1–Y6, Résidanat, and Free Annales to one faculty.
 // ---------------------------------------------------------------------------
+
+export interface PackFacultyOption {
+  slug: string;
+  name: string;
+  shortName: string;
+  facultyId: string;
+  sittingFaculty: string;
+  externatCount: number;
+  residanatCount: number;
+}
 
 interface CatalogPackBase {
   packKey: string;
-  kind: "externat" | "residanat";
+  kind: "annales" | "externat" | "residanat";
+  isFree: boolean;
   yearLabel: string;
   yearNumber: number | null;
   facultyId: string | null;
   facultySlug: string | null;
   facultyName: string | null;
   shortFacultyName: string | null;
+  sittingFaculty: string | null;
   totalQuestions: number;
   byType: { QCS: number; QCM: number; QROC: number };
   moduleCount: number;
@@ -134,22 +203,58 @@ interface CatalogPackBase {
   examYearCount: number;
 }
 
-const listCatalogCache = createSwrCache<CatalogPackBase[]>();
+interface ListCatalogPayload {
+  faculties: PackFacultyOption[];
+  selectedFaculty: string | null;
+  packs: CatalogPackBase[];
+}
 
-async function loadPacksCatalogBase(viewerUniversityId: string | null): Promise<CatalogPackBase[]> {
+const listCatalogCache = createSwrCache<ListCatalogPayload>();
+
+const listPacksQuerySchema = z.object({
+  faculty: z.string().trim().min(1).max(60).optional(),
+});
+
+async function loadPacksCatalogBase(
+  viewerUniversityId: string | null,
+  facultySlugParam: string | null
+): Promise<ListCatalogPayload> {
   const univClause = viewerUniversityId
     ? Prisma.sql`(q.university_id IS NULL OR q.university_id = ${viewerUniversityId}::uuid)`
     : Prisma.sql`q.university_id IS NULL`;
 
-  // Single-pass GROUPING SETS query: computes per-(year_label, faculty) AND per-year_label
-  // distinct module counts, exam-year ranges, and type breakdowns in 1 round-trip.
+  // Sequential await (pooler-safe): load visible fac-* faculties first.
+  const visibleFaculties = await prisma.faculty.findMany({
+    where: { rolloutStatus: { in: ["beta", "live"] }, slug: { startsWith: "fac-" } },
+    select: { id: true, slug: true, name: true },
+    orderBy: { name: "asc" },
+  });
+  const facBySlug = new Map(visibleFaculties.map((f) => [f.slug, f]));
+
+  const selectedFac =
+    facultySlugParam && facultySlugParam !== "national" ? facBySlug.get(facultySlugParam) ?? null : null;
+  const selectedSittingFac = selectedFac ? SLUG_TO_SITTING_FACULTY[selectedFac.slug] ?? facultyShortName(selectedFac.name) : null;
+
+  // Single-pass query: computes faculty counts (for switcher), per-year Externat (global or faculty-scoped),
+  // Résidanat (global + per-faculty), and Free Annales Officielles (source = 'official_exam').
+  const extSittingWhere = selectedSittingFac
+    ? Prisma.sql`(q.sitting_label = ${selectedSittingFac} OR q.sitting_label LIKE ${`${selectedSittingFac} %`})`
+    : Prisma.sql`TRUE`;
+
+  const annalesFacultyWhere =
+    selectedFac && selectedSittingFac
+      ? Prisma.sql`(
+          (q.year_label = 'Résidanat' AND q.faculty_id = ${selectedFac.id})
+          OR (q.year_label <> 'Résidanat' AND (q.sitting_label = ${selectedSittingFac} OR q.sitting_label LIKE ${`${selectedSittingFac} %`}))
+        )`
+      : Prisma.sql`TRUE`;
+
   const rows = await prisma.$queryRaw<
     {
-      grp: number;
-      year_label: string;
-      faculty_id: string | null;
-      faculty_slug: string | null;
-      faculty_name: string | null;
+      bucket: string;
+      k1: string | null;
+      k2: string | null;
+      k3: string | null;
       total: number;
       qcs: number;
       qcm: number;
@@ -160,61 +265,203 @@ async function loadPacksCatalogBase(viewerUniversityId: string | null): Promise<
       exam_year_count: number;
     }[]
   >(Prisma.sql`
-    SELECT
-      GROUPING(f.id) AS grp,
-      y.label AS year_label,
-      f.id::text AS faculty_id,
-      f.slug AS faculty_slug,
-      f.name AS faculty_name,
-      COUNT(*)::int AS total,
-      COUNT(*) FILTER (WHERE q.type = 'QCS')::int AS qcs,
-      COUNT(*) FILTER (WHERE q.type = 'QCM')::int AS qcm,
-      COUNT(*) FILTER (WHERE q.type = 'QROC')::int AS qroc,
-      COUNT(DISTINCT NULLIF(btrim(q.category), ''))::int AS module_count,
-      MIN(q.exam_year)::int AS min_exam_year,
-      MAX(q.exam_year)::int AS max_exam_year,
-      COUNT(DISTINCT q.exam_year)::int AS exam_year_count
-    FROM questions q
-    INNER JOIN units u ON u.id = q.unit_id
-    INNER JOIN modules m ON m.id = u.module_id
-    INNER JOIN years y ON y.id = m.year_id
-    INNER JOIN faculties f ON f.id = y.faculty_id
-    WHERE q.status = 'approved'
-      AND f.rollout_status IN ('beta', 'live')
-      AND ${univClause}
-    GROUP BY GROUPING SETS (
-      (y.label),
-      (y.label, f.id, f.slug, f.name)
+    WITH base AS MATERIALIZED (
+      SELECT
+        y.label AS year_label,
+        f.id::text AS faculty_id,
+        f.slug AS faculty_slug,
+        f.name AS faculty_name,
+        q.type,
+        q.source,
+        q.sitting_label,
+        q.category,
+        q.exam_year
+      FROM questions q
+      INNER JOIN units u ON u.id = q.unit_id
+      INNER JOIN modules m ON m.id = u.module_id
+      INNER JOIN years y ON y.id = m.year_id
+      INNER JOIN faculties f ON f.id = y.faculty_id
+      WHERE q.status = 'approved'
+        AND f.rollout_status IN ('beta', 'live')
+        AND ${univClause}
     )
+    SELECT
+      'externat_year'::text AS bucket,
+      year_label AS k1,
+      NULL::text AS k2,
+      NULL::text AS k3,
+      COUNT(*)::int AS total,
+      COUNT(*) FILTER (WHERE type = 'QCS')::int AS qcs,
+      COUNT(*) FILTER (WHERE type = 'QCM')::int AS qcm,
+      COUNT(*) FILTER (WHERE type = 'QROC')::int AS qroc,
+      COUNT(DISTINCT NULLIF(btrim(category), ''))::int AS module_count,
+      MIN(exam_year)::int AS min_exam_year,
+      MAX(exam_year)::int AS max_exam_year,
+      COUNT(DISTINCT exam_year)::int AS exam_year_count
+    FROM base q
+    WHERE year_label <> 'Résidanat' AND ${extSittingWhere}
+    GROUP BY year_label
+
+    UNION ALL
+
+    SELECT
+      'residanat_all'::text AS bucket,
+      NULL::text AS k1,
+      NULL::text AS k2,
+      NULL::text AS k3,
+      COUNT(*)::int AS total,
+      COUNT(*) FILTER (WHERE type = 'QCS')::int AS qcs,
+      COUNT(*) FILTER (WHERE type = 'QCM')::int AS qcm,
+      COUNT(*) FILTER (WHERE type = 'QROC')::int AS qroc,
+      COUNT(DISTINCT NULLIF(btrim(category), ''))::int AS module_count,
+      MIN(exam_year)::int AS min_exam_year,
+      MAX(exam_year)::int AS max_exam_year,
+      COUNT(DISTINCT exam_year)::int AS exam_year_count
+    FROM base
+    WHERE year_label = 'Résidanat'
+
+    UNION ALL
+
+    SELECT
+      'residanat_fac'::text AS bucket,
+      faculty_id AS k1,
+      faculty_slug AS k2,
+      faculty_name AS k3,
+      COUNT(*)::int AS total,
+      COUNT(*) FILTER (WHERE type = 'QCS')::int AS qcs,
+      COUNT(*) FILTER (WHERE type = 'QCM')::int AS qcm,
+      COUNT(*) FILTER (WHERE type = 'QROC')::int AS qroc,
+      COUNT(DISTINCT NULLIF(btrim(category), ''))::int AS module_count,
+      MIN(exam_year)::int AS min_exam_year,
+      MAX(exam_year)::int AS max_exam_year,
+      COUNT(DISTINCT exam_year)::int AS exam_year_count
+    FROM base
+    WHERE year_label = 'Résidanat' AND faculty_slug <> 'medicine'
+    GROUP BY faculty_id, faculty_slug, faculty_name
+
+    UNION ALL
+
+    SELECT
+      'annales_free'::text AS bucket,
+      NULL::text AS k1,
+      NULL::text AS k2,
+      NULL::text AS k3,
+      COUNT(*)::int AS total,
+      COUNT(*) FILTER (WHERE type = 'QCS')::int AS qcs,
+      COUNT(*) FILTER (WHERE type = 'QCM')::int AS qcm,
+      COUNT(*) FILTER (WHERE type = 'QROC')::int AS qroc,
+      COUNT(DISTINCT NULLIF(btrim(category), ''))::int AS module_count,
+      MIN(exam_year)::int AS min_exam_year,
+      MAX(exam_year)::int AS max_exam_year,
+      COUNT(DISTINCT exam_year)::int AS exam_year_count
+    FROM base q
+    WHERE q.source = 'official_exam' AND ${annalesFacultyWhere}
+
+    UNION ALL
+
+    SELECT
+      'switcher_ext'::text AS bucket,
+      sitting_label AS k1,
+      NULL::text AS k2,
+      NULL::text AS k3,
+      COUNT(*)::int AS total,
+      0::int AS qcs,
+      0::int AS qcm,
+      0::int AS qroc,
+      0::int AS module_count,
+      NULL::int AS min_exam_year,
+      NULL::int AS max_exam_year,
+      0::int AS exam_year_count
+    FROM base
+    WHERE year_label <> 'Résidanat' AND sitting_label IS NOT NULL
+    GROUP BY sitting_label
   `);
 
-  const byYearRollup = new Map<string, (typeof rows)[number]>();
-  const residanatByFaculty: (typeof rows)[number][] = [];
+  const extByYear = new Map<string, (typeof rows)[number]>();
+  let resAllRow: (typeof rows)[number] | null = null;
+  const resFacRows: (typeof rows)[number][] = [];
+  let annalesRow: (typeof rows)[number] | null = null;
+  const extCountBySlug = new Map<string, number>();
+  const resCountBySlug = new Map<string, number>();
 
   for (const r of rows) {
-    if (Number(r.grp) === 1) {
-      byYearRollup.set(r.year_label, r);
-    } else if (r.year_label === "Résidanat" && r.faculty_slug && r.faculty_slug !== "medicine" && r.total > 0) {
-      residanatByFaculty.push(r);
+    switch (r.bucket) {
+      case "externat_year":
+        if (r.k1) extByYear.set(r.k1, r);
+        break;
+      case "residanat_all":
+        resAllRow = r;
+        break;
+      case "residanat_fac":
+        if (r.k2 && r.total > 0) {
+          resFacRows.push(r);
+          resCountBySlug.set(r.k2, r.total);
+        }
+        break;
+      case "annales_free":
+        annalesRow = r;
+        break;
+      case "switcher_ext": {
+        const facName = extractSittingFaculty(r.k1);
+        if (facName) {
+          const slug = SITTING_FACULTY_TO_SLUG[facName];
+          if (slug) extCountBySlug.set(slug, (extCountBySlug.get(slug) ?? 0) + r.total);
+        }
+        break;
+      }
     }
   }
 
-  residanatByFaculty.sort((a, b) => b.total - a.total || (a.faculty_name ?? "").localeCompare(b.faculty_name ?? ""));
+  const faculties: PackFacultyOption[] = visibleFaculties
+    .map((f) => ({
+      slug: f.slug,
+      name: f.name,
+      shortName: facultyShortName(f.name),
+      facultyId: f.id,
+      sittingFaculty: SLUG_TO_SITTING_FACULTY[f.slug] ?? facultyShortName(f.name),
+      externatCount: extCountBySlug.get(f.slug) ?? 0,
+      residanatCount: resCountBySlug.get(f.slug) ?? 0,
+    }))
+    .sort((a, b) => b.externatCount + b.residanatCount - (a.externatCount + a.residanatCount));
 
   const packs: CatalogPackBase[] = [];
 
-  // 1. Externat Y1–Y6 packs
+  // 1. Dedicated Free Pack: Pack Annales Officielles (National or scoped to selected faculty)
+  if (annalesRow && annalesRow.total > 0) {
+    packs.push({
+      packKey: selectedFac ? `annales-${selectedFac.slug}` : "annales-national",
+      kind: "annales",
+      isFree: true,
+      yearLabel: "Annales Officielles",
+      yearNumber: null,
+      facultyId: selectedFac?.id ?? null,
+      facultySlug: selectedFac?.slug ?? null,
+      facultyName: selectedFac?.name ?? null,
+      shortFacultyName: selectedFac ? facultyShortName(selectedFac.name) : null,
+      sittingFaculty: selectedSittingFac,
+      totalQuestions: annalesRow.total,
+      byType: { QCS: annalesRow.qcs, QCM: annalesRow.qcm, QROC: annalesRow.qroc },
+      moduleCount: annalesRow.module_count,
+      minExamYear: annalesRow.min_exam_year,
+      maxExamYear: annalesRow.max_exam_year,
+      examYearCount: annalesRow.exam_year_count,
+    });
+  }
+
+  // 2. Externat Y1–Y6 packs (National or scoped to selected faculty)
   for (const def of EXTERNAT_PACKS) {
-    const r = byYearRollup.get(def.yearLabel);
+    const r = extByYear.get(def.yearLabel);
     packs.push({
       packKey: def.packKey,
       kind: "externat",
+      isFree: false,
       yearLabel: def.yearLabel,
       yearNumber: def.yearNumber,
-      facultyId: null,
-      facultySlug: null,
-      facultyName: null,
-      shortFacultyName: null,
+      facultyId: selectedFac?.id ?? null,
+      facultySlug: selectedFac?.slug ?? null,
+      facultyName: selectedFac?.name ?? null,
+      shortFacultyName: selectedFac ? facultyShortName(selectedFac.name) : null,
+      sittingFaculty: selectedSittingFac,
       totalQuestions: r?.total ?? 0,
       byType: { QCS: r?.qcs ?? 0, QCM: r?.qcm ?? 0, QROC: r?.qroc ?? 0 },
       moduleCount: r?.module_count ?? 0,
@@ -224,65 +471,100 @@ async function loadPacksCatalogBase(viewerUniversityId: string | null): Promise<
     });
   }
 
-  // 2. Résidanat National pack
-  const resNat = byYearRollup.get("Résidanat");
-  if (resNat && resNat.total > 0) {
-    packs.push({
-      packKey: "residanat-national",
-      kind: "residanat",
-      yearLabel: "Résidanat",
-      yearNumber: null,
-      facultyId: null,
-      facultySlug: null,
-      facultyName: null,
-      shortFacultyName: null,
-      totalQuestions: resNat.total,
-      byType: { QCS: resNat.qcs, QCM: resNat.qcm, QROC: resNat.qroc },
-      moduleCount: resNat.module_count,
-      minExamYear: resNat.min_exam_year,
-      maxExamYear: resNat.max_exam_year,
-      examYearCount: resNat.exam_year_count,
-    });
+  // 3. Résidanat packs (if a faculty is selected, show that faculty's Résidanat pack; else National + all 10)
+  resFacRows.sort((a, b) => b.total - a.total || (a.k3 ?? "").localeCompare(b.k3 ?? ""));
+
+  if (!selectedFac) {
+    if (resAllRow && resAllRow.total > 0) {
+      packs.push({
+        packKey: "residanat-national",
+        kind: "residanat",
+        isFree: false,
+        yearLabel: "Résidanat",
+        yearNumber: null,
+        facultyId: null,
+        facultySlug: null,
+        facultyName: null,
+        shortFacultyName: null,
+        sittingFaculty: null,
+        totalQuestions: resAllRow.total,
+        byType: { QCS: resAllRow.qcs, QCM: resAllRow.qcm, QROC: resAllRow.qroc },
+        moduleCount: resAllRow.module_count,
+        minExamYear: resAllRow.min_exam_year,
+        maxExamYear: resAllRow.max_exam_year,
+        examYearCount: resAllRow.exam_year_count,
+      });
+    }
+    for (const rf of resFacRows) {
+      packs.push({
+        packKey: `residanat-${rf.k2}`,
+        kind: "residanat",
+        isFree: false,
+        yearLabel: "Résidanat",
+        yearNumber: null,
+        facultyId: rf.k1,
+        facultySlug: rf.k2,
+        facultyName: rf.k3,
+        shortFacultyName: rf.k3 ? facultyShortName(rf.k3) : null,
+        sittingFaculty: rf.k2 ? SLUG_TO_SITTING_FACULTY[rf.k2] ?? null : null,
+        totalQuestions: rf.total,
+        byType: { QCS: rf.qcs, QCM: rf.qcm, QROC: rf.qroc },
+        moduleCount: rf.module_count,
+        minExamYear: rf.min_exam_year,
+        maxExamYear: rf.max_exam_year,
+        examYearCount: rf.exam_year_count,
+      });
+    }
+  } else {
+    const match = resFacRows.find((rf) => rf.k2 === selectedFac.slug);
+    if (match) {
+      packs.push({
+        packKey: `residanat-${match.k2}`,
+        kind: "residanat",
+        isFree: false,
+        yearLabel: "Résidanat",
+        yearNumber: null,
+        facultyId: match.k1,
+        facultySlug: match.k2,
+        facultyName: match.k3,
+        shortFacultyName: match.k3 ? facultyShortName(match.k3) : null,
+        sittingFaculty: selectedSittingFac,
+        totalQuestions: match.total,
+        byType: { QCS: match.qcs, QCM: match.qcm, QROC: match.qroc },
+        moduleCount: match.module_count,
+        minExamYear: match.min_exam_year,
+        maxExamYear: match.max_exam_year,
+        examYearCount: match.exam_year_count,
+      });
+    }
   }
 
-  // 3. Per-faculty Résidanat packs
-  for (const rf of residanatByFaculty) {
-    packs.push({
-      packKey: `residanat-${rf.faculty_slug}`,
-      kind: "residanat",
-      yearLabel: "Résidanat",
-      yearNumber: null,
-      facultyId: rf.faculty_id,
-      facultySlug: rf.faculty_slug,
-      facultyName: rf.faculty_name,
-      shortFacultyName: rf.faculty_name ? facultyShortName(rf.faculty_name) : null,
-      totalQuestions: rf.total,
-      byType: { QCS: rf.qcs, QCM: rf.qcm, QROC: rf.qroc },
-      moduleCount: rf.module_count,
-      minExamYear: rf.min_exam_year,
-      maxExamYear: rf.max_exam_year,
-      examYearCount: rf.exam_year_count,
-    });
-  }
-
-  return packs;
+  return {
+    faculties,
+    selectedFaculty: selectedFac?.slug ?? null,
+    packs,
+  };
 }
 
 async function listPacks(req: Request, res: Response, next: NextFunction) {
   try {
+    const query = req.query as unknown as z.infer<typeof listPacksQuerySchema>;
     const userId = req.auth?.userId;
     const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
-    const cacheKey = viewerUniversityId ?? "__global__";
+    const facultySlug = query.faculty && query.faculty !== "national" ? query.faculty : null;
+    const cacheKey = `${viewerUniversityId ?? "__global__"}::${facultySlug ?? "national"}`;
 
-    let catalog: CatalogPackBase[];
+    let catalog: ListCatalogPayload;
     const cached = listCatalogCache.get(cacheKey);
     if (cached) {
       catalog = cached.value;
       if (cached.isStale) {
-        listCatalogCache.refreshInBackground(cacheKey, () => loadPacksCatalogBase(viewerUniversityId));
+        listCatalogCache.refreshInBackground(cacheKey, () =>
+          loadPacksCatalogBase(viewerUniversityId, facultySlug)
+        );
       }
     } else {
-      catalog = await loadPacksCatalogBase(viewerUniversityId);
+      catalog = await loadPacksCatalogBase(viewerUniversityId, facultySlug);
       listCatalogCache.set(cacheKey, catalog);
     }
 
@@ -293,17 +575,29 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
         ? Prisma.sql`(q.university_id IS NULL OR q.university_id = ${viewerUniversityId}::uuid)`
         : Prisma.sql`q.university_id IS NULL`;
 
+      const selectedOpt = catalog.selectedFaculty
+        ? catalog.faculties.find((f) => f.slug === catalog.selectedFaculty) ?? null
+        : null;
+      const extSittingWhere = selectedOpt
+        ? Prisma.sql`(q.sitting_label = ${selectedOpt.sittingFaculty} OR q.sitting_label LIKE ${`${selectedOpt.sittingFaculty} %`})`
+        : Prisma.sql`TRUE`;
+      const annalesFacultyWhere = selectedOpt
+        ? Prisma.sql`(
+            (q.year_label = 'Résidanat' AND q.faculty_id = ${selectedOpt.facultyId}::uuid)
+            OR (q.year_label <> 'Résidanat' AND (q.sitting_label = ${selectedOpt.sittingFaculty} OR q.sitting_label LIKE ${`${selectedOpt.sittingFaculty} %`}))
+          )`
+        : Prisma.sql`TRUE`;
+
       const progRows = await prisma.$queryRaw<
         {
-          grp: number;
-          year_label: string;
-          faculty_slug: string | null;
+          bucket: string;
+          k1: string | null;
           resolved: number;
           gradable: number;
           correct: number;
         }[]
       >(Prisma.sql`
-        WITH latest AS (
+        WITH latest AS MATERIALIZED (
           SELECT DISTINCT ON (sq.question_id)
             sq.question_id,
             a.is_correct
@@ -312,47 +606,87 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
           INNER JOIN study_sessions s ON s.id = sq.session_id
           WHERE s.user_id = ${userId}::uuid
           ORDER BY sq.question_id, a.answered_at DESC
+        ),
+        joined AS MATERIALIZED (
+          SELECT
+            y.label AS year_label,
+            f.id AS faculty_id,
+            f.slug AS faculty_slug,
+            q.type,
+            q.source,
+            q.sitting_label,
+            l.is_correct
+          FROM latest l
+          INNER JOIN questions q ON q.id = l.question_id
+          INNER JOIN units u ON u.id = q.unit_id
+          INNER JOIN modules m ON m.id = u.module_id
+          INNER JOIN years y ON y.id = m.year_id
+          INNER JOIN faculties f ON f.id = y.faculty_id
+          WHERE q.status = 'approved'
+            AND f.rollout_status IN ('beta', 'live')
+            AND ${univClause}
         )
         SELECT
-          GROUPING(f.slug) AS grp,
-          y.label AS year_label,
-          f.slug AS faculty_slug,
+          'externat_year'::text AS bucket,
+          year_label AS k1,
           COUNT(*)::int AS resolved,
-          COUNT(*) FILTER (WHERE q.type IN ('QCS', 'QCM') AND l.is_correct IS NOT NULL)::int AS gradable,
-          COUNT(*) FILTER (WHERE q.type IN ('QCS', 'QCM') AND l.is_correct IS TRUE)::int AS correct
-        FROM latest l
-        INNER JOIN questions q ON q.id = l.question_id
-        INNER JOIN units u ON u.id = q.unit_id
-        INNER JOIN modules m ON m.id = u.module_id
-        INNER JOIN years y ON y.id = m.year_id
-        INNER JOIN faculties f ON f.id = y.faculty_id
-        WHERE q.status = 'approved'
-          AND f.rollout_status IN ('beta', 'live')
-          AND ${univClause}
-        GROUP BY GROUPING SETS (
-          (y.label),
-          (y.label, f.slug)
-        )
+          COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS NOT NULL)::int AS gradable,
+          COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS TRUE)::int AS correct
+        FROM joined q
+        WHERE year_label <> 'Résidanat' AND ${extSittingWhere}
+        GROUP BY year_label
+
+        UNION ALL
+
+        SELECT
+          'residanat_all'::text AS bucket,
+          NULL::text AS k1,
+          COUNT(*)::int AS resolved,
+          COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS NOT NULL)::int AS gradable,
+          COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS TRUE)::int AS correct
+        FROM joined
+        WHERE year_label = 'Résidanat'
+
+        UNION ALL
+
+        SELECT
+          'residanat_fac'::text AS bucket,
+          faculty_slug AS k1,
+          COUNT(*)::int AS resolved,
+          COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS NOT NULL)::int AS gradable,
+          COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS TRUE)::int AS correct
+        FROM joined
+        WHERE year_label = 'Résidanat'
+        GROUP BY faculty_slug
+
+        UNION ALL
+
+        SELECT
+          'annales_free'::text AS bucket,
+          NULL::text AS k1,
+          COUNT(*)::int AS resolved,
+          COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS NOT NULL)::int AS gradable,
+          COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS TRUE)::int AS correct
+        FROM joined q
+        WHERE q.source = 'official_exam' AND ${annalesFacultyWhere}
       `);
 
       for (const r of progRows) {
-        if (Number(r.grp) === 1) {
-          const ext = EXTERNAT_PACKS.find((p) => p.yearLabel === r.year_label);
+        if (r.bucket === "externat_year" && r.k1) {
+          const ext = EXTERNAT_PACKS.find((p) => p.yearLabel === r.k1);
           if (ext) progressByKey.set(ext.packKey, { resolved: r.resolved, gradable: r.gradable, correct: r.correct });
-          if (r.year_label === "Résidanat") {
-            progressByKey.set("residanat-national", { resolved: r.resolved, gradable: r.gradable, correct: r.correct });
-          }
-        } else if (r.year_label === "Résidanat" && r.faculty_slug) {
-          progressByKey.set(`residanat-${r.faculty_slug}`, {
-            resolved: r.resolved,
-            gradable: r.gradable,
-            correct: r.correct,
-          });
+        } else if (r.bucket === "residanat_all") {
+          progressByKey.set("residanat-national", { resolved: r.resolved, gradable: r.gradable, correct: r.correct });
+        } else if (r.bucket === "residanat_fac" && r.k1) {
+          progressByKey.set(`residanat-${r.k1}`, { resolved: r.resolved, gradable: r.gradable, correct: r.correct });
+        } else if (r.bucket === "annales_free") {
+          const key = selectedOpt ? `annales-${selectedOpt.slug}` : "annales-national";
+          progressByKey.set(key, { resolved: r.resolved, gradable: r.gradable, correct: r.correct });
         }
       }
     }
 
-    const packs = catalog.map((base) => {
+    const packs = catalog.packs.map((base) => {
       const p = progressByKey.get(base.packKey);
       return {
         ...base,
@@ -360,16 +694,24 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
       };
     });
 
-    res.status(200).json({ packs });
+    res.status(200).json({
+      faculties: catalog.faculties,
+      selectedFaculty: catalog.selectedFaculty,
+      packs,
+    });
   } catch (err) {
     next(err);
   }
 }
 
-router.get("/", optionalAuth, listPacks);
+router.get("/", optionalAuth, validateQuery(listPacksQuerySchema), listPacks);
 
 // ---------------------------------------------------------------------------
-// GET /api/packs/:packKey — Single Pack drill-down (modules -> cours + live filters + progress)
+// GET /api/packs/:packKey — Single Pack drill-down
+// Supports:
+//  - externat-y1..y6 (optional ?sittingFaculties=...)
+//  - residanat-national & residanat-fac-* (supports ?tab=annales | externat_program)
+//  - annales-national & annales-fac-* (isFree: true, source = 'official_exam')
 // ---------------------------------------------------------------------------
 
 const stringArrayParam = z.preprocess((value) => {
@@ -391,6 +733,7 @@ const yearArrayParam = z.preprocess((value) => {
 }, z.array(z.number().int().min(1000).max(9999)).max(60).optional());
 
 const packDetailQuerySchema = z.object({
+  tab: z.enum(["annales", "externat_program"]).optional().default("annales"),
   types: typeArrayParam,
   sittingFaculties: stringArrayParam,
   examYears: yearArrayParam,
@@ -399,13 +742,15 @@ const packDetailQuerySchema = z.object({
 
 interface PackScopeResolved {
   packKey: string;
-  kind: "externat" | "residanat";
+  kind: "annales" | "externat" | "residanat";
+  isFree: boolean;
   yearLabel: string;
   yearNumber: number | null;
   facultyId: string | null;
   facultySlug: string | null;
   facultyName: string | null;
   shortFacultyName: string | null;
+  sittingFaculty: string | null;
 }
 
 async function resolvePackScope(packKey: string): Promise<PackScopeResolved> {
@@ -414,24 +759,28 @@ async function resolvePackScope(packKey: string): Promise<PackScopeResolved> {
     return {
       packKey: ext.packKey,
       kind: "externat",
+      isFree: false,
       yearLabel: ext.yearLabel,
       yearNumber: ext.yearNumber,
       facultyId: null,
       facultySlug: null,
       facultyName: null,
       shortFacultyName: null,
+      sittingFaculty: null,
     };
   }
   if (packKey === "residanat-national") {
     return {
       packKey: "residanat-national",
       kind: "residanat",
+      isFree: false,
       yearLabel: "Résidanat",
       yearNumber: null,
       facultyId: null,
       facultySlug: null,
       facultyName: null,
       shortFacultyName: null,
+      sittingFaculty: null,
     };
   }
   if (packKey.startsWith("residanat-")) {
@@ -445,12 +794,51 @@ async function resolvePackScope(packKey: string): Promise<PackScopeResolved> {
         return {
           packKey,
           kind: "residanat",
+          isFree: false,
           yearLabel: "Résidanat",
           yearNumber: null,
           facultyId: fac.id,
           facultySlug: fac.slug,
           facultyName: fac.name,
           shortFacultyName: facultyShortName(fac.name),
+          sittingFaculty: SLUG_TO_SITTING_FACULTY[fac.slug] ?? facultyShortName(fac.name),
+        };
+      }
+    }
+  }
+  if (packKey === "annales-national") {
+    return {
+      packKey: "annales-national",
+      kind: "annales",
+      isFree: true,
+      yearLabel: "Annales Officielles",
+      yearNumber: null,
+      facultyId: null,
+      facultySlug: null,
+      facultyName: null,
+      shortFacultyName: null,
+      sittingFaculty: null,
+    };
+  }
+  if (packKey.startsWith("annales-")) {
+    const slug = packKey.slice("annales-".length);
+    if (slug && slug !== "medicine") {
+      const fac = await prisma.faculty.findFirst({
+        where: { slug, rolloutStatus: { in: ["beta", "live"] } },
+        select: { id: true, slug: true, name: true },
+      });
+      if (fac) {
+        return {
+          packKey,
+          kind: "annales",
+          isFree: true,
+          yearLabel: "Annales Officielles",
+          yearNumber: null,
+          facultyId: fac.id,
+          facultySlug: fac.slug,
+          facultyName: fac.name,
+          shortFacultyName: facultyShortName(fac.name),
+          sittingFaculty: SLUG_TO_SITTING_FACULTY[fac.slug] ?? facultyShortName(fac.name),
         };
       }
     }
@@ -473,16 +861,54 @@ interface PackDetailCatalogBase {
 
 const packDetailCache = createSwrCache<PackDetailCatalogBase>();
 
-function buildSittingFacSql(sittingFaculties: string[] | undefined): Prisma.Sql | null {
+function buildSittingFacSql(sittingFaculties: string[] | undefined, colPrefix = ""): Prisma.Sql | null {
   if (!sittingFaculties || sittingFaculties.length === 0) return null;
+  const col = colPrefix ? Prisma.raw(`${colPrefix}sitting_label`) : Prisma.raw("sitting_label");
   return Prisma.sql`(${Prisma.join(
     sittingFaculties.map((fac) =>
       fac === UNSPECIFIED_SITTING_FACULTY
-        ? Prisma.sql`(sitting_label IS NULL OR btrim(sitting_label) = '' OR sitting_label = 'Externat' OR sitting_label LIKE 'Externat %' OR sitting_label = 'Résidanat' OR sitting_label LIKE 'Résidanat %')`
-        : Prisma.sql`(sitting_label = ${fac} OR sitting_label LIKE ${`${fac} %`})`
+        ? Prisma.sql`(${col} IS NULL OR btrim(${col}) = '' OR ${col} = 'Externat' OR ${col} LIKE 'Externat %' OR ${col} = 'Résidanat' OR ${col} LIKE 'Résidanat %')`
+        : Prisma.sql`(${col} = ${fac} OR ${col} LIKE ${`${fac} %`})`
     ),
     " OR "
   )})`;
+}
+
+function buildScopeBaseClauses(
+  scope: PackScopeResolved,
+  tab: "annales" | "externat_program",
+  viewerUniversityId: string | null
+): Prisma.Sql[] {
+  const baseClauses: Prisma.Sql[] = [
+    Prisma.sql`q.status = 'approved'`,
+    Prisma.sql`f.rollout_status IN ('beta', 'live')`,
+    viewerUniversityId
+      ? Prisma.sql`(q.university_id IS NULL OR q.university_id = ${viewerUniversityId}::uuid)`
+      : Prisma.sql`q.university_id IS NULL`,
+  ];
+
+  if (scope.kind === "externat") {
+    baseClauses.push(Prisma.sql`y.label = ${scope.yearLabel}`);
+  } else if (scope.kind === "residanat") {
+    if (tab === "externat_program") {
+      baseClauses.push(Prisma.sql`y.label <> 'Résidanat'`);
+    } else {
+      baseClauses.push(Prisma.sql`y.label = 'Résidanat'`);
+      if (scope.facultyId) baseClauses.push(Prisma.sql`f.id = ${scope.facultyId}::uuid`);
+    }
+  } else if (scope.kind === "annales") {
+    baseClauses.push(Prisma.sql`q.source = 'official_exam'`);
+    if (scope.facultyId && scope.sittingFaculty) {
+      baseClauses.push(
+        Prisma.sql`(
+          (y.label = 'Résidanat' AND f.id = ${scope.facultyId}::uuid)
+          OR (y.label <> 'Résidanat' AND (q.sitting_label = ${scope.sittingFaculty} OR q.sitting_label LIKE ${`${scope.sittingFaculty} %`}))
+        )`
+      );
+    }
+  }
+
+  return baseClauses;
 }
 
 async function loadPackDetailBase(
@@ -490,25 +916,26 @@ async function loadPackDetailBase(
   query: z.infer<typeof packDetailQuerySchema>,
   viewerUniversityId: string | null
 ): Promise<PackDetailCatalogBase> {
-  const baseClauses: Prisma.Sql[] = [
-    Prisma.sql`q.status = 'approved'`,
-    Prisma.sql`f.rollout_status IN ('beta', 'live')`,
-    viewerUniversityId
-      ? Prisma.sql`(q.university_id IS NULL OR q.university_id = ${viewerUniversityId}::uuid)`
-      : Prisma.sql`q.university_id IS NULL`,
-    Prisma.sql`y.label = ${scope.yearLabel}`,
-  ];
-  if (scope.facultyId) baseClauses.push(Prisma.sql`f.id = ${scope.facultyId}::uuid`);
+  const effectiveTab = scope.kind === "residanat" ? query.tab : "annales";
+  const baseClauses = buildScopeBaseClauses(scope, effectiveTab, viewerUniversityId);
+
+  const useSittingFacFacet =
+    scope.kind === "externat" ||
+    (scope.kind === "residanat" && effectiveTab === "externat_program") ||
+    (scope.kind === "annales" && !scope.facultyId);
+  const usePeriodFacet = scope.kind === "residanat" && effectiveTab === "annales";
 
   const typeClause =
     query.types && query.types.length > 0 ? Prisma.sql`type = ANY(${query.types}::text[])` : null;
-  const sittingFacClause = buildSittingFacSql(query.sittingFaculties);
+  const sittingFacClause = useSittingFacFacet ? buildSittingFacSql(query.sittingFaculties) : null;
   const examYearClause =
     query.examYears && query.examYears.length > 0
       ? Prisma.sql`exam_year = ANY(${query.examYears}::int[])`
       : null;
   const periodClause =
-    query.periods && query.periods.length > 0 ? Prisma.sql`period = ANY(${query.periods}::text[])` : null;
+    usePeriodFacet && query.periods && query.periods.length > 0
+      ? Prisma.sql`period = ANY(${query.periods}::text[])`
+      : null;
 
   const filterWhere = (opts: {
     skipType?: boolean;
@@ -531,11 +958,12 @@ async function loadPackDetailBase(
     Prisma.sql`SELECT 'tree'::text AS kind, COALESCE(NULLIF(btrim(category), ''), 'Autre') AS k1, COALESCE(NULLIF(btrim(subcategory), ''), 'Général') AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({})} GROUP BY 2, 3`,
   ];
 
-  if (scope.kind === "externat") {
+  if (useSittingFacFacet) {
     branches.push(
       Prisma.sql`SELECT 'sitting_faculty'::text AS kind, sitting_label AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipSittingFaculty: true })} GROUP BY sitting_label`
     );
-  } else {
+  }
+  if (usePeriodFacet) {
     branches.push(
       Prisma.sql`SELECT 'period'::text AS kind, period AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipPeriod: true })} AND period IS NOT NULL AND btrim(period) <> '' GROUP BY period`
     );
@@ -610,7 +1038,7 @@ async function loadPackDetailBase(
   const bySittingFaculty = [...sittingFacMap.entries()]
     .map(([faculty, count]) => ({ faculty, count }))
     .sort((a, b) => b.count - a.count || a.faculty.localeCompare(b.faculty));
-  if (scope.kind === "externat" && unspecifiedCount > 0) {
+  if (useSittingFacFacet && unspecifiedCount > 0) {
     bySittingFaculty.push({ faculty: UNSPECIFIED_SITTING_FACULTY, count: unspecifiedCount });
   }
   byPeriod.sort((a, b) => b.count - a.count || a.period.localeCompare(b.period));
@@ -640,11 +1068,13 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
   try {
     const scope = await resolvePackScope(String(req.params.packKey ?? ""));
     const query = req.query as unknown as z.infer<typeof packDetailQuerySchema>;
+    const effectiveTab = scope.kind === "residanat" ? query.tab : "annales";
     const userId = req.auth?.userId;
     const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
 
     const cacheKey = JSON.stringify([
       scope.packKey,
+      effectiveTab,
       viewerUniversityId ?? null,
       query.types ? [...query.types].sort() : null,
       query.sittingFaculties ? [...query.sittingFaculties].sort() : null,
@@ -674,33 +1104,21 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
     const coursProg = new Map<string, { resolved: number; gradable: number; correct: number }>();
 
     if (userId && detailBase.totalQuestions > 0) {
-      const clauses: Prisma.Sql[] = [
-        Prisma.sql`q.status = 'approved'`,
-        Prisma.sql`f.rollout_status IN ('beta', 'live')`,
-        viewerUniversityId
-          ? Prisma.sql`(q.university_id IS NULL OR q.university_id = ${viewerUniversityId}::uuid)`
-          : Prisma.sql`q.university_id IS NULL`,
-        Prisma.sql`y.label = ${scope.yearLabel}`,
-      ];
-      if (scope.facultyId) clauses.push(Prisma.sql`f.id = ${scope.facultyId}::uuid`);
+      const clauses = buildScopeBaseClauses(scope, effectiveTab, viewerUniversityId);
       if (query.types && query.types.length > 0) clauses.push(Prisma.sql`q.type = ANY(${query.types}::text[])`);
       if (query.examYears && query.examYears.length > 0) {
         clauses.push(Prisma.sql`q.exam_year = ANY(${query.examYears}::int[])`);
       }
-      if (query.periods && query.periods.length > 0) {
+      if (scope.kind === "residanat" && effectiveTab === "annales" && query.periods && query.periods.length > 0) {
         clauses.push(Prisma.sql`q.period = ANY(${query.periods}::text[])`);
       }
-      if (query.sittingFaculties && query.sittingFaculties.length > 0) {
-        clauses.push(
-          Prisma.sql`(${Prisma.join(
-            query.sittingFaculties.map((fac) =>
-              fac === UNSPECIFIED_SITTING_FACULTY
-                ? Prisma.sql`(q.sitting_label IS NULL OR btrim(q.sitting_label) = '' OR q.sitting_label = 'Externat' OR q.sitting_label LIKE 'Externat %' OR q.sitting_label = 'Résidanat' OR q.sitting_label LIKE 'Résidanat %')`
-                : Prisma.sql`(q.sitting_label = ${fac} OR q.sitting_label LIKE ${`${fac} %`})`
-            ),
-            " OR "
-          )})`
-        );
+      const useSittingFac =
+        scope.kind === "externat" ||
+        (scope.kind === "residanat" && effectiveTab === "externat_program") ||
+        (scope.kind === "annales" && !scope.facultyId);
+      if (useSittingFac) {
+        const sfSql = buildSittingFacSql(query.sittingFaculties, "q.");
+        if (sfSql) clauses.push(sfSql);
       }
 
       const progRows = await prisma.$queryRaw<
@@ -774,9 +1192,40 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
       };
     });
 
+    // For Super Résidanat Tab 2 (Modules d'Externat au Programme du Résidanat), group canonical
+    // Externat modules into the 3 official syllabus pillars without duplicating any DB rows.
+    const pillarOrder: ResidanatPillarKey[] = ["fondamentales", "medicale", "chirurgicale"];
+    const programPillars =
+      scope.kind === "residanat" && effectiveTab === "externat_program"
+        ? pillarOrder
+            .map((key) => {
+              const pillarMods = modules.filter((m) => classifyResidanatPillar(m.category) === key);
+              const total = pillarMods.reduce((acc, m) => acc + m.total, 0);
+              let resolved = 0;
+              let gradable = 0;
+              let correct = 0;
+              for (const m of pillarMods) {
+                const mp = modProg.get(m.category);
+                if (mp) {
+                  resolved += mp.resolved;
+                  gradable += mp.gradable;
+                  correct += mp.correct;
+                }
+              }
+              return {
+                key,
+                total,
+                progress: buildProgress(total, resolved, gradable, correct),
+                modules: pillarMods,
+              };
+            })
+            .filter((p) => p.total > 0)
+        : undefined;
+
     res.status(200).json({
       pack: {
         ...scope,
+        tab: effectiveTab,
         totalQuestions: detailBase.totalQuestions,
         progress: buildProgress(detailBase.totalQuestions, packResolved, packGradable, packCorrect),
         byType: detailBase.byType,
@@ -784,6 +1233,7 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
         byPeriod: detailBase.byPeriod,
         byExamYear: detailBase.byExamYear,
         modules,
+        ...(programPillars ? { programPillars } : {}),
       },
     });
   } catch (err) {

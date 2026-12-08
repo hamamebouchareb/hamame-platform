@@ -265,7 +265,14 @@ const createSessionSchema = z.object({
   examYearTo: z.number().int().min(1000).max(9999).optional(),
   sittingLabel: z.string().min(1).max(120).optional(),
   sittingFaculties: z.array(z.string().min(1).max(120)).max(50).optional(),
+  annalesFaculty: z
+    .object({
+      facultyId: z.string().uuid(),
+      sittingFaculty: z.string().min(1).max(120),
+    })
+    .optional(),
   yearLabel: z.string().min(1).max(60).optional(),
+  yearLabels: z.array(z.string().min(1).max(60)).max(20).optional(),
   // Specialty/topic/paper facets (migration 20261106000000).
   // Singular + plural both accepted; singular wins inside buildQuestionWhere.
   category: z.string().min(1).max(120).optional(),
@@ -310,7 +317,9 @@ export interface BuildSessionParams {
   examYearTo?: number;
   sittingLabel?: string;
   sittingFaculties?: string[];
+  annalesFaculty?: { facultyId: string; sittingFaculty: string };
   yearLabel?: string;
+  yearLabels?: string[];
   category?: string;
   categories?: string[];
   subcategory?: string;
@@ -348,7 +357,9 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     examYearTo,
     sittingLabel,
     sittingFaculties,
+    annalesFaculty,
     yearLabel,
+    yearLabels,
     category,
     categories,
     subcategory,
@@ -403,7 +414,9 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     examYearTo,
     sittingLabel,
     sittingFaculties,
+    annalesFaculty,
     yearLabel,
+    yearLabels,
     category,
     categories,
     subcategory,
@@ -613,7 +626,9 @@ async function createSession(req: Request, res: Response, next: NextFunction) {
       examYearTo: body.examYearTo,
       sittingLabel: body.sittingLabel,
       sittingFaculties: body.sittingFaculties,
+      annalesFaculty: body.annalesFaculty,
       yearLabel: body.yearLabel,
+      yearLabels: body.yearLabels,
       category: body.category,
       categories: body.categories,
       subcategory: body.subcategory,
