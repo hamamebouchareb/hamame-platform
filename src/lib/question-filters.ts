@@ -7,6 +7,10 @@ import { universityScopeFilter } from "./university-scope";
 // stay in sync with both.
 const VISIBLE_ROLLOUT_STATUSES = ["beta", "live"] as const;
 
+// Sentinel value representing questions without a specific faculty prefix in sittingLabel
+// (NULL, empty, or generic "Externat [YYYY]" / "Résidanat [YYYY]" sittings).
+export const UNSPECIFIED_SITTING_FACULTY = "__UNSPECIFIED__";
+
 // Shared question-matching filter logic for GET /api/questions (single-id filters) and
 // POST /api/sessions (array filters for the session builder). Kept in one place so the
 // unit -> module -> year -> faculty traversal isn't duplicated/drifted between the two.
@@ -33,15 +37,15 @@ export interface QuestionFilterInput {
   // NULL (untagged) questions never match a sitting filter — only an explicit
   // choice the student made should narrow to tagged sittings.
   examYear?: number;
-  // Multi-sitting pick (MedSpark year tiles). Ignored when examYear is set.
+  // Multi-sitting pick (year tiles). Ignored when examYear is set.
   examYears?: number[];
   examYearFrom?: number;
   examYearTo?: number;
   sittingLabel?: string;
   // Externat sitting-faculty filter (matches faculty prefixes stored in sittingLabel,
-  // e.g. "Batna" matches "Batna" and "Batna 2024").
+  // e.g. "Batna" matches "Batna" and "Batna 2024"; "__UNSPECIFIED__" matches untagged/national rows).
   sittingFaculties?: string[];
-  // Résidanat facets (hb-db/MBset parity, migration 20261106000000). Same
+  // Specialty/topic/paper facets (migration 20261106000000). Same
   // rule as examYear: NULL/untagged rows never match an explicit facet
   // filter. Singular wins over plural, mirroring type/types.
   category?: string;
@@ -98,17 +102,11 @@ export function buildQuestionWhere(input: QuestionFilterInput): Prisma.QuestionW
     where.sittingLabel = input.sittingLabel;
   }
 
-  if (input.category) {
-    where.category = input.category;
-  } else if (input.categories && input.categories.length > 0) {
-    where.category = { in: input.categories };
-  }
-
-  if (input.subcategory) {
-    where.subcategory = input.subcategory;
-  } else if (input.subcategories && input.subcategories.length > 0) {
-    where.subcategory = { in: input.subcategories };
-  }
+  // Category & subcategory filters — placed in andConditions below when fallback buckets
+  // ('Autre' for NULL/empty category, 'Général' for NULL/empty subcategory) are included
+  // so 1-tap Pack launches match every row shown in PackDetail.
+  const catList = input.category ? [input.category] : input.categories ?? [];
+  const subcatList = input.subcategory ? [input.subcategory] : input.subcategories ?? [];
 
   if (input.period) {
     where.period = input.period;
@@ -160,12 +158,44 @@ export function buildQuestionWhere(input: QuestionFilterInput): Prisma.QuestionW
   // overwrite an OR key here and remove the gate with no type error.
   const andConditions: Prisma.QuestionWhereInput[] = [universityScopeFilter(input.viewerUniversityId)];
 
+  if (catList.length > 0) {
+    if (catList.includes("Autre")) {
+      andConditions.push({
+        OR: [{ category: { in: catList } }, { category: null }, { category: "" }],
+      });
+    } else if (catList.length === 1) {
+      where.category = catList[0];
+    } else {
+      where.category = { in: catList };
+    }
+  }
+
+  if (subcatList.length > 0) {
+    if (subcatList.includes("Général")) {
+      andConditions.push({
+        OR: [{ subcategory: { in: subcatList } }, { subcategory: null }, { subcategory: "" }],
+      });
+    } else if (subcatList.length === 1) {
+      where.subcategory = subcatList[0];
+    } else {
+      where.subcategory = { in: subcatList };
+    }
+  }
+
   if (input.sittingFaculties && input.sittingFaculties.length > 0) {
     andConditions.push({
-      OR: input.sittingFaculties.flatMap((fac) => [
-        { sittingLabel: fac },
-        { sittingLabel: { startsWith: `${fac} ` } },
-      ]),
+      OR: input.sittingFaculties.flatMap((fac): Prisma.QuestionWhereInput[] =>
+        fac === UNSPECIFIED_SITTING_FACULTY
+          ? [
+              { sittingLabel: null },
+              { sittingLabel: "" },
+              { sittingLabel: "Externat" },
+              { sittingLabel: { startsWith: "Externat " } },
+              { sittingLabel: "Résidanat" },
+              { sittingLabel: { startsWith: "Résidanat " } },
+            ]
+          : [{ sittingLabel: fac }, { sittingLabel: { startsWith: `${fac} ` } }]
+      ),
     });
   }
 

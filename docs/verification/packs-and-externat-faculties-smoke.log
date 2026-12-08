@@ -1,0 +1,47 @@
+=== HAMAME PACKS & EXTERNAT FACULTY SMOKE VERIFICATION (2026-12-08T09:27:51.811Z) ===
+Local API healthy on attempt 1 (status=200)
+
+--- 1. DB Externat Approved Faculty Distribution ---
+Total Externat Approved: 86816
+Totals by Faculty Bucket: {"Batna":30673,"Constantine":32275,"Sétif":13269,"Blida":5041,"__UNSPECIFIED__":4674,"Oran":458,"Alger":426}
+Per-Year Breakdown: [{"year_label":"Externat Général","faculty_bucket":"Batna","approved_count":389},{"year_label":"Externat Général","faculty_bucket":"Constantine","approved_count":206},{"year_label":"Year 1","faculty_bucket":"Constantine","approved_count":3802},{"year_label":"Year 1","faculty_bucket":"Sétif","approved_count":3406},{"year_label":"Year 1","faculty_bucket":"Batna","approved_count":3048},{"year_label":"Year 1","faculty_bucket":"Blida","approved_count":2023},{"year_label":"Year 1","faculty_bucket":"__UNSPECIFIED__","approved_count":181},{"year_label":"Year 2","faculty_bucket":"Batna","approved_count":4102},{"year_label":"Year 2","faculty_bucket":"Constantine","approved_count":1905},{"year_label":"Year 2","faculty_bucket":"Sétif","approved_count":459},{"year_label":"Year 2","faculty_bucket":"Blida","approved_count":411},{"year_label":"Year 2","faculty_bucket":"__UNSPECIFIED__","approved_count":35},{"year_label":"Year 3","faculty_bucket":"Batna","approved_count":6193},{"year_label":"Year 3","faculty_bucket":"Blida","approved_count":2606},{"year_label":"Year 3","faculty_bucket":"Sétif","approved_count":1386},{"year_label":"Year 3","faculty_bucket":"Constantine","approved_count":1113},{"year_label":"Year 4","faculty_bucket":"Constantine","approved_count":7803},{"year_label":"Year 4","faculty_bucket":"Batna","approved_count":5760},{"year_label":"Year 4","faculty_bucket":"Sétif","approved_count":1594},{"year_label":"Year 4","faculty_bucket":"__UNSPECIFIED__","approved_count":5},{"year_label":"Year 4","faculty_bucket":"Blida","approved_count":1},{"year_label":"Year 5","faculty_bucket":"Constantine","approved_count":9289},{"year_label":"Year 5","faculty_bucket":"Batna","approved_count":6144},{"year_label":"Year 5","faculty_bucket":"Sétif","approved_count":3632},{"year_label":"Year 5","faculty_bucket":"Oran","approved_count":458},{"year_label":"Year 5","faculty_bucket":"Alger","approved_count":426},{"year_label":"Year 5","faculty_bucket":"__UNSPECIFIED__","approved_count":16},{"year_label":"Year 6","faculty_bucket":"Constantine","approved_count":8157},{"year_label":"Year 6","faculty_bucket":"Batna","approved_count":5037},{"year_label":"Year 6","faculty_bucket":"__UNSPECIFIED__","approved_count":4437},{"year_label":"Year 6","faculty_bucket":"Sétif","approved_count":2792}]
+
+--- 2. GET /api/questions/counts Transparency & Unspecified Faculty ---
+GET /questions/counts?yearLabel=Year%204 -> 200 (4ms) total=15163 sumByType=15163 sumBySittingFaculty=15163
+  byType: [{"type":"QCM","count":9177},{"type":"QCS","count":5745},{"type":"QROC","count":241}]
+  bySittingFaculty: [{"faculty":"Constantine","count":7803},{"faculty":"Batna","count":5760},{"faculty":"Sétif","count":1594},{"faculty":"Blida","count":1},{"faculty":"__UNSPECIFIED__","count":5}]
+GET /questions/counts?yearLabel=Year%204&types=QCS&types=QCM -> total=14922 (QCS=5745 + QCM=9177 = 14922, QROC still shown=241)
+GET /questions/counts?yearLabel=Year%204&sittingFaculties=__UNSPECIFIED__ -> 200 (3ms) total=5 (expected 5)
+
+--- 3. GET /api/packs Catalog (Cold & Warm) ---
+GET /packs cold=2ms warm=2ms count=17
+  [externat-y1] kind=externat total=12460 modules=10 years=2010-2027 byType={"QCS":9014,"QCM":3432,"QROC":14}
+  [externat-y2] kind=externat total=6912 modules=7 years=2010-2026 byType={"QCS":5276,"QCM":1636,"QROC":0}
+  [externat-y3] kind=externat total=11298 modules=13 years=2010-2027 byType={"QCS":6110,"QCM":5188,"QROC":0}
+  [externat-y4] kind=externat total=15163 modules=7 years=2010-2027 byType={"QCS":5745,"QCM":9177,"QROC":241}
+  [externat-y5] kind=externat total=19965 modules=6 years=2006-2027 byType={"QCS":8022,"QCM":11806,"QROC":137}
+  [externat-y6] kind=externat total=20423 modules=9 years=2005-2027 byType={"QCS":9623,"QCM":10787,"QROC":13}
+  [residanat-national] kind=residanat total=26395 modules=60 years=2000-2027 byType={"QCS":14612,"QCM":11669,"QROC":114}
+  [residanat-fac-alger] kind=residanat total=5614 modules=45 years=2002-2026 byType={"QCS":4586,"QCM":1028,"QROC":0}
+  [residanat-fac-blida] kind=residanat total=4626 modules=42 years=2000-2026 byType={"QCS":3953,"QCM":597,"QROC":76}
+  [residanat-fac-constantine] kind=residanat total=3108 modules=38 years=2008-2026 byType={"QCS":82,"QCM":3026,"QROC":0}
+  [residanat-fac-annaba] kind=residanat total=2202 modules=45 years=2010-2027 byType={"QCS":1037,"QCM":1165,"QROC":0}
+  [residanat-fac-setif] kind=residanat total=2151 modules=44 years=2012-2026 byType={"QCS":691,"QCM":1460,"QROC":0}
+  [residanat-fac-tlemcen] kind=residanat total=1850 modules=42 years=2009-2027 byType={"QCS":920,"QCM":930,"QROC":0}
+  [residanat-fac-sidi-bel-abbes] kind=residanat total=1532 modules=40 years=2015-2026 byType={"QCS":559,"QCM":973,"QROC":0}
+  [residanat-fac-batna] kind=residanat total=1498 modules=41 years=2012-2026 byType={"QCS":957,"QCM":537,"QROC":4}
+  [residanat-fac-tizi-ouzou] kind=residanat total=1253 modules=43 years=2015-2026 byType={"QCS":727,"QCM":492,"QROC":34}
+  [residanat-fac-oran] kind=residanat total=989 modules=38 years=2002-2026 byType={"QCS":341,"QCM":648,"QROC":0}
+
+--- 4. Authenticated Pack Detail, 1-Tap Launch, Progress Rollup & Cleanup ---
+Registered disposable user id=d22314e2-ee8e-4aed-8c9c-e741f91d6f8a email=verify-packs-1796722073501@hamame.dz accessToken=[REDACTED]
+GET /packs/externat-y4?types=QCS&types=QCM -> 200 (230ms) total=14922 modules=7 progress={"resolved":0,"correct":0,"incorrect":0,"unanswered":14922,"accuracy":null}
+GET /packs/residanat-fac-alger -> 200 (216ms) total=5614 modules=45 byPeriod=[{"period":"Dossiers cliniques","count":1951},{"period":"Médico-chirurgicale","count":1902},{"period":"Sciences fondamentales","count":1761}]
+Picked 1-tap cours: category="Gastro-Hépato-Entérologie" subcategory="Lithogenèse vésiculaire" total=8
+Answered 2 question(s) in session b1c8d2ba-43f5-41c4-a07f-1d7ef752f807; wrongQuestionId=8b4c971f-6cc7-40f8-9751-67ef8385f839
+After answering -> pack.progress={"resolved":2,"correct":1,"incorrect":1,"unanswered":14920,"accuracy":50} cours.progress={"resolved":2,"correct":1,"incorrect":1,"unanswered":6,"accuracy":50}
+POST /sessions (onlyUnanswered=true) -> served=6 (expected 6), overlapWithAnswered=0
+POST /sessions (onlyIncorrect=true) -> served=["8b4c971f-6cc7-40f8-9751-67ef8385f839"]
+Cleanup DELETE /users/me -> status=200; subsequent GET /users/me -> status=401
+
+ALL SMOKE ASSERTIONS PASSED!

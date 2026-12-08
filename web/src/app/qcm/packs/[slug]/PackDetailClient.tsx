@@ -1,0 +1,784 @@
+"use client";
+
+import { useMemo, useState, type ReactNode } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useAuth } from "@/context/AuthContext";
+import { useLanguage } from "@/context/LanguageContext";
+import type { I18nKey } from "@/lib/i18n";
+import { useRequireAuth } from "@/lib/useRequireAuth";
+import { useApiResource } from "@/lib/useApiResource";
+import { apiFetch, ApiError } from "@/lib/api";
+import { cx } from "@/lib/cx";
+import {
+  Button,
+  Card,
+  DailyQuestionsBanner,
+  ErrorState,
+  Icon,
+  Input,
+  isDailyLimitError,
+  LoadingSkeleton,
+  PageShell,
+  RewardedQcmAdCard,
+} from "@/components";
+import {
+  UNSPECIFIED_SITTING_FACULTY,
+  type Entitlements,
+  type PackDetail,
+  type PackProgress,
+  type QuestionType,
+} from "@/lib/types";
+
+type StatusFilter = "unanswered" | "all" | "incorrect";
+
+const EXTERNAT_TITLE_KEYS: Record<number, I18nKey> = {
+  1: "packs.externatYear1",
+  2: "packs.externatYear2",
+  3: "packs.externatYear3",
+  4: "packs.externatYear4",
+  5: "packs.externatYear5",
+  6: "packs.externatYear6",
+};
+
+const TYPE_OPTIONS: { value: QuestionType; labelKey: I18nKey }[] = [
+  { value: "QCS", labelKey: "rb.typeQcs" },
+  { value: "QCM", labelKey: "rb.typeQcm" },
+  { value: "QROC", labelKey: "rb.typeQroc" },
+];
+
+const SESSION_SIZE_PRESETS = [20, 40, 60, 100];
+
+function toggle<T>(list: T[], value: T): T[] {
+  return list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
+}
+
+function Pill({
+  selected,
+  onClick,
+  disabled,
+  count,
+  title,
+  children,
+}: {
+  selected: boolean;
+  onClick: () => void;
+  disabled?: boolean;
+  count?: number;
+  title?: string;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      title={title}
+      onClick={onClick}
+      disabled={disabled}
+      className={cx(
+        "inline-flex min-h-touch-target max-w-full items-center gap-2 rounded-pill border px-3 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
+        selected
+          ? "border-accent-qcm bg-accent-qcm text-white"
+          : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+      )}
+    >
+      <span className="truncate">{children}</span>
+      {count !== undefined ? (
+        <span
+          className={cx(
+            "shrink-0 rounded-pill px-1.5 py-0.5 text-caption font-semibold tabular-nums",
+            selected ? "bg-white/20 text-white" : "bg-surface-3 text-text-secondary"
+          )}
+        >
+          {count.toLocaleString()}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+function eligibleCountFor(statusFilter: StatusFilter, total: number, progress: PackProgress): number {
+  if (statusFilter === "incorrect") return progress.incorrect;
+  if (statusFilter === "unanswered") return progress.unanswered > 0 ? progress.unanswered : total;
+  return total;
+}
+
+export default function PackDetailClient({ packKey }: { packKey: string }) {
+  const router = useRouter();
+  const { logout } = useAuth();
+  const { user, isHydrated } = useRequireAuth();
+  const { t } = useLanguage();
+
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("unanswered");
+  const [questionTypes, setQuestionTypes] = useState<QuestionType[]>(["QCS", "QCM"]);
+  const [sittingFaculties, setSittingFaculties] = useState<string[]>([]);
+  const [periods, setPeriods] = useState<string[]>([]);
+  const [examYears, setExamYears] = useState<number[]>([]);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [sessionSize, setSessionSize] = useState<number>(40);
+  const [search, setSearch] = useState("");
+  const [expandedCategories, setExpandedCategories] = useState<string[]>([]);
+
+  const [startingKey, setStartingKey] = useState<string | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [quotaKey, setQuotaKey] = useState(0);
+
+  const entitlements = useApiResource<Entitlements>(
+    isHydrated && user ? `/subscriptions/me/entitlements?_k=${quotaKey}` : null
+  );
+
+  const packQuery = useMemo(() => {
+    const params = new URLSearchParams();
+    for (const type of questionTypes) params.append("types", type);
+    for (const fac of sittingFaculties) params.append("sittingFaculties", fac);
+    for (const period of periods) params.append("periods", period);
+    if (examYears.length > 0) params.append("examYears", examYears.join(","));
+    params.append("_k", String(quotaKey));
+    return params.toString();
+  }, [questionTypes, sittingFaculties, periods, examYears, quotaKey]);
+
+  const packRes = useApiResource<{ pack: PackDetail }>(
+    isHydrated && user ? `/packs/${encodeURIComponent(packKey)}?${packQuery}` : null
+  );
+  const pack = packRes.data?.pack ?? null;
+
+  function handleLogout() {
+    logout();
+    router.push("/login");
+  }
+
+  const packTitle = useMemo(() => {
+    if (!pack) return "";
+    if (pack.kind === "externat" && pack.yearNumber && EXTERNAT_TITLE_KEYS[pack.yearNumber]) {
+      return t(EXTERNAT_TITLE_KEYS[pack.yearNumber]);
+    }
+    if (pack.packKey === "residanat-national") {
+      return t("packs.residanatNational");
+    }
+    return t("packs.residanatFaculty", {
+      faculty: pack.shortFacultyName ?? pack.facultyName ?? "",
+    });
+  }, [pack, t]);
+
+  const typeCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const entry of pack?.byType ?? []) {
+      map.set(entry.type, entry.count);
+    }
+    return map;
+  }, [pack]);
+  const hasQroc = (typeCountMap.get("QROC") ?? 0) > 0;
+
+  const isUnlimited =
+    !entitlements.data ||
+    entitlements.data.dailyQuestions.isUnlimited === true ||
+    entitlements.data.premium?.unrestricted === true ||
+    entitlements.data.premium?.allResidanatFaculties === true ||
+    (entitlements.data.premium?.facultyId != null &&
+      pack?.facultyId != null &&
+      pack.facultyId === entitlements.data.premium.facultyId);
+
+  const maxQuota = isUnlimited
+    ? 5000
+    : Math.max(0, entitlements.data?.dailyQuestions.remaining ?? 20);
+
+  const activeExtraFiltersCount =
+    sittingFaculties.length +
+    periods.length +
+    (examYears.length > 0 ? 1 : 0) +
+    (questionTypes.length !== 2 || !questionTypes.includes("QCS") || !questionTypes.includes("QCM") ? 1 : 0);
+
+  const filteredModules = useMemo(() => {
+    if (!pack) return [];
+    const needle = search.trim().toLowerCase();
+    return pack.modules
+      .map((mod) => {
+        if (!needle) return { mod, matchingCours: mod.cours, forceExpand: false };
+        const catMatches = mod.category.toLowerCase().includes(needle);
+        const matchingCours = catMatches
+          ? mod.cours
+          : mod.cours.filter((c) => c.subcategory.toLowerCase().includes(needle));
+        if (!catMatches && matchingCours.length === 0) return null;
+        return { mod, matchingCours, forceExpand: !catMatches && matchingCours.length > 0 };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+  }, [pack, search]);
+
+  async function launchPackSession(opts: {
+    targetKey: string;
+    category?: string;
+    subcategory?: string;
+    total: number;
+    progress: PackProgress;
+  }) {
+    if (!pack || startingKey !== null) return;
+    const useOnlyIncorrect = statusFilter === "incorrect";
+    const useOnlyUnanswered = statusFilter === "unanswered" && opts.progress.unanswered > 0;
+    const poolCount = eligibleCountFor(statusFilter, opts.total, opts.progress);
+    if (poolCount <= 0) return;
+
+    const effectiveCap = isUnlimited ? sessionSize : Math.min(sessionSize, Math.max(1, maxQuota));
+    const size = Math.max(1, Math.min(effectiveCap, poolCount));
+
+    const nameParts = [packTitle, opts.category, opts.subcategory].filter(Boolean);
+    setStartingKey(opts.targetKey);
+    setStartError(null);
+
+    try {
+      const { session } = await apiFetch<{ session: { id: string } }>("/sessions", {
+        method: "POST",
+        body: JSON.stringify({
+          name: nameParts.join(" · "),
+          mode: "practice",
+          yearLabel: pack.yearLabel,
+          ...(pack.facultyId ? { facultyIds: [pack.facultyId] } : {}),
+          ...(pack.kind === "externat" && sittingFaculties.length > 0 ? { sittingFaculties } : {}),
+          ...(pack.kind === "residanat" && periods.length > 0 ? { periods } : {}),
+          ...(examYears.length > 0 ? { examYears } : {}),
+          ...(opts.category ? { categories: [opts.category] } : {}),
+          ...(opts.subcategory ? { subcategories: [opts.subcategory] } : {}),
+          questionTypes,
+          size,
+          ...(useOnlyUnanswered ? { onlyUnanswered: true } : {}),
+          ...(useOnlyIncorrect ? { onlyIncorrect: true } : {}),
+        }),
+      });
+      router.push(`/sessions/${session.id}`);
+    } catch (err) {
+      if (isDailyLimitError(err)) {
+        setStartError(t("quota.reachedDesc"));
+        setQuotaKey((k) => k + 1);
+      } else {
+        setStartError(err instanceof ApiError ? err.message : t("qcmBuilder.startError"));
+      }
+      setStartingKey(null);
+    }
+  }
+
+  const packPct =
+    pack && pack.totalQuestions > 0
+      ? Math.min(100, Math.round((pack.progress.resolved / pack.totalQuestions) * 100))
+      : 0;
+  const heroPoolCount = pack ? eligibleCountFor(statusFilter, pack.totalQuestions, pack.progress) : 0;
+  const heroLaunchCount = Math.min(
+    heroPoolCount,
+    isUnlimited ? sessionSize : Math.min(sessionSize, Math.max(1, maxQuota))
+  );
+  const canLaunchHero =
+    !!pack &&
+    startingKey === null &&
+    heroPoolCount > 0 &&
+    (isUnlimited || maxQuota > 0);
+
+  return (
+    <PageShell
+      user={user}
+      isHydrated={isHydrated}
+      onLogout={handleLogout}
+      width="content"
+      back={{ href: "/qcm", label: t("packs.backToPacks") }}
+      title={packTitle || t("qcm.tabPacks")}
+    >
+      {() => (
+        <>
+          <DailyQuestionsBanner refreshKey={quotaKey} className="mt-section-gap" />
+          <RewardedQcmAdCard
+            refreshKey={quotaKey}
+            onRewarded={() => setQuotaKey((k) => k + 1)}
+            className="mt-3"
+          />
+
+          {packRes.isLoading && !pack ? (
+            <div className="mt-section-gap flex flex-col gap-3" aria-busy="true">
+              <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
+              <LoadingSkeleton className="h-24 w-full rounded-card" />
+              <LoadingSkeleton className="h-24 w-full rounded-card" />
+            </div>
+          ) : null}
+
+          {packRes.error ? (
+            <ErrorState className="mt-section-gap" message={packRes.error} onRetry={packRes.refetch} />
+          ) : null}
+
+          {pack ? (
+            <div className="mt-section-gap flex flex-col gap-4">
+              {/* PACK HERO PROGRESS + CONTINUER CTA */}
+              <Card className="border-border-strong bg-surface-1">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 text-meta text-text-secondary">
+                      <span className="rounded-pill bg-surface-2 px-2.5 py-0.5 font-semibold tabular-nums text-text-primary">
+                        {t("packs.totalQcm", { count: pack.totalQuestions.toLocaleString() })}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        {t(pack.kind === "residanat" ? "packs.specialtiesCount" : "packs.modulesCount", {
+                          count: pack.modules.length,
+                        })}
+                      </span>
+                      {pack.progress.accuracy !== null ? (
+                        <>
+                          <span>·</span>
+                          <span className="font-semibold text-accent-soft tabular-nums">
+                            {t("packs.progressAccuracy", { pct: pack.progress.accuracy })}
+                          </span>
+                        </>
+                      ) : null}
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-between gap-2 text-meta font-medium text-text-primary tabular-nums">
+                      <span>
+                        {t("packs.progressSolved", {
+                          resolved: pack.progress.resolved.toLocaleString(),
+                          total: pack.totalQuestions.toLocaleString(),
+                        })}
+                      </span>
+                      <span>{packPct} %</span>
+                    </div>
+                    <div className="mt-1.5 h-2.5 overflow-hidden rounded-pill bg-surface-3" aria-hidden>
+                      <div
+                        className={cx(
+                          "h-full rounded-pill transition-all duration-300",
+                          pack.kind === "residanat" ? "bg-accent-secondary" : "bg-accent-qcm"
+                        )}
+                        style={{ width: `${packPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <Button
+                    type="button"
+                    disabled={!canLaunchHero}
+                    onClick={() =>
+                      launchPackSession({
+                        targetKey: "__pack__",
+                        total: pack.totalQuestions,
+                        progress: pack.progress,
+                      })
+                    }
+                    className="w-full shrink-0 rounded-pill px-6 sm:w-auto"
+                  >
+                    {startingKey === "__pack__"
+                      ? t("packs.starting")
+                      : statusFilter === "incorrect"
+                        ? t("packs.reviewErrorsCta", { count: heroLaunchCount })
+                        : statusFilter === "unanswered" && pack.progress.unanswered > 0
+                          ? t("packs.continueCta", { count: heroLaunchCount })
+                          : t("packs.restartAllCta", { count: heroLaunchCount })}
+                  </Button>
+                </div>
+
+                {statusFilter === "unanswered" &&
+                pack.totalQuestions > 0 &&
+                pack.progress.unanswered === 0 ? (
+                  <p className="mt-3 text-meta text-success">{t("packs.allSolvedNotice")}</p>
+                ) : null}
+                {statusFilter === "incorrect" && pack.progress.incorrect === 0 ? (
+                  <p className="mt-3 text-meta text-text-secondary">{t("packs.noIncorrectYet")}</p>
+                ) : null}
+              </Card>
+
+              {/* STATUS FILTER PILLS + LIVE PER-TYPE CHIPS */}
+              <section className="flex flex-col gap-3 rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
+                <div
+                  role="group"
+                  aria-label={t("packs.filterStatusAria")}
+                  className="flex flex-wrap gap-2"
+                >
+                  <Pill
+                    selected={statusFilter === "unanswered"}
+                    onClick={() => setStatusFilter("unanswered")}
+                    disabled={startingKey !== null}
+                  >
+                    {t("packs.filterUnanswered", {
+                      count: pack.progress.unanswered.toLocaleString(),
+                    })}
+                  </Pill>
+                  <Pill
+                    selected={statusFilter === "all"}
+                    onClick={() => setStatusFilter("all")}
+                    disabled={startingKey !== null}
+                  >
+                    {t("packs.filterAll", {
+                      count: pack.totalQuestions.toLocaleString(),
+                    })}
+                  </Pill>
+                  <Pill
+                    selected={statusFilter === "incorrect"}
+                    onClick={() => setStatusFilter("incorrect")}
+                    disabled={startingKey !== null}
+                  >
+                    {t("packs.filterIncorrect", {
+                      count: pack.progress.incorrect.toLocaleString(),
+                    })}
+                  </Pill>
+                </div>
+
+                {/* Live QCS / QCM / QROC chips with exact counts */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                  <div className="flex flex-wrap gap-2">
+                    {TYPE_OPTIONS.filter((opt) => opt.value !== "QROC" || hasQroc).map((opt) => (
+                      <Pill
+                        key={opt.value}
+                        selected={questionTypes.includes(opt.value)}
+                        title={t(opt.labelKey)}
+                        count={typeCountMap.get(opt.value) ?? 0}
+                        onClick={() => {
+                          const next = toggle(questionTypes, opt.value);
+                          if (next.length > 0) setQuestionTypes(next);
+                        }}
+                        disabled={startingKey !== null}
+                      >
+                        {opt.value}
+                      </Pill>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    aria-expanded={filtersOpen}
+                    onClick={() => setFiltersOpen((prev) => !prev)}
+                    className="inline-flex min-h-touch-target items-center gap-1.5 rounded-pill border border-border bg-surface-2 px-3 text-meta font-semibold text-text-secondary transition hover:bg-surface-3 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  >
+                    <Icon name="settings" size={16} />
+                    <span>{t("packs.filtersToggle")}</span>
+                    {activeExtraFiltersCount > 0 ? (
+                      <span className="rounded-pill bg-accent-qcm/20 px-1.5 py-0.5 text-caption font-semibold text-accent-soft">
+                        {t("packs.filtersActiveCount", { count: activeExtraFiltersCount })}
+                      </span>
+                    ) : null}
+                  </button>
+                </div>
+
+                {filtersOpen ? (
+                  <div className="flex flex-col gap-4 border-t border-border pt-3">
+                    {/* Externat sitting faculty chips (including National / Non précisée) */}
+                    {pack.kind === "externat" && pack.bySittingFaculty.length > 0 ? (
+                      <fieldset>
+                        <legend className="mb-2 text-meta font-medium text-text-secondary">
+                          {t("rb.sittingFacultyLabel")}
+                        </legend>
+                        <div className="flex flex-wrap gap-2">
+                          <Pill
+                            selected={sittingFaculties.length === 0}
+                            onClick={() => setSittingFaculties([])}
+                            disabled={startingKey !== null}
+                          >
+                            {t("rb.allFaculties")}
+                          </Pill>
+                          {pack.bySittingFaculty.map((entry) => (
+                            <Pill
+                              key={entry.faculty}
+                              selected={sittingFaculties.includes(entry.faculty)}
+                              count={entry.count}
+                              onClick={() => setSittingFaculties(toggle(sittingFaculties, entry.faculty))}
+                              disabled={startingKey !== null}
+                            >
+                              {entry.faculty === UNSPECIFIED_SITTING_FACULTY
+                                ? t("rb.facultyUnspecified")
+                                : entry.faculty}
+                            </Pill>
+                          ))}
+                        </div>
+                      </fieldset>
+                    ) : null}
+
+                    {/* Résidanat Épreuve chips */}
+                    {pack.kind === "residanat" && pack.byPeriod.length > 0 ? (
+                      <fieldset>
+                        <legend className="mb-2 text-meta font-medium text-text-secondary">
+                          {t("rb.stepPaper")}
+                        </legend>
+                        <div className="flex flex-wrap gap-2">
+                          <Pill
+                            selected={periods.length === 0}
+                            onClick={() => setPeriods([])}
+                            disabled={startingKey !== null}
+                          >
+                            {t("rb.allPaper")}
+                          </Pill>
+                          {pack.byPeriod.map((entry) => (
+                            <Pill
+                              key={entry.period}
+                              selected={periods.includes(entry.period)}
+                              count={entry.count}
+                              onClick={() => setPeriods(toggle(periods, entry.period))}
+                              disabled={startingKey !== null}
+                            >
+                              {entry.period}
+                            </Pill>
+                          ))}
+                        </div>
+                      </fieldset>
+                    ) : null}
+
+                    {/* Exam Year chips */}
+                    {pack.byExamYear.length > 0 ? (
+                      <fieldset>
+                        <legend className="mb-2 text-meta font-medium text-text-secondary">
+                          {t("rb.examYearLabel")}
+                        </legend>
+                        <div className="flex flex-wrap gap-2">
+                          <Pill
+                            selected={examYears.length === 0}
+                            onClick={() => setExamYears([])}
+                            disabled={startingKey !== null}
+                          >
+                            {t("rb.allYears")}
+                          </Pill>
+                          {pack.byExamYear.map((entry) => (
+                            <Pill
+                              key={entry.examYear}
+                              selected={examYears.includes(entry.examYear)}
+                              count={entry.count}
+                              onClick={() => setExamYears(toggle(examYears, entry.examYear))}
+                              disabled={startingKey !== null}
+                            >
+                              {entry.examYear}
+                            </Pill>
+                          ))}
+                        </div>
+                      </fieldset>
+                    ) : null}
+
+                    {/* Session size preset */}
+                    <fieldset>
+                      <legend className="mb-2 text-meta font-medium text-text-secondary">
+                        {t("packs.sessionSizeLabel")}
+                      </legend>
+                      <div className="flex flex-wrap gap-2">
+                        {SESSION_SIZE_PRESETS.map((preset) => (
+                          <Pill
+                            key={preset}
+                            selected={sessionSize === preset}
+                            onClick={() => setSessionSize(preset)}
+                            disabled={startingKey !== null || (!isUnlimited && preset > Math.max(20, maxQuota))}
+                          >
+                            {preset}
+                          </Pill>
+                        ))}
+                      </div>
+                    </fieldset>
+                  </div>
+                ) : null}
+              </section>
+
+              {entitlements.data && !isUnlimited && maxQuota === 0 ? (
+                <p className="rounded-panel border border-danger/40 bg-danger/10 px-3 py-2 text-meta text-danger">
+                  {t("qcmBuilder.quotaZeroNote")}{" "}
+                  <Link href="/offres" className="font-semibold underline">
+                    {t("qcmBuilder.quotaUpgradeLink")}
+                  </Link>
+                </p>
+              ) : null}
+
+              {startError ? <ErrorState message={startError} /> : null}
+
+              {/* MODULE / COURS SEARCH */}
+              <Input
+                id="pack-module-search"
+                label={t(pack.kind === "residanat" ? "rb.stepSpecialties" : "rb.stepModules")}
+                placeholder={t("packs.searchModulePh")}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+
+              {/* EXPANDABLE MODULE -> COURS LIST */}
+              {filteredModules.length === 0 ? (
+                <Card>
+                  <p className="text-body text-text-secondary">{t("packs.emptyModules")}</p>
+                </Card>
+              ) : (
+                <ul className="flex flex-col gap-3">
+                  {filteredModules.map(({ mod, matchingCours, forceExpand }) => {
+                    const expanded = forceExpand || expandedCategories.includes(mod.category);
+                    const modPct =
+                      mod.total > 0
+                        ? Math.min(100, Math.round((mod.progress.resolved / mod.total) * 100))
+                        : 0;
+                    const modPool = eligibleCountFor(statusFilter, mod.total, mod.progress);
+                    const modTargetKey = `mod:${mod.category}`;
+                    const modDone = mod.total > 0 && mod.progress.unanswered === 0;
+
+                    return (
+                      <li
+                        key={mod.category}
+                        className="rounded-card border border-border bg-surface-1 shadow-card"
+                      >
+                        <div className="flex items-center justify-between gap-2 p-card-padding">
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            onClick={() =>
+                              setExpandedCategories((prev) => toggle(prev, mod.category))
+                            }
+                            className="flex min-h-touch-target min-w-0 flex-1 items-start gap-2.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                          >
+                            <span className="mt-1 shrink-0 text-text-secondary" aria-hidden>
+                              <Icon name={expanded ? "chevronDown" : "chevronRight"} size={18} />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="truncate font-display text-body font-semibold text-text-primary">
+                                  {mod.category}
+                                </span>
+                                {modDone ? (
+                                  <span className="rounded-pill bg-success/15 px-2 py-0.5 text-caption font-semibold text-success">
+                                    {t("packs.completedBadge")}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-text-secondary tabular-nums">
+                                <span>
+                                  {t(
+                                    mod.cours.length === 1
+                                      ? "packs.coursCountOne"
+                                      : "packs.coursCountMany",
+                                    { count: mod.cours.length }
+                                  )}
+                                </span>
+                                <span aria-hidden>·</span>
+                                <span>
+                                  {t("packs.progressSolved", {
+                                    resolved: mod.progress.resolved.toLocaleString(),
+                                    total: mod.total.toLocaleString(),
+                                  })}
+                                </span>
+                                {mod.progress.accuracy !== null ? (
+                                  <>
+                                    <span aria-hidden>·</span>
+                                    <span className="text-accent-soft">
+                                      {mod.progress.accuracy} %
+                                    </span>
+                                  </>
+                                ) : null}
+                              </div>
+                              <div
+                                className="mt-2 h-1.5 overflow-hidden rounded-pill bg-surface-3"
+                                aria-hidden
+                              >
+                                <div
+                                  className={cx(
+                                    "h-full rounded-pill transition-all duration-300",
+                                    pack.kind === "residanat" ? "bg-accent-secondary" : "bg-accent-qcm"
+                                  )}
+                                  style={{ width: `${modPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          </button>
+
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={modDone && statusFilter === "unanswered" ? "outline" : "primary"}
+                            disabled={
+                              startingKey !== null ||
+                              modPool <= 0 ||
+                              (!isUnlimited && maxQuota <= 0)
+                            }
+                            onClick={() =>
+                              launchPackSession({
+                                targetKey: modTargetKey,
+                                category: mod.category,
+                                total: mod.total,
+                                progress: mod.progress,
+                              })
+                            }
+                            className="shrink-0 rounded-pill"
+                          >
+                            {startingKey === modTargetKey
+                              ? t("packs.starting")
+                              : t("packs.startModule")}
+                          </Button>
+                        </div>
+
+                        {expanded ? (
+                          <ul className="flex flex-col divide-y divide-border border-t border-border bg-surface-2/40">
+                            {matchingCours.map((c) => {
+                              const cPct =
+                                c.total > 0
+                                  ? Math.min(100, Math.round((c.progress.resolved / c.total) * 100))
+                                  : 0;
+                              const cPool = eligibleCountFor(statusFilter, c.total, c.progress);
+                              const cTargetKey = `cours:${mod.category}||${c.subcategory}`;
+                              return (
+                                <li
+                                  key={c.subcategory}
+                                  className="flex items-center justify-between gap-2 px-card-padding py-2.5"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-meta font-medium text-text-primary">
+                                      {c.subcategory}
+                                    </p>
+                                    <div className="mt-1 flex flex-wrap items-center gap-2 text-caption text-text-secondary tabular-nums">
+                                      <span>
+                                        {c.progress.resolved.toLocaleString()} /{" "}
+                                        {c.total.toLocaleString()}
+                                      </span>
+                                      {c.progress.accuracy !== null ? (
+                                        <>
+                                          <span aria-hidden>·</span>
+                                          <span className="text-accent-soft">
+                                            {c.progress.accuracy} %
+                                          </span>
+                                        </>
+                                      ) : null}
+                                    </div>
+                                    <div
+                                      className="mt-1.5 h-1 max-w-xs overflow-hidden rounded-pill bg-surface-3"
+                                      aria-hidden
+                                    >
+                                      <div
+                                        className={cx(
+                                          "h-full rounded-pill",
+                                          pack.kind === "residanat"
+                                            ? "bg-accent-secondary"
+                                            : "bg-accent-qcm"
+                                        )}
+                                        style={{ width: `${cPct}%` }}
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={
+                                      startingKey !== null ||
+                                      cPool <= 0 ||
+                                      (!isUnlimited && maxQuota <= 0)
+                                    }
+                                    onClick={() =>
+                                      launchPackSession({
+                                        targetKey: cTargetKey,
+                                        category: mod.category,
+                                        subcategory: c.subcategory,
+                                        total: c.total,
+                                        progress: c.progress,
+                                      })
+                                    }
+                                    className="shrink-0 rounded-pill"
+                                  >
+                                    {startingKey === cTargetKey
+                                      ? t("packs.starting")
+                                      : t("packs.startCours")}
+                                  </Button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          ) : null}
+        </>
+      )}
+    </PageShell>
+  );
+}

@@ -36,6 +36,7 @@ import aiRoutes from "./ai.routes";
 import walletRoutes from "./wallet.routes";
 import searchRoutes from "./search.routes";
 import adsRoutes from "./ads.routes";
+import packsRoutes from "./packs.routes";
 
 // Mounts every implemented route group under /api.
 //
@@ -108,5 +109,6 @@ router.use("/ai", aiRoutes);
 router.use("/wallet", walletRoutes);
 router.use("/search", searchRoutes);
 router.use("/ads", adsRoutes);
+router.use("/packs", packsRoutes);
 
 export default router;

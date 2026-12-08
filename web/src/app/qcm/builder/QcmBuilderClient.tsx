@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
@@ -125,6 +126,23 @@ export default function QcmBuilderClient({ initialMode = "practice" }: QcmBuilde
     >
       {(authed) => (
         <>
+          <nav
+            aria-label={t("qcm.viewAria")}
+            className="mt-section-gap grid max-w-md grid-cols-2 gap-1 rounded-pill border border-border bg-surface-2 p-1"
+          >
+            <Link
+              href="/qcm"
+              className="inline-flex min-h-touch-target items-center justify-center truncate rounded-pill px-4 text-body font-semibold text-text-secondary transition hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            >
+              {t("qcm.tabPacks")}
+            </Link>
+            <span
+              aria-current="page"
+              className="inline-flex min-h-touch-target items-center justify-center truncate rounded-pill bg-accent-qcm px-4 text-body font-semibold text-white shadow-glow-qcm"
+            >
+              {t("qcm.tabCustom")}
+            </span>
+          </nav>
           <DailyQuestionsBanner refreshKey={quotaKey} className="mt-section-gap" />
           <RewardedQcmAdCard
             refreshKey={quotaKey}

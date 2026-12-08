@@ -10,7 +10,14 @@ import { Button } from "@/components/Button";
 import { ErrorState } from "@/components/ErrorState";
 import { Input, Select } from "@/components/Field";
 import { Icon } from "@/components/Icon";
-import type { Entitlements, Faculty, QuestionCountsResponse, QuestionType, Year } from "@/lib/types";
+import {
+  UNSPECIFIED_SITTING_FACULTY,
+  type Entitlements,
+  type Faculty,
+  type QuestionCountsResponse,
+  type QuestionType,
+  type Year,
+} from "@/lib/types";
 
 export type ResultSort = "by_year" | "by_course" | "random";
 
@@ -125,18 +132,21 @@ function Chip({
   onClick,
   disabled,
   count,
+  title,
   children,
 }: {
   selected: boolean;
   onClick: () => void;
   disabled?: boolean;
   count?: number;
+  title?: string;
   children: ReactNode;
 }) {
   return (
     <button
       type="button"
       aria-pressed={selected}
+      title={title}
       onClick={onClick}
       disabled={disabled}
       className={cx(
@@ -154,7 +164,7 @@ function Chip({
             selected ? "bg-white/20 text-white" : "bg-surface-3 text-text-secondary"
           )}
         >
-          {count}
+          {count.toLocaleString()}
         </span>
       ) : null}
     </button>
@@ -312,10 +322,14 @@ export function SessionBuilder({
 
   const counts = useApiResource<QuestionCountsResponse>(`/questions/counts?${debouncedQuery}`);
   const data = counts.data;
-  const qrocCounts = useApiResource<QuestionCountsResponse>(
-    `/questions/counts?yearLabel=${encodeURIComponent(yearLabel)}&types=QROC`
-  );
-  const hasQrocInBank = (qrocCounts.data?.total ?? 1) > 0;
+  const typeCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const entry of data?.byType ?? []) {
+      map.set(entry.type, entry.count);
+    }
+    return map;
+  }, [data]);
+  const hasQrocInBank = data?.byType ? (typeCountMap.get("QROC") ?? 0) > 0 : true;
 
   const facultyById = useMemo(
     () => new Map((faculties.data?.faculties ?? []).map((faculty) => [faculty.id, faculty])),
@@ -447,7 +461,9 @@ export function SessionBuilder({
         })
         .filter(Boolean)
         .join(" + ")
-    : sittingFaculties.join(" + ");
+    : sittingFaculties
+        .map((fac) => (fac === UNSPECIFIED_SITTING_FACULTY ? t("rb.facultyUnspecified") : fac))
+        .join(" + ");
 
   const modulesPreview =
     categories.length === 1
@@ -547,7 +563,7 @@ export function SessionBuilder({
                   selected ? "bg-white/20 text-white" : "bg-surface-3 text-text-secondary"
                 )}
               >
-                {entry.count}
+                {entry.count.toLocaleString()}
               </span>
             </button>
           );
@@ -821,6 +837,32 @@ export function SessionBuilder({
         </>
       )}
 
+      {/* Transparent per-type chips (always visible so students see exact QCS / QCM / QROC breakdown) */}
+      <section className="rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-meta font-semibold uppercase tracking-wide text-text-secondary">
+            {t("rb.types")}
+          </span>
+          <div className="flex flex-wrap gap-2">
+            {TYPE_OPTIONS.filter((opt) => opt.value !== "QROC" || hasQrocInBank).map((opt) => (
+              <Chip
+                key={opt.value}
+                selected={questionTypes.includes(opt.value)}
+                title={t(opt.labelKey)}
+                count={data?.byType ? (typeCountMap.get(opt.value) ?? 0) : undefined}
+                onClick={() => {
+                  const next = toggle(questionTypes, opt.value);
+                  if (next.length > 0) setQuestionTypes(next);
+                }}
+                disabled={isStarting}
+              >
+                {opt.value}
+              </Chip>
+            ))}
+          </div>
+        </div>
+      </section>
+
       {/* COLLAPSIBLE ADVANCED FILTERS & SETTINGS ACCORDION */}
       <section className="rounded-card border border-border bg-surface-1 shadow-card">
         <button
@@ -867,7 +909,9 @@ export function SessionBuilder({
                       count={entry.count}
                       disabled={isStarting}
                     >
-                      {entry.faculty}
+                      {entry.faculty === UNSPECIFIED_SITTING_FACULTY
+                        ? t("rb.facultyUnspecified")
+                        : entry.faculty}
                     </Chip>
                   ))}
                 </div>
@@ -908,6 +952,7 @@ export function SessionBuilder({
                   <Chip
                     key={opt.value}
                     selected={questionTypes.includes(opt.value)}
+                    count={data?.byType ? (typeCountMap.get(opt.value) ?? 0) : undefined}
                     onClick={() => {
                       const next = toggle(questionTypes, opt.value);
                       if (next.length > 0) setQuestionTypes(next);

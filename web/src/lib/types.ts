@@ -74,6 +74,71 @@ export interface QuestionCountsResponse {
   byFaculty?: Array<{ facultyId: string; count: number }>;
   /** Externat sitting-faculty chips extracted from sittingLabel (largest first). */
   bySittingFaculty?: Array<{ faculty: string; count: number }>;
+  /** Per-question-type breakdown (type filter excluded) for transparent QCS/QCM/QROC chips. */
+  byType?: Array<{ type: QuestionType | string; count: number }>;
+}
+
+/** Sentinel value representing Externat questions without a specific faculty prefix. */
+export const UNSPECIFIED_SITTING_FACULTY = "__UNSPECIFIED__";
+
+/** Personal student progress rollup on a Pack, Module, or Cours. */
+export interface PackProgress {
+  resolved: number;
+  correct: number;
+  incorrect: number;
+  unanswered: number;
+  accuracy: number | null;
+}
+
+/** GET /api/packs — single catalog card entry. */
+export interface PackSummary {
+  packKey: string;
+  kind: "externat" | "residanat";
+  yearLabel: string;
+  yearNumber: number | null;
+  facultyId: string | null;
+  facultySlug: string | null;
+  facultyName: string | null;
+  shortFacultyName: string | null;
+  totalQuestions: number;
+  byType: { QCS: number; QCM: number; QROC: number };
+  moduleCount: number;
+  minExamYear: number | null;
+  maxExamYear: number | null;
+  examYearCount: number;
+  progress: PackProgress;
+}
+
+export interface PackCoursEntry {
+  subcategory: string;
+  total: number;
+  progress: PackProgress;
+}
+
+export interface PackModuleEntry {
+  category: string;
+  total: number;
+  progress: PackProgress;
+  cours: PackCoursEntry[];
+}
+
+/** GET /api/packs/:packKey — single pack drill-down with module -> cours tree & live facets. */
+export interface PackDetail {
+  packKey: string;
+  kind: "externat" | "residanat";
+  yearLabel: string;
+  yearNumber: number | null;
+  facultyId: string | null;
+  facultySlug: string | null;
+  facultyName: string | null;
+  shortFacultyName: string | null;
+  totalQuestions: number;
+  progress: PackProgress;
+  byType: Array<{ type: string; count: number }>;
+  bySittingFaculty: Array<{ faculty: string; count: number }>;
+  byPeriod: Array<{ period: string; count: number }>;
+  byExamYear: Array<{ examYear: number; count: number }>;
+  modules: PackModuleEntry[];
 }
 
 export interface LessonSummary {
@@ -128,7 +193,7 @@ export interface SessionQuestionEntry {
     /** P5 player chips (Phase 1 sitting taxonomy; paper-number suffixes fit sittingLabel). */
     examYear: number | null;
     sittingLabel: string | null;
-    /** Résidanat facets (hb-db/MBset parity, null until imported). */
+    /** Specialty, cours, and épreuve facets. */
     category?: string | null;
     subcategory?: string | null;
     period?: string | null;

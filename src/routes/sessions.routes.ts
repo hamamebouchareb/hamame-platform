@@ -133,8 +133,7 @@ function loadSessionWithQuestions(sessionId: string) {
               bodyRichtext: true,
               // P5 player chips: unit/module labels + sitting metadata. No new
               // schema — examYear/sittingLabel came from Phase 1; the paper-number
-              // suffix MedSparkDZ shows (e.g. "2019 EMD N°1") already fits the
-              // free-text sittingLabel field.
+              // suffix (e.g. "2019 EMD N°1") already fits the free-text sittingLabel field.
               examYear: true,
               sittingLabel: true,
               category: true,
@@ -176,8 +175,8 @@ function reorderOptions<T extends { id: string }>(options: T[], optionOrder: Pri
 }
 
 function formatSessionForResponse(session: SessionWithQuestions) {
-  // Derived creation-config echo ("repeat my last quiz" — MBset-inspired parity,
-  // no schema change): mode/timeLimit/resultSort/showStats are stored columns;
+  // Derived creation-config echo ("repeat my last quiz", no schema change):
+  // mode/timeLimit/resultSort/showStats are stored columns;
   // scope is reconstructed from the questions actually SERVED, not the original
   // request filters — so an empty-pool session echoes empty arrays, and a session
   // built from moduleIds A+B that only drew from A echoes [A] (what was real).
@@ -235,7 +234,7 @@ function formatSessionForResponse(session: SessionWithQuestions) {
 
 // POST /api/sessions — create session (mode, filters, size), FR-15/16.
 //
-// Contract extras (FR-15/16, MedSparkDZ audit):
+// Contract extras (FR-15/16):
 //   sort      — 'random' (default, BR-4) | 'by_year' | 'by_course'. Ordering applies to
 //               the SELECTED pool only: candidates are shuffled first, then grouped by
 //               curriculum key (year order_index; +module order_index for by_course),
@@ -267,7 +266,7 @@ const createSessionSchema = z.object({
   sittingLabel: z.string().min(1).max(120).optional(),
   sittingFaculties: z.array(z.string().min(1).max(120)).max(50).optional(),
   yearLabel: z.string().min(1).max(60).optional(),
-  // Résidanat facets (hb-db/MBset parity, migration 20261106000000).
+  // Specialty/topic/paper facets (migration 20261106000000).
   // Singular + plural both accepted; singular wins inside buildQuestionWhere.
   category: z.string().min(1).max(120).optional(),
   categories: z.array(z.string().min(1).max(120)).optional(),
@@ -275,6 +274,10 @@ const createSessionSchema = z.object({
   subcategories: z.array(z.string().min(1).max(120)).optional(),
   period: z.string().min(1).max(120).optional(),
   periods: z.array(z.string().min(1).max(120)).optional(),
+  // Pack quick-filters: draw only questions the user has not answered yet, or
+  // only questions whose newest attempt by this user was graded incorrect.
+  onlyUnanswered: z.boolean().optional().default(false),
+  onlyIncorrect: z.boolean().optional().default(false),
   size: z.number().int().min(1).max(5000),
   isOfficialMock: z.boolean().optional().default(false),
   timeLimitSeconds: z.number().int().min(1).optional(),
@@ -314,6 +317,8 @@ export interface BuildSessionParams {
   subcategories?: string[];
   period?: string;
   periods?: string[];
+  onlyUnanswered?: boolean;
+  onlyIncorrect?: boolean;
   size: number;
   isOfficialMock?: boolean;
   timeLimitSeconds?: number;
@@ -350,6 +355,8 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     subcategories,
     period,
     periods,
+    onlyUnanswered = false,
+    onlyIncorrect = false,
     size,
     isOfficialMock = false,
     timeLimitSeconds,
@@ -409,7 +416,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
   // BR-4: question order is shuffled per attempt. Fetch every matching candidate id
   // (+ its option ids, needed for the option-order snapshot below), then shuffle and
   // cap at `size` in application code rather than relying on DB-level randomness.
-  const candidates = await prisma.question.findMany({
+  let candidates = await prisma.question.findMany({
     where,
     select: {
       id: true,
@@ -417,6 +424,34 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
       unit: { select: { module: { select: { yearId: true, year: { select: { label: true } } } } } },
     },
   });
+
+  if ((onlyUnanswered || onlyIncorrect) && candidates.length > 0) {
+    // Newest attempt per question for this user across all sessions.
+    const latestRows = await prisma.$queryRaw<{ question_id: string; is_correct: boolean | null }[]>`
+      SELECT DISTINCT ON (sq.question_id)
+        sq.question_id,
+        a.is_correct
+      FROM attempts a
+      INNER JOIN session_questions sq ON sq.id = a.session_question_id
+      INNER JOIN study_sessions s ON s.id = sq.session_id
+      WHERE s.user_id = ${userId}::uuid
+      ORDER BY sq.question_id, a.answered_at DESC`;
+    const answeredIds = new Set<string>();
+    const incorrectIds = new Set<string>();
+    for (const r of latestRows) {
+      answeredIds.add(r.question_id);
+      if (r.is_correct === false) incorrectIds.add(r.question_id);
+    }
+    if (onlyIncorrect) {
+      candidates = candidates.filter((c) => incorrectIds.has(c.id));
+    } else if (onlyUnanswered) {
+      candidates = candidates.filter((c) => !answeredIds.has(c.id));
+    }
+    if (candidates.length === 0) {
+      throw new ApiError(400, "NO_MATCHING_QUESTIONS", "Aucune question ne correspond à ce filtre.");
+    }
+  }
+
   const shuffled = shuffle(candidates);
 
   const premiumScope = enforceDailyLimit ? await resolvePremiumScope(prisma, userId) : null;
@@ -585,6 +620,8 @@ async function createSession(req: Request, res: Response, next: NextFunction) {
       subcategories: body.subcategories,
       period: body.period,
       periods: body.periods,
+      onlyUnanswered: body.onlyUnanswered,
+      onlyIncorrect: body.onlyIncorrect,
       size: body.size,
       isOfficialMock: body.isOfficialMock,
       timeLimitSeconds: body.timeLimitSeconds,
@@ -1133,9 +1170,8 @@ async function finalizeSession(req: Request, res: Response, next: NextFunction) 
       // Auto-enqueue on wrong answer (FR-26/27 spaced-repetition hook): any gradable
       // question answered incorrectly is queued for review, due immediately, provided
       // the user opted in via ReviewSettings.
-      // Additionally, a distinct Flashcard artifact is generated from each missed question
-      // (MBset gap analysis Section 4 — "auto-generates flashcards from missed
-      // questions"): the card is created from the question's body/explanation rich text
+      // Additionally, a distinct Flashcard artifact is generated from each missed question:
+      // the card is created from the question's body/explanation rich text
       // and enqueued into the SAME queue, so the student reviews a dedicated front/back
       // card rather than only re-facing the original question. Both enqueues share the
       // same idempotent engine; flashcards are deduped per (user, source question) so

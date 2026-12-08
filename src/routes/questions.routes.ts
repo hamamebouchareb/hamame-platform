@@ -7,7 +7,7 @@ import { optionalAuth, requireAuth } from "../middleware/auth";
 import { limitQuestionReads } from "../middleware/rateLimit";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { buildQuestionWhere } from "../lib/question-filters";
+import { buildQuestionWhere, UNSPECIFIED_SITTING_FACULTY } from "../lib/question-filters";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 
 // docs/hamame_api_contract.md — "Question Bank & Sessions" section (question-level
@@ -40,7 +40,7 @@ const listQuestionsQuerySchema = paginationQuery.extend({
   dateTo: z.coerce.date().optional(),
   examYear: z.coerce.number().int().min(1000).max(9999).optional(),
   sittingLabel: z.string().min(1).max(120).optional(),
-  // Résidanat facets (hb-db/MBset parity, migration 20261106000000).
+  // Specialty/topic/paper facets (migration 20261106000000).
   // Singular exact-match params for browse; facultyIds/ids are the plural exceptions.
   category: z.string().min(1).max(120).optional(),
   subcategory: z.string().min(1).max(120).optional(),
@@ -200,7 +200,7 @@ const countsQuerySchema = z.object({
   sittingLabel: z.string().min(1).max(120).optional(),
   sittingFaculties: facetArrayQueryParam,
   yearLabel: z.string().min(1).max(60).optional(),
-  // Résidanat facets (hb-db/MBset parity). Singular exact-match + plural
+  // Specialty/topic/paper facets. Singular exact-match + plural
   // multi-select; both accepted so chips (plural) and deep links (singular)
   // share one endpoint.
   category: z.string().min(1).max(120).optional(),
@@ -309,8 +309,10 @@ async function computeQuestionCounts(
   const isResidanatStage = !yearLabel || yearLabel === "Résidanat";
   const hasSpecialty = Boolean(category) || (categories?.length ?? 0) > 0;
 
-  // Base CTE predicates (shared by every facet branch — hits composite index
-  // questions(status, unit_id) and joins curriculum once in a single pass).
+  // Base CTE predicates (shared by every facet branch — hits partial covering index
+  // questions_approved_counts_covering_idx and joins curriculum once in a single pass).
+  // Note: `type` is kept inside `base` SELECT (not filtered in `baseClauses`) so we can
+  // compute live per-type counts (`byType`) in the exact same single-pass CTE!
   const baseClauses: Prisma.Sql[] = [
     Prisma.sql`q.status = 'approved'`,
     Prisma.sql`f.rollout_status IN ('beta', 'live')`,
@@ -320,8 +322,10 @@ async function computeQuestionCounts(
   ];
   if (yearLabel) baseClauses.push(Prisma.sql`y.label = ${yearLabel}`);
   if (yearId) baseClauses.push(Prisma.sql`y.id = ${yearId}::uuid`);
-  if (typeList && typeList.length > 0) baseClauses.push(Prisma.sql`q.type = ANY(${typeList}::text[])`);
   if (source) baseClauses.push(Prisma.sql`q.source = ${source}`);
+
+  const typeClause: Prisma.Sql | null =
+    typeList && typeList.length > 0 ? Prisma.sql`type = ANY(${typeList}::text[])` : null;
 
   // Reusable per-dimension predicates operating on the materialized `base` CTE.
   const facultyClause: Prisma.Sql | null = facultyId
@@ -358,8 +362,10 @@ async function computeQuestionCounts(
   const sittingFacClause: Prisma.Sql | null =
     sittingFaculties && sittingFaculties.length > 0
       ? Prisma.sql`(${Prisma.join(
-          sittingFaculties.map(
-            (fac) => Prisma.sql`(sitting_label = ${fac} OR sitting_label LIKE ${`${fac} %`})`
+          sittingFaculties.map((fac) =>
+            fac === UNSPECIFIED_SITTING_FACULTY
+              ? Prisma.sql`(sitting_label IS NULL OR btrim(sitting_label) = '' OR sitting_label = 'Externat' OR sitting_label LIKE 'Externat %' OR sitting_label = 'Résidanat' OR sitting_label LIKE 'Résidanat %')`
+              : Prisma.sql`(sitting_label = ${fac} OR sitting_label LIKE ${`${fac} %`})`
           ),
           " OR "
         )})`
@@ -384,6 +390,7 @@ async function computeQuestionCounts(
       : null;
 
   const filterWhere = (opts: {
+    skipType?: boolean;
     skipFaculty?: boolean;
     skipModule?: boolean;
     skipUnit?: boolean;
@@ -395,6 +402,7 @@ async function computeQuestionCounts(
     skipPeriod?: boolean;
   }): Prisma.Sql => {
     const list: Prisma.Sql[] = [];
+    if (!opts.skipType && typeClause) list.push(typeClause);
     if (!opts.skipFaculty && facultyClause) list.push(facultyClause);
     if (!opts.skipModule && moduleClause) list.push(moduleClause);
     if (!opts.skipUnit && unitClause) list.push(unitClause);
@@ -411,10 +419,12 @@ async function computeQuestionCounts(
   const branches: Prisma.Sql[] = [
     // 1. Live total
     Prisma.sql`SELECT 'total'::text AS kind, NULL::text AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({})}`,
+    // 1b. Per-type counts (excludes type selection so QCS/QCM/QROC chips always show live counts)
+    Prisma.sql`SELECT 'type'::text AS kind, type AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipType: true })} GROUP BY type`,
     // 2. Sittings list (excludes sitting scope so picked sittings stay visible)
     Prisma.sql`SELECT 'sitting'::text AS kind, sitting_label AS k1, NULL::text AS k2, exam_year AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipSitting: true })} AND (exam_year IS NOT NULL OR sitting_label IS NOT NULL) GROUP BY exam_year, sitting_label`,
-    // 2b. Externat sitting-faculty counts (excludes only sittingFaculties, respects examYears!)
-    Prisma.sql`SELECT 'sitting_faculty'::text AS kind, sitting_label AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipSittingFaculty: true })} AND sitting_label IS NOT NULL GROUP BY sitting_label`,
+    // 2b. Externat sitting-faculty counts (excludes only sittingFaculties, respects examYears, includes NULL/generic for National/Unspecified!)
+    Prisma.sql`SELECT 'sitting_faculty'::text AS kind, sitting_label AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipSittingFaculty: true })} GROUP BY sitting_label`,
     // 3. Categories / Modules (excludes category selection)
     Prisma.sql`SELECT 'category'::text AS kind, category AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipCategory: true })} AND category IS NOT NULL AND btrim(category) <> '' GROUP BY category`,
     // 4. Exam years (excludes examYear selection)
@@ -451,6 +461,7 @@ async function computeQuestionCounts(
         q.unit_id,
         u.module_id,
         y.faculty_id,
+        q.type,
         q.exam_year,
         q.sitting_label,
         q.period,
@@ -467,6 +478,8 @@ async function computeQuestionCounts(
   `);
 
   let total = 0;
+  let unspecifiedSittingCount = 0;
+  const byType: Array<{ type: string; count: number }> = [];
   const byUnit: Array<{ unitId: string; count: number }> = [];
   const byModule: Array<{ moduleId: string; count: number }> = [];
   const sittings: Array<{ examYear: number | null; sittingLabel: string | null; count: number }> = [];
@@ -483,13 +496,20 @@ async function computeQuestionCounts(
       case "total":
         total = count;
         break;
+      case "type":
+        if (row.k1) byType.push({ type: row.k1, count });
+        break;
       case "sitting": {
         sittings.push({ examYear: row.y, sittingLabel: row.k1, count });
         break;
       }
       case "sitting_faculty": {
         const fac = extractSittingFaculty(row.k1);
-        if (fac) sittingFacultyCounts.set(fac, (sittingFacultyCounts.get(fac) ?? 0) + count);
+        if (fac) {
+          sittingFacultyCounts.set(fac, (sittingFacultyCounts.get(fac) ?? 0) + count);
+        } else {
+          unspecifiedSittingCount += count;
+        }
         break;
       }
       case "category":
@@ -523,6 +543,10 @@ async function computeQuestionCounts(
   const bySittingFaculty = [...sittingFacultyCounts.entries()]
     .map(([faculty, count]) => ({ faculty, count }))
     .sort((a, b) => b.count - a.count || a.faculty.localeCompare(b.faculty));
+  if (!isResidanatStage && unspecifiedSittingCount > 0) {
+    bySittingFaculty.push({ faculty: UNSPECIFIED_SITTING_FACULTY, count: unspecifiedSittingCount });
+  }
+  byType.sort((a, b) => b.count - a.count || a.type.localeCompare(b.type));
   byPeriod.sort((a, b) => b.count - a.count || a.period.localeCompare(b.period));
   byCategory.sort((a, b) => b.count - a.count || a.category.localeCompare(b.category));
   bySubcategory.sort((a, b) => b.count - a.count || a.subcategory.localeCompare(b.subcategory));
@@ -531,6 +555,7 @@ async function computeQuestionCounts(
 
   return {
     total,
+    byType,
     byUnit,
     byModule,
     sittings,
@@ -754,11 +779,9 @@ router.get(
 //
 // HONESTY CONTRACT (do not relabel): this counts how many validated questions
 // the BANK holds per module — i.e. bank coverage, NOT exam-appearance
-// frequency. MedSparkDZ's "Hypertombables" ranks what falls most often at the
-// résidanat; that semantic needs an exam-paper corpus Hamame doesn't have, so
-// the UI must say "Couverture par module", never "Hypertombables" or anything
-// implying exam frequency. Same visibility gates as everything else (BR-2 +
-// faculty rollout + university scope) via the shared filter builder.
+// frequency. The UI must say "Couverture par module", never "Hypertombables"
+// or anything implying exam frequency. Same visibility gates as everything else
+// (BR-2 + faculty rollout + university scope) via the shared filter builder.
 const coverageQuerySchema = z.object({
   facultyId: z.string().uuid().optional(),
   yearId: z.string().uuid().optional(),
