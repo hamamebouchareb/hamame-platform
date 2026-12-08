@@ -325,12 +325,15 @@ export function SessionBuilder({
     () =>
       (data?.byFaculty ?? [])
         .filter((entry) => facultyById.has(entry.facultyId))
-        .map((entry) => ({
-          id: entry.facultyId,
-          label: facultyShortName(facultyById.get(entry.facultyId)!.name),
-          count: entry.count,
-        })),
-    [data, facultyById]
+        .map((entry) => {
+          const fac = facultyById.get(entry.facultyId)!;
+          return {
+            id: entry.facultyId,
+            label: fac.slug === "medicine" ? t("rb.facultyOther") : facultyShortName(fac.name),
+            count: entry.count,
+          };
+        }),
+    [data, facultyById, t]
   );
   const sittingFacultyChips = useMemo(() => data?.bySittingFaculty ?? [], [data]);
   const yearChips = useMemo(() => data?.byExamYear ?? [], [data]);
@@ -409,7 +412,17 @@ export function SessionBuilder({
       const nextSubcategories = subcategories.filter((sub) => validSubcategories.has(sub));
       if (nextSubcategories.length !== subcategories.length) setSubcategories(nextSubcategories);
     }
-  }, [data, examYears, categories, subcategories]);
+    if (!isResidanat && data.bySittingFaculty && sittingFaculties.length > 0) {
+      const validSittingFacs = new Set(data.bySittingFaculty.map((entry) => entry.faculty));
+      const nextSittingFacs = sittingFaculties.filter((fac) => validSittingFacs.has(fac));
+      if (nextSittingFacs.length !== sittingFaculties.length) setSittingFaculties(nextSittingFacs);
+    }
+    if (isResidanat && data.byPeriod && periods.length > 0) {
+      const validPeriods = new Set(data.byPeriod.map((entry) => entry.period));
+      const nextPeriods = periods.filter((period) => validPeriods.has(period));
+      if (nextPeriods.length !== periods.length) setPeriods(nextPeriods);
+    }
+  }, [data, isResidanat, examYears, categories, subcategories, sittingFaculties, periods]);
 
   useEffect(() => {
     if (!hasQrocInBank && questionTypes.includes("QROC")) {
@@ -427,7 +440,11 @@ export function SessionBuilder({
 
   const facultyLabel = isResidanat
     ? facultyIds
-        .map((id) => facultyShortName(facultyById.get(id)?.name ?? ""))
+        .map((id) => {
+          const fac = facultyById.get(id);
+          if (!fac) return "";
+          return fac.slug === "medicine" ? t("rb.facultyOther") : facultyShortName(fac.name);
+        })
         .filter(Boolean)
         .join(" + ")
     : sittingFaculties.join(" + ");

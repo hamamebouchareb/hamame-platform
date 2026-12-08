@@ -410,6 +410,7 @@ model Year {
   studyGroups          StudyGroup[]
   subscriptions        Subscription[]
 
+  @@index([label, facultyId])
   @@map("years")
 }
 
@@ -424,6 +425,7 @@ model Module {
   progress Progress[]
   studyInvites StudyInvite[]
 
+  @@index([yearId])
   @@map("modules")
 }
 
@@ -437,6 +439,7 @@ model Unit {
   lessons   Lesson[]
   questions Question[]
 
+  @@index([moduleId])
   @@map("units")
 }
 
@@ -574,6 +577,8 @@ model Question {
   @@index([subcategory])
   @@index([period])
   @@index([clinicalCaseGroupId])
+  @@index([status, unitId])
+  @@index([status, category])
   @@map("questions")
 }
 
@@ -587,6 +592,7 @@ model QuestionOption {
 
   question Question @relation(fields: [questionId], references: [id])
 
+  @@index([questionId])
   @@map("question_options")
 }
 

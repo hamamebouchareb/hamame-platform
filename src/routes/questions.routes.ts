@@ -211,23 +211,33 @@ const countsQuerySchema = z.object({
   periods: facetArrayQueryParam,
 });
 
-// Short-lived in-memory LRU cache (60s TTL, max 300 entries) for counts queries.
-// Keyed by viewerUniversityId + normalized query parameters so switching years/modules feels instant.
-const COUNTS_CACHE_TTL_MS = 60_000;
+// Stale-While-Revalidate (SWR) in-memory LRU cache (max 300 entries):
+// - 60s fresh window: served immediately, zero DB work.
+// - 10m stale window: served immediately while a single deduplicated background
+//   refresh updates the entry so TTL expiry never stalls a user.
+const COUNTS_CACHE_FRESH_MS = 60_000;
+const COUNTS_CACHE_STALE_MS = 10 * 60_000;
 const COUNTS_CACHE_MAX = 300;
-const countsCache = new Map<string, { expiresAt: number; payload: unknown }>();
+interface CountsCacheEntry {
+  freshUntil: number;
+  staleUntil: number;
+  payload: unknown;
+}
+const countsCache = new Map<string, CountsCacheEntry>();
+const countsInFlight = new Set<string>();
 
-function getCachedCounts(key: string): unknown | undefined {
+function getCachedCounts(key: string): { payload: unknown; isStale: boolean } | undefined {
   const hit = countsCache.get(key);
   if (!hit) return undefined;
-  if (Date.now() > hit.expiresAt) {
+  const now = Date.now();
+  if (now > hit.staleUntil) {
     countsCache.delete(key);
     return undefined;
   }
   // Refresh LRU recency
   countsCache.delete(key);
   countsCache.set(key, hit);
-  return hit.payload;
+  return { payload: hit.payload, isStale: now > hit.freshUntil };
 }
 
 function setCachedCounts(key: string, payload: unknown): void {
@@ -235,7 +245,12 @@ function setCachedCounts(key: string, payload: unknown): void {
     const oldestKey = countsCache.keys().next().value;
     if (oldestKey !== undefined) countsCache.delete(oldestKey);
   }
-  countsCache.set(key, { expiresAt: Date.now() + COUNTS_CACHE_TTL_MS, payload });
+  const now = Date.now();
+  countsCache.set(key, {
+    freshUntil: now + COUNTS_CACHE_FRESH_MS,
+    staleUntil: now + COUNTS_CACHE_STALE_MS,
+    payload,
+  });
 }
 
 function extractSittingFaculty(label: string | null): string | null {
@@ -248,345 +263,335 @@ function extractSittingFaculty(label: string | null): string | null {
   return cleaned;
 }
 
+function combineAnd(clauses: Prisma.Sql[]): Prisma.Sql {
+  if (clauses.length === 0) return Prisma.sql`TRUE`;
+  return Prisma.join(clauses, " AND ");
+}
+
+interface CountsQueryRow {
+  kind: string;
+  k1: string | null;
+  k2: string | null;
+  y: number | null;
+  cnt: number;
+}
+
+async function computeQuestionCounts(
+  params: z.infer<typeof countsQuerySchema>,
+  viewerUniversityId: string | null
+) {
+  const {
+    facultyId,
+    facultyIds,
+    yearId,
+    moduleId,
+    moduleIds,
+    unitIds,
+    type,
+    types,
+    source,
+    examYear,
+    examYears,
+    examYearFrom,
+    examYearTo,
+    sittingLabel,
+    sittingFaculties,
+    yearLabel,
+    category,
+    categories,
+    subcategory,
+    subcategories,
+    period,
+    periods,
+  } = params;
+
+  const typeList = type ? [type] : types;
+  const isResidanatStage = !yearLabel || yearLabel === "Résidanat";
+  const hasSpecialty = Boolean(category) || (categories?.length ?? 0) > 0;
+
+  // Base CTE predicates (shared by every facet branch — hits composite index
+  // questions(status, unit_id) and joins curriculum once in a single pass).
+  const baseClauses: Prisma.Sql[] = [
+    Prisma.sql`q.status = 'approved'`,
+    Prisma.sql`f.rollout_status IN ('beta', 'live')`,
+    viewerUniversityId
+      ? Prisma.sql`(q.university_id IS NULL OR q.university_id = ${viewerUniversityId}::uuid)`
+      : Prisma.sql`q.university_id IS NULL`,
+  ];
+  if (yearLabel) baseClauses.push(Prisma.sql`y.label = ${yearLabel}`);
+  if (yearId) baseClauses.push(Prisma.sql`y.id = ${yearId}::uuid`);
+  if (typeList && typeList.length > 0) baseClauses.push(Prisma.sql`q.type = ANY(${typeList}::text[])`);
+  if (source) baseClauses.push(Prisma.sql`q.source = ${source}`);
+
+  // Reusable per-dimension predicates operating on the materialized `base` CTE.
+  const facultyClause: Prisma.Sql | null = facultyId
+    ? Prisma.sql`faculty_id = ${facultyId}::uuid`
+    : facultyIds && facultyIds.length > 0
+      ? Prisma.sql`faculty_id = ANY(${facultyIds}::uuid[])`
+      : null;
+
+  const moduleClause: Prisma.Sql | null = moduleId
+    ? Prisma.sql`module_id = ${moduleId}::uuid`
+    : moduleIds && moduleIds.length > 0
+      ? Prisma.sql`module_id = ANY(${moduleIds}::uuid[])`
+      : null;
+
+  const unitClause: Prisma.Sql | null =
+    unitIds && unitIds.length > 0 ? Prisma.sql`unit_id = ANY(${unitIds}::uuid[])` : null;
+
+  const examYearClause: Prisma.Sql | null =
+    examYear !== undefined
+      ? Prisma.sql`exam_year = ${examYear}`
+      : examYears && examYears.length > 0
+        ? Prisma.sql`exam_year = ANY(${examYears}::int[])`
+        : examYearFrom !== undefined || examYearTo !== undefined
+          ? combineAnd([
+              ...(examYearFrom !== undefined ? [Prisma.sql`exam_year >= ${examYearFrom}`] : []),
+              ...(examYearTo !== undefined ? [Prisma.sql`exam_year <= ${examYearTo}`] : []),
+            ])
+          : null;
+
+  const sittingLabelClause: Prisma.Sql | null = sittingLabel
+    ? Prisma.sql`sitting_label = ${sittingLabel}`
+    : null;
+
+  const sittingFacClause: Prisma.Sql | null =
+    sittingFaculties && sittingFaculties.length > 0
+      ? Prisma.sql`(${Prisma.join(
+          sittingFaculties.map(
+            (fac) => Prisma.sql`(sitting_label = ${fac} OR sitting_label LIKE ${`${fac} %`})`
+          ),
+          " OR "
+        )})`
+      : null;
+
+  const categoryClause: Prisma.Sql | null = category
+    ? Prisma.sql`category = ${category}`
+    : categories && categories.length > 0
+      ? Prisma.sql`category = ANY(${categories}::text[])`
+      : null;
+
+  const subcategoryClause: Prisma.Sql | null = subcategory
+    ? Prisma.sql`subcategory = ${subcategory}`
+    : subcategories && subcategories.length > 0
+      ? Prisma.sql`subcategory = ANY(${subcategories}::text[])`
+      : null;
+
+  const periodClause: Prisma.Sql | null = period
+    ? Prisma.sql`period = ${period}`
+    : periods && periods.length > 0
+      ? Prisma.sql`period = ANY(${periods}::text[])`
+      : null;
+
+  const filterWhere = (opts: {
+    skipFaculty?: boolean;
+    skipModule?: boolean;
+    skipUnit?: boolean;
+    skipExamYear?: boolean;
+    skipSitting?: boolean;
+    skipSittingFaculty?: boolean;
+    skipCategory?: boolean;
+    skipSubcategory?: boolean;
+    skipPeriod?: boolean;
+  }): Prisma.Sql => {
+    const list: Prisma.Sql[] = [];
+    if (!opts.skipFaculty && facultyClause) list.push(facultyClause);
+    if (!opts.skipModule && moduleClause) list.push(moduleClause);
+    if (!opts.skipUnit && unitClause) list.push(unitClause);
+    if (!opts.skipExamYear && !opts.skipSitting && examYearClause) list.push(examYearClause);
+    if (!opts.skipSitting && sittingLabelClause) list.push(sittingLabelClause);
+    if (!opts.skipSitting && !opts.skipSittingFaculty && sittingFacClause) list.push(sittingFacClause);
+    if (!opts.skipCategory && categoryClause) list.push(categoryClause);
+    if (!opts.skipSubcategory && subcategoryClause) list.push(subcategoryClause);
+    if (!opts.skipPeriod && periodClause) list.push(periodClause);
+    return combineAnd(list);
+  };
+
+  // Single-pass CTE + UNION ALL: 1 network round-trip, 1 indexed scan of `questions`.
+  const branches: Prisma.Sql[] = [
+    // 1. Live total
+    Prisma.sql`SELECT 'total'::text AS kind, NULL::text AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({})}`,
+    // 2. Sittings list (excludes sitting scope so picked sittings stay visible)
+    Prisma.sql`SELECT 'sitting'::text AS kind, sitting_label AS k1, NULL::text AS k2, exam_year AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipSitting: true })} AND (exam_year IS NOT NULL OR sitting_label IS NOT NULL) GROUP BY exam_year, sitting_label`,
+    // 2b. Externat sitting-faculty counts (excludes only sittingFaculties, respects examYears!)
+    Prisma.sql`SELECT 'sitting_faculty'::text AS kind, sitting_label AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipSittingFaculty: true })} AND sitting_label IS NOT NULL GROUP BY sitting_label`,
+    // 3. Categories / Modules (excludes category selection)
+    Prisma.sql`SELECT 'category'::text AS kind, category AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipCategory: true })} AND category IS NOT NULL AND btrim(category) <> '' GROUP BY category`,
+    // 4. Exam years (excludes examYear selection)
+    Prisma.sql`SELECT 'exam_year'::text AS kind, NULL::text AS k1, NULL::text AS k2, exam_year AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipExamYear: true })} AND exam_year IS NOT NULL GROUP BY exam_year`,
+  ];
+
+  if (hasSpecialty) {
+    branches.push(
+      Prisma.sql`SELECT 'subcategory'::text AS kind, subcategory AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipSubcategory: true })} AND subcategory IS NOT NULL AND btrim(subcategory) <> '' GROUP BY subcategory`
+    );
+  }
+  if (isResidanatStage) {
+    branches.push(
+      Prisma.sql`SELECT 'period'::text AS kind, period AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipPeriod: true })} AND period IS NOT NULL AND btrim(period) <> '' GROUP BY period`
+    );
+    branches.push(
+      Prisma.sql`SELECT 'faculty'::text AS kind, faculty_id::text AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipFaculty: true, skipModule: true, skipUnit: true })} GROUP BY faculty_id`
+    );
+  }
+  if (moduleId) {
+    branches.push(
+      Prisma.sql`SELECT 'unit'::text AS kind, unit_id::text AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipUnit: true })} GROUP BY unit_id`
+    );
+  }
+  if (yearId) {
+    branches.push(
+      Prisma.sql`SELECT 'module'::text AS kind, module_id::text AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipModule: true, skipUnit: true })} GROUP BY module_id`
+    );
+  }
+
+  const rows = await prisma.$queryRaw<CountsQueryRow[]>(Prisma.sql`
+    WITH base AS MATERIALIZED (
+      SELECT
+        q.unit_id,
+        u.module_id,
+        y.faculty_id,
+        q.exam_year,
+        q.sitting_label,
+        q.period,
+        q.category,
+        q.subcategory
+      FROM questions q
+      INNER JOIN units u ON u.id = q.unit_id
+      INNER JOIN modules m ON m.id = u.module_id
+      INNER JOIN years y ON y.id = m.year_id
+      INNER JOIN faculties f ON f.id = y.faculty_id
+      WHERE ${combineAnd(baseClauses)}
+    )
+    ${Prisma.join(branches, " UNION ALL ")}
+  `);
+
+  let total = 0;
+  const byUnit: Array<{ unitId: string; count: number }> = [];
+  const byModule: Array<{ moduleId: string; count: number }> = [];
+  const sittings: Array<{ examYear: number | null; sittingLabel: string | null; count: number }> = [];
+  const sittingFacultyCounts = new Map<string, number>();
+  const byPeriod: Array<{ period: string; count: number }> = [];
+  const byCategory: Array<{ category: string; count: number }> = [];
+  const bySubcategory: Array<{ subcategory: string; count: number }> = [];
+  const byExamYear: Array<{ examYear: number; count: number }> = [];
+  const byFaculty: Array<{ facultyId: string; count: number }> = [];
+
+  for (const row of rows) {
+    const count = Number(row.cnt);
+    switch (row.kind) {
+      case "total":
+        total = count;
+        break;
+      case "sitting": {
+        sittings.push({ examYear: row.y, sittingLabel: row.k1, count });
+        break;
+      }
+      case "sitting_faculty": {
+        const fac = extractSittingFaculty(row.k1);
+        if (fac) sittingFacultyCounts.set(fac, (sittingFacultyCounts.get(fac) ?? 0) + count);
+        break;
+      }
+      case "category":
+        if (row.k1) byCategory.push({ category: row.k1, count });
+        break;
+      case "subcategory":
+        if (row.k1) bySubcategory.push({ subcategory: row.k1, count });
+        break;
+      case "exam_year":
+        if (row.y !== null) byExamYear.push({ examYear: row.y, count });
+        break;
+      case "period":
+        if (row.k1) byPeriod.push({ period: row.k1, count });
+        break;
+      case "faculty":
+        if (row.k1) byFaculty.push({ facultyId: row.k1, count });
+        break;
+      case "unit":
+        if (row.k1) byUnit.push({ unitId: row.k1, count });
+        break;
+      case "module":
+        if (row.k1) byModule.push({ moduleId: row.k1, count });
+        break;
+    }
+  }
+
+  sittings.sort((a, b) => {
+    if (a.examYear !== b.examYear) return (b.examYear ?? -1) - (a.examYear ?? -1);
+    return (a.sittingLabel ?? "").localeCompare(b.sittingLabel ?? "");
+  });
+  const bySittingFaculty = [...sittingFacultyCounts.entries()]
+    .map(([faculty, count]) => ({ faculty, count }))
+    .sort((a, b) => b.count - a.count || a.faculty.localeCompare(b.faculty));
+  byPeriod.sort((a, b) => b.count - a.count || a.period.localeCompare(b.period));
+  byCategory.sort((a, b) => b.count - a.count || a.category.localeCompare(b.category));
+  bySubcategory.sort((a, b) => b.count - a.count || a.subcategory.localeCompare(b.subcategory));
+  byExamYear.sort((a, b) => b.examYear - a.examYear);
+  byFaculty.sort((a, b) => b.count - a.count);
+
+  return {
+    total,
+    byUnit,
+    byModule,
+    sittings,
+    byPeriod,
+    byCategory,
+    bySubcategory,
+    byExamYear,
+    byFaculty,
+    bySittingFaculty,
+  };
+}
+
 async function getQuestionCounts(req: Request, res: Response, next: NextFunction) {
   try {
-    const {
-      facultyId,
-      facultyIds,
-      yearId,
-      moduleId,
-      moduleIds,
-      unitIds,
-      type,
-      types,
-      source,
-      examYear,
-      examYears,
-      examYearFrom,
-      examYearTo,
-      sittingLabel,
-      sittingFaculties,
-      yearLabel,
-      category,
-      categories,
-      subcategory,
-      subcategories,
-      period,
-      periods,
-    } = req.query as unknown as z.infer<typeof countsQuerySchema>;
-
-    const typeList = type ? [type] : types;
+    const parsed = req.query as unknown as z.infer<typeof countsQuerySchema>;
+    const typeList = parsed.type ? [parsed.type] : parsed.types;
     // Same scoping as the list endpoint: guests resolve to null = global only.
     const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth?.userId);
 
     const cacheKey = JSON.stringify([
       viewerUniversityId ?? null,
-      facultyId ?? null,
-      facultyIds ? [...facultyIds].sort() : null,
-      yearId ?? null,
-      moduleId ?? null,
-      moduleIds ? [...moduleIds].sort() : null,
-      unitIds ? [...unitIds].sort() : null,
+      parsed.facultyId ?? null,
+      parsed.facultyIds ? [...parsed.facultyIds].sort() : null,
+      parsed.yearId ?? null,
+      parsed.moduleId ?? null,
+      parsed.moduleIds ? [...parsed.moduleIds].sort() : null,
+      parsed.unitIds ? [...parsed.unitIds].sort() : null,
       typeList ? [...typeList].sort() : null,
-      source ?? null,
-      examYear ?? null,
-      examYears ? [...examYears].sort((a, b) => a - b) : null,
-      examYearFrom ?? null,
-      examYearTo ?? null,
-      sittingLabel ?? null,
-      sittingFaculties ? [...sittingFaculties].sort() : null,
-      yearLabel ?? null,
-      category ?? null,
-      categories ? [...categories].sort() : null,
-      subcategory ?? null,
-      subcategories ? [...subcategories].sort() : null,
-      period ?? null,
-      periods ? [...periods].sort() : null,
+      parsed.source ?? null,
+      parsed.examYear ?? null,
+      parsed.examYears ? [...parsed.examYears].sort((a, b) => a - b) : null,
+      parsed.examYearFrom ?? null,
+      parsed.examYearTo ?? null,
+      parsed.sittingLabel ?? null,
+      parsed.sittingFaculties ? [...parsed.sittingFaculties].sort() : null,
+      parsed.yearLabel ?? null,
+      parsed.category ?? null,
+      parsed.categories ? [...parsed.categories].sort() : null,
+      parsed.subcategory ?? null,
+      parsed.subcategories ? [...parsed.subcategories].sort() : null,
+      parsed.period ?? null,
+      parsed.periods ? [...parsed.periods].sort() : null,
     ]);
+
     const cached = getCachedCounts(cacheKey);
     if (cached !== undefined) {
-      res.status(200).json(cached);
+      res.status(200).json(cached.payload);
+      // Stale-While-Revalidate: refresh in the background without blocking the response.
+      if (cached.isStale && !countsInFlight.has(cacheKey)) {
+        countsInFlight.add(cacheKey);
+        computeQuestionCounts(parsed, viewerUniversityId)
+          .then((fresh) => setCachedCounts(cacheKey, fresh))
+          .catch(() => {
+            // Keep serving stale until next attempt or expiry.
+          })
+          .finally(() => countsInFlight.delete(cacheKey));
+      }
       return;
     }
 
-    const facultyScope = { facultyId, facultyIds };
-    const sittingScope = { examYear, examYears, examYearFrom, examYearTo, sittingLabel, sittingFaculties };
-    const facetScope = { category, categories, subcategory, subcategories, period, periods };
-
-    // 1. Live counter: the exact filter set the session would be created with.
-    // Sequential awaits throughout (pooler guidance: no large Promise.all).
-    const totalWhere = buildQuestionWhere({
-      unitIds,
-      moduleId,
-      moduleIds,
-      yearId,
-      ...facultyScope,
-      yearLabel,
-      types: typeList,
-      source,
-      ...sittingScope,
-      ...facetScope,
-      viewerUniversityId,
-    });
-    const total = await prisma.question.count({ where: totalWhere });
-
-    // 2. Per-unit badges for the module scope (unit selection excluded on purpose).
-    let byUnit: Array<{ unitId: string; count: number }> = [];
-    if (moduleId) {
-      const badgeWhere = buildQuestionWhere({
-        moduleId,
-        yearId,
-        ...facultyScope,
-        yearLabel,
-        types: typeList,
-        source,
-        ...sittingScope,
-        ...facetScope,
-        viewerUniversityId,
-      });
-      const groups = await prisma.question.groupBy({
-        by: ["unitId"],
-        where: badgeWhere,
-        _count: { _all: true },
-      });
-      byUnit = groups.map((group) => ({ unitId: group.unitId, count: group._count._all }));
-    }
-
-    // 3. Per-module labels for the year scope (module+unit selection excluded).
-    // groupBy can only group by Question columns (no moduleId column exists —
-    // questions attach at unit level), so group by unit then roll up via units.
-    let byModule: Array<{ moduleId: string; count: number }> = [];
-    if (yearId) {
-      const yearWhere = buildQuestionWhere({
-        yearId,
-        ...facultyScope,
-        yearLabel,
-        types: typeList,
-        source,
-        ...sittingScope,
-        ...facetScope,
-        viewerUniversityId,
-      });
-      const yearGroups = await prisma.question.groupBy({
-        by: ["unitId"],
-        where: yearWhere,
-        _count: { _all: true },
-      });
-      if (yearGroups.length > 0) {
-        const units = await prisma.unit.findMany({
-          where: { id: { in: yearGroups.map((group) => group.unitId) } },
-          select: { id: true, moduleId: true },
-        });
-        const moduleByUnitId = new Map(units.map((unit) => [unit.id, unit.moduleId]));
-        const countByModuleId = new Map<string, number>();
-        for (const group of yearGroups) {
-          const rolledModuleId = moduleByUnitId.get(group.unitId);
-          if (!rolledModuleId) continue;
-          countByModuleId.set(rolledModuleId, (countByModuleId.get(rolledModuleId) ?? 0) + group._count._all);
-        }
-        byModule = [...countByModuleId.entries()].map(([rolledId, count]) => ({
-          moduleId: rolledId,
-          count,
-        }));
-      }
-    }
-
-    // 4. Sitting picker options: distinct (examYear, sittingLabel) pairs actually
-    // present in the DB, scoped EXACTLY like the badges (faculty/year/module +
-    // types/source + university gate) but excluding the sitting selection itself,
-    // so picked options stay visible while choosing. Untagged (NULL/NULL) rows are
-    // not sittings and are excluded. Empty array = no tagged sittings in scope.
-    // Facet selections ARE kept here (independent of the sitting choice).
-    const sittingsWhere = buildQuestionWhere({
-      unitIds,
-      moduleId,
-      moduleIds,
-      yearId,
-      ...facultyScope,
-      yearLabel,
-      types: typeList,
-      source,
-      ...facetScope,
-      viewerUniversityId,
-    });
-    const sittingGroups = await prisma.question.groupBy({
-      by: ["examYear", "sittingLabel"],
-      where: sittingsWhere,
-      _count: { _all: true },
-    });
-    const sittings = sittingGroups
-      .filter((group) => group.examYear !== null || group.sittingLabel !== null)
-      .map((group) => ({
-        examYear: group.examYear,
-        sittingLabel: group.sittingLabel,
-        count: group._count._all,
-      }))
-      .sort((a, b) => {
-        if (a.examYear !== b.examYear) return (b.examYear ?? -1) - (a.examYear ?? -1);
-        return (a.sittingLabel ?? "").localeCompare(b.sittingLabel ?? "");
-      });
-
-    // Extract Externat sitting-faculty counts (faculty prefix from sittingLabel)
-    // directly from sittingGroups with zero extra DB queries.
-    const sittingFacultyCounts = new Map<string, number>();
-    for (const group of sittingGroups) {
-      const fac = extractSittingFaculty(group.sittingLabel);
-      if (!fac) continue;
-      sittingFacultyCounts.set(fac, (sittingFacultyCounts.get(fac) ?? 0) + group._count._all);
-    }
-    const bySittingFaculty = [...sittingFacultyCounts.entries()]
-      .map(([faculty, count]) => ({ faculty, count }))
-      .sort((a, b) => b.count - a.count || a.faculty.localeCompare(b.faculty));
-
-    // 5. Facet picker options: distinct (period | category | subcategory) values
-    // with counts, scoped like sittings but each facet excludes its own selection.
-    const isResidanatStage = !yearLabel || yearLabel === "Résidanat";
-    const facetBase = {
-      unitIds,
-      moduleId,
-      moduleIds,
-      yearId,
-      ...facultyScope,
-      yearLabel,
-      types: typeList,
-      source,
-      ...sittingScope,
-      viewerUniversityId,
-    };
-    const byPeriod = !isResidanatStage
-      ? []
-      : await prisma.question
-          .groupBy({
-            by: ["period"],
-            where: buildQuestionWhere({
-              ...facetBase,
-              category,
-              categories,
-              subcategory,
-              subcategories,
-            }),
-            _count: { _all: true },
-          })
-          .then((groups) =>
-            groups
-              .filter((g) => g.period !== null && g.period.trim().length > 0)
-              .map((g) => ({ period: g.period as string, count: g._count._all }))
-              .sort((a, b) => b.count - a.count || a.period.localeCompare(b.period))
-          );
-    const byCategory = await prisma.question
-      .groupBy({
-        by: ["category"],
-        where: buildQuestionWhere({
-          ...facetBase,
-          subcategory,
-          subcategories,
-          period,
-          periods,
-        }),
-        _count: { _all: true },
-      })
-      .then((groups) =>
-        groups
-          .filter((g) => g.category !== null && g.category.trim().length > 0)
-          .map((g) => ({ category: g.category as string, count: g._count._all }))
-          .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category))
-      );
-    // Topics only make sense inside picked specialties (thousands otherwise).
-    const hasSpecialty = Boolean(category) || (categories?.length ?? 0) > 0;
-    const bySubcategory = !hasSpecialty
-      ? []
-      : await prisma.question
-          .groupBy({
-            by: ["subcategory"],
-            where: buildQuestionWhere({
-              ...facetBase,
-              category,
-              categories,
-              period,
-              periods,
-            }),
-            _count: { _all: true },
-          })
-          .then((groups) =>
-            groups
-              .filter((g) => g.subcategory !== null && g.subcategory.trim().length > 0)
-              .map((g) => ({ subcategory: g.subcategory as string, count: g._count._all }))
-              .sort((a, b) => b.count - a.count || a.subcategory.localeCompare(b.subcategory))
-          );
-
-    // 6. Exam-year & faculty chips (each excludes its own selection).
-    // For Externat years, questions live under a single medicine faculty and use
-    // bySittingFaculty instead, so skip the expensive unit->faculty rollup.
-    const byExamYear = await prisma.question
-      .groupBy({
-        by: ["examYear"],
-        where: buildQuestionWhere({
-          unitIds,
-          moduleId,
-          moduleIds,
-          yearId,
-          ...facultyScope,
-          yearLabel,
-          types: typeList,
-          source,
-          sittingLabel,
-          sittingFaculties,
-          ...facetScope,
-          viewerUniversityId,
-        }),
-        _count: { _all: true },
-      })
-      .then((groups) =>
-        groups
-          .filter((g) => g.examYear !== null)
-          .map((g) => ({ examYear: g.examYear as number, count: g._count._all }))
-          .sort((a, b) => b.examYear - a.examYear)
-      );
-
-    let byFaculty: Array<{ facultyId: string; count: number }> = [];
-    if (isResidanatStage) {
-      const facultyUnitGroups = await prisma.question.groupBy({
-        by: ["unitId"],
-        where: buildQuestionWhere({
-          yearLabel,
-          types: typeList,
-          source,
-          ...sittingScope,
-          ...facetScope,
-          viewerUniversityId,
-        }),
-        _count: { _all: true },
-      });
-      if (facultyUnitGroups.length > 0) {
-        const units = await prisma.unit.findMany({
-          where: { id: { in: facultyUnitGroups.map((group) => group.unitId) } },
-          select: { id: true, module: { select: { year: { select: { facultyId: true } } } } },
-        });
-        const facultyByUnitId = new Map(units.map((unit) => [unit.id, unit.module.year.facultyId]));
-        const countByFacultyId = new Map<string, number>();
-        for (const group of facultyUnitGroups) {
-          const rolledFacultyId = facultyByUnitId.get(group.unitId);
-          if (!rolledFacultyId) continue;
-          countByFacultyId.set(rolledFacultyId, (countByFacultyId.get(rolledFacultyId) ?? 0) + group._count._all);
-        }
-        byFaculty = [...countByFacultyId.entries()]
-          .map(([rolledId, count]) => ({ facultyId: rolledId, count }))
-          .sort((a, b) => b.count - a.count);
-      }
-    }
-
-    const payload = {
-      total,
-      byUnit,
-      byModule,
-      sittings,
-      byPeriod,
-      byCategory,
-      bySubcategory,
-      byExamYear,
-      byFaculty,
-      bySittingFaculty,
-    };
+    const payload = await computeQuestionCounts(parsed, viewerUniversityId);
     setCachedCounts(cacheKey, payload);
     res.status(200).json(payload);
   } catch (err) {
