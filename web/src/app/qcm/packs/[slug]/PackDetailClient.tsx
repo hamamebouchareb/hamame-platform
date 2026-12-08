@@ -358,15 +358,10 @@ export default function PackDetailClient({
         if (periods.length > 0) payload.periods = periods;
       }
     } else if (pack.kind === "annales") {
-      payload.source = "official_exam";
-      if (pack.facultyId && pack.sittingFaculty) {
-        payload.annalesFaculty = {
-          facultyId: pack.facultyId,
-          sittingFaculty: pack.sittingFaculty,
-        };
-      } else if (sittingFaculties.length > 0) {
-        payload.sittingFaculties = sittingFaculties;
-      }
+      payload.yearLabel = "Résidanat";
+      payload.hasExamYear = true;
+      if (pack.facultyId) payload.facultyIds = [pack.facultyId];
+      if (periods.length > 0) payload.periods = periods;
     }
 
     try {
@@ -679,7 +674,7 @@ export default function PackDetailClient({
                       <span>·</span>
                       <span>
                         {t(
-                          pack.kind === "residanat" && resTab === "annales"
+                          (pack.kind === "residanat" && resTab === "annales") || pack.kind === "annales"
                             ? "packs.specialtiesCount"
                             : "packs.modulesCount",
                           { count: pack.modules.length }
@@ -827,9 +822,70 @@ export default function PackDetailClient({
                   </button>
                 </div>
 
+                {/* Pack Annales Officielles: direct Année du concours & Épreuve pickers always visible */}
+                {pack.kind === "annales" && (pack.byExamYear.length > 0 || pack.byPeriod.length > 0) ? (
+                  <div className="flex flex-col gap-3 border-t border-border pt-3">
+                    {pack.byExamYear.length > 0 ? (
+                      <fieldset>
+                        <legend className="mb-2 text-meta font-medium text-text-secondary">
+                          {t("rb.examYearLabel")}
+                        </legend>
+                        <div className="flex flex-wrap gap-2">
+                          <Pill
+                            selected={examYears.length === 0}
+                            onClick={() => setExamYears([])}
+                            disabled={startingKey !== null}
+                          >
+                            {t("rb.allYears")}
+                          </Pill>
+                          {pack.byExamYear.map((entry) => (
+                            <Pill
+                              key={entry.examYear}
+                              selected={examYears.includes(entry.examYear)}
+                              count={entry.count}
+                              onClick={() => setExamYears(toggle(examYears, entry.examYear))}
+                              disabled={startingKey !== null}
+                            >
+                              {entry.examYear}
+                            </Pill>
+                          ))}
+                        </div>
+                      </fieldset>
+                    ) : null}
+
+                    {pack.byPeriod.length > 0 ? (
+                      <fieldset>
+                        <legend className="mb-2 text-meta font-medium text-text-secondary">
+                          {t("rb.stepPaper")}
+                        </legend>
+                        <div className="flex flex-wrap gap-2">
+                          <Pill
+                            selected={periods.length === 0}
+                            onClick={() => setPeriods([])}
+                            disabled={startingKey !== null}
+                          >
+                            {t("rb.allPaper")}
+                          </Pill>
+                          {pack.byPeriod.map((entry) => (
+                            <Pill
+                              key={entry.period}
+                              selected={periods.includes(entry.period)}
+                              count={entry.count}
+                              onClick={() => setPeriods(toggle(periods, entry.period))}
+                              disabled={startingKey !== null}
+                            >
+                              {entry.period}
+                            </Pill>
+                          ))}
+                        </div>
+                      </fieldset>
+                    ) : null}
+                  </div>
+                ) : null}
+
                 {filtersOpen ? (
                   <div className="flex flex-col gap-4 border-t border-border pt-3">
-                    {/* Sitting faculty chips (Externat, Résidanat Tab 2, or National Annales) */}
+                    {/* Sitting faculty chips (Externat, Résidanat Tab 2) */}
                     {pack.bySittingFaculty.length > 0 ? (
                       <fieldset>
                         <legend className="mb-2 text-meta font-medium text-text-secondary">
@@ -860,8 +916,8 @@ export default function PackDetailClient({
                       </fieldset>
                     ) : null}
 
-                    {/* Résidanat Épreuve chips (Tab 1) */}
-                    {pack.byPeriod.length > 0 ? (
+                    {/* Résidanat Épreuve chips (Tab 1; Annales renders this directly above) */}
+                    {pack.kind !== "annales" && pack.byPeriod.length > 0 ? (
                       <fieldset>
                         <legend className="mb-2 text-meta font-medium text-text-secondary">
                           {t("rb.stepPaper")}
@@ -889,8 +945,8 @@ export default function PackDetailClient({
                       </fieldset>
                     ) : null}
 
-                    {/* Exam Year chips */}
-                    {pack.byExamYear.length > 0 ? (
+                    {/* Exam Year chips (Annales renders this directly above) */}
+                    {pack.kind !== "annales" && pack.byExamYear.length > 0 ? (
                       <fieldset>
                         <legend className="mb-2 text-meta font-medium text-text-secondary">
                           {t("rb.examYearLabel")}
@@ -955,7 +1011,7 @@ export default function PackDetailClient({
               <Input
                 id="pack-module-search"
                 label={t(
-                  pack.kind === "residanat" && resTab === "annales"
+                  (pack.kind === "residanat" && resTab === "annales") || pack.kind === "annales"
                     ? "rb.stepSpecialties"
                     : "rb.stepModules"
                 )}

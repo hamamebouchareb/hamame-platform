@@ -43,6 +43,8 @@ export interface QuestionFilterInput {
   examYears?: number[];
   examYearFrom?: number;
   examYearTo?: number;
+  // Require examYear IS NOT NULL (used by Pack Annales Officielles concours scope).
+  hasExamYear?: boolean;
   sittingLabel?: string;
   // Externat sitting-faculty filter (matches faculty prefixes stored in sittingLabel,
   // e.g. "Batna" matches "Batna" and "Batna 2024"; "__UNSPECIFIED__" matches untagged/national rows).
@@ -101,6 +103,8 @@ export function buildQuestionWhere(input: QuestionFilterInput): Prisma.QuestionW
       ...(input.examYearFrom !== undefined ? { gte: input.examYearFrom } : {}),
       ...(input.examYearTo !== undefined ? { lte: input.examYearTo } : {}),
     };
+  } else if (input.hasExamYear) {
+    where.examYear = { not: null };
   }
 
   if (input.sittingLabel) {
@@ -207,15 +211,10 @@ export function buildQuestionWhere(input: QuestionFilterInput): Prisma.QuestionW
   }
 
   if (input.annalesFaculty) {
-    const { facultyId: aFacId, sittingFaculty: aSitting } = input.annalesFaculty;
+    const { facultyId: aFacId } = input.annalesFaculty;
     andConditions.push({
-      OR: [
-        { unit: { module: { year: { label: "Résidanat", facultyId: aFacId } } } },
-        {
-          unit: { module: { year: { label: { not: "Résidanat" } } } },
-          OR: [{ sittingLabel: aSitting }, { sittingLabel: { startsWith: `${aSitting} ` } }],
-        },
-      ],
+      unit: { module: { year: { label: "Résidanat", facultyId: aFacId } } },
+      examYear: { not: null },
     });
   }
 

@@ -278,6 +278,7 @@ const createSessionSchema = z.object({
   examYears: z.array(z.number().int().min(1000).max(9999)).max(60).optional(),
   examYearFrom: z.number().int().min(1000).max(9999).optional(),
   examYearTo: z.number().int().min(1000).max(9999).optional(),
+  hasExamYear: z.boolean().optional(),
   sittingLabel: z.string().min(1).max(120).optional(),
   sittingFaculties: z.array(z.string().min(1).max(120)).max(50).optional(),
   annalesFaculty: z
@@ -330,6 +331,7 @@ export interface BuildSessionParams {
   examYears?: number[];
   examYearFrom?: number;
   examYearTo?: number;
+  hasExamYear?: boolean;
   sittingLabel?: string;
   sittingFaculties?: string[];
   annalesFaculty?: { facultyId: string; sittingFaculty: string };
@@ -370,6 +372,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     examYears,
     examYearFrom,
     examYearTo,
+    hasExamYear,
     sittingLabel,
     sittingFaculties,
     annalesFaculty,
@@ -545,6 +548,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     examYears,
     examYearFrom,
     examYearTo,
+    hasExamYear,
     sittingLabel,
     sittingFaculties,
     annalesFaculty,
@@ -892,6 +896,7 @@ async function createSession(req: Request, res: Response, next: NextFunction) {
       examYears: body.examYears,
       examYearFrom: body.examYearFrom,
       examYearTo: body.examYearTo,
+      hasExamYear: body.hasExamYear,
       sittingLabel: body.sittingLabel,
       sittingFaculties: body.sittingFaculties,
       annalesFaculty: body.annalesFaculty,

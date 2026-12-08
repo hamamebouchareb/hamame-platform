@@ -236,18 +236,14 @@ async function loadPacksCatalogBase(
   const selectedSittingFac = selectedFac ? SLUG_TO_SITTING_FACULTY[selectedFac.slug] ?? facultyShortName(selectedFac.name) : null;
 
   // Single-pass query: computes faculty counts (for switcher), per-year Externat (global or faculty-scoped),
-  // Résidanat (global + per-faculty), and Free Annales Officielles (source = 'official_exam').
+  // Résidanat (global + per-faculty), and Free Annales Officielles (Résidanat concours papers with exam_year IS NOT NULL).
   const extSittingWhere = selectedSittingFac
     ? Prisma.sql`(q.sitting_label = ${selectedSittingFac} OR q.sitting_label LIKE ${`${selectedSittingFac} %`})`
     : Prisma.sql`TRUE`;
 
-  const annalesFacultyWhere =
-    selectedFac && selectedSittingFac
-      ? Prisma.sql`(
-          (q.year_label = 'Résidanat' AND q.faculty_id = ${selectedFac.id})
-          OR (q.year_label <> 'Résidanat' AND (q.sitting_label = ${selectedSittingFac} OR q.sitting_label LIKE ${`${selectedSittingFac} %`}))
-        )`
-      : Prisma.sql`TRUE`;
+  const annalesFacultyWhere = selectedFac
+    ? Prisma.sql`q.faculty_id = ${selectedFac.id}`
+    : Prisma.sql`TRUE`;
 
   const rows = await prisma.$queryRaw<
     {
@@ -355,7 +351,7 @@ async function loadPacksCatalogBase(
       MAX(exam_year)::int AS max_exam_year,
       COUNT(DISTINCT exam_year)::int AS exam_year_count
     FROM base q
-    WHERE q.source = 'official_exam' AND ${annalesFacultyWhere}
+    WHERE q.year_label = 'Résidanat' AND q.exam_year IS NOT NULL AND ${annalesFacultyWhere}
 
     UNION ALL
 
@@ -582,10 +578,7 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
         ? Prisma.sql`(q.sitting_label = ${selectedOpt.sittingFaculty} OR q.sitting_label LIKE ${`${selectedOpt.sittingFaculty} %`})`
         : Prisma.sql`TRUE`;
       const annalesFacultyWhere = selectedOpt
-        ? Prisma.sql`(
-            (q.year_label = 'Résidanat' AND q.faculty_id = ${selectedOpt.facultyId}::uuid)
-            OR (q.year_label <> 'Résidanat' AND (q.sitting_label = ${selectedOpt.sittingFaculty} OR q.sitting_label LIKE ${`${selectedOpt.sittingFaculty} %`}))
-          )`
+        ? Prisma.sql`q.faculty_id = ${selectedOpt.facultyId}::uuid`
         : Prisma.sql`TRUE`;
 
       const progRows = await prisma.$queryRaw<
@@ -614,6 +607,7 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
             f.slug AS faculty_slug,
             q.type,
             q.source,
+            q.exam_year,
             q.sitting_label,
             l.is_correct
           FROM latest l
@@ -668,7 +662,7 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
           COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS NOT NULL)::int AS gradable,
           COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS TRUE)::int AS correct
         FROM joined q
-        WHERE q.source = 'official_exam' AND ${annalesFacultyWhere}
+        WHERE q.year_label = 'Résidanat' AND q.exam_year IS NOT NULL AND ${annalesFacultyWhere}
       `);
 
       for (const r of progRows) {
@@ -897,14 +891,10 @@ function buildScopeBaseClauses(
       if (scope.facultyId) baseClauses.push(Prisma.sql`f.id = ${scope.facultyId}::uuid`);
     }
   } else if (scope.kind === "annales") {
-    baseClauses.push(Prisma.sql`q.source = 'official_exam'`);
-    if (scope.facultyId && scope.sittingFaculty) {
-      baseClauses.push(
-        Prisma.sql`(
-          (y.label = 'Résidanat' AND f.id = ${scope.facultyId}::uuid)
-          OR (y.label <> 'Résidanat' AND (q.sitting_label = ${scope.sittingFaculty} OR q.sitting_label LIKE ${`${scope.sittingFaculty} %`}))
-        )`
-      );
+    baseClauses.push(Prisma.sql`y.label = 'Résidanat'`);
+    baseClauses.push(Prisma.sql`q.exam_year IS NOT NULL`);
+    if (scope.facultyId) {
+      baseClauses.push(Prisma.sql`f.id = ${scope.facultyId}::uuid`);
     }
   }
 
@@ -921,9 +911,10 @@ async function loadPackDetailBase(
 
   const useSittingFacFacet =
     scope.kind === "externat" ||
-    (scope.kind === "residanat" && effectiveTab === "externat_program") ||
-    (scope.kind === "annales" && !scope.facultyId);
-  const usePeriodFacet = scope.kind === "residanat" && effectiveTab === "annales";
+    (scope.kind === "residanat" && effectiveTab === "externat_program");
+  const usePeriodFacet =
+    (scope.kind === "residanat" && effectiveTab === "annales") ||
+    scope.kind === "annales";
 
   const typeClause =
     query.types && query.types.length > 0 ? Prisma.sql`type = ANY(${query.types}::text[])` : null;
@@ -1109,13 +1100,16 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
       if (query.examYears && query.examYears.length > 0) {
         clauses.push(Prisma.sql`q.exam_year = ANY(${query.examYears}::int[])`);
       }
-      if (scope.kind === "residanat" && effectiveTab === "annales" && query.periods && query.periods.length > 0) {
+      if (
+        ((scope.kind === "residanat" && effectiveTab === "annales") || scope.kind === "annales") &&
+        query.periods &&
+        query.periods.length > 0
+      ) {
         clauses.push(Prisma.sql`q.period = ANY(${query.periods}::text[])`);
       }
       const useSittingFac =
         scope.kind === "externat" ||
-        (scope.kind === "residanat" && effectiveTab === "externat_program") ||
-        (scope.kind === "annales" && !scope.facultyId);
+        (scope.kind === "residanat" && effectiveTab === "externat_program");
       if (useSittingFac) {
         const sfSql = buildSittingFacSql(query.sittingFaculties, "q.");
         if (sfSql) clauses.push(sfSql);
