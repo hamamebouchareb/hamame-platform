@@ -166,6 +166,7 @@ export default function PackDetailClient({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("unanswered");
   const [questionTypes, setQuestionTypes] = useState<QuestionType[]>(["QCS", "QCM"]);
   const [sittingFaculties, setSittingFaculties] = useState<string[]>([]);
+  const [expandedAllFaculties, setExpandedAllFaculties] = useState(false);
   const [periods, setPeriods] = useState<string[]>([]);
   const [examYears, setExamYears] = useState<number[]>([]);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -208,7 +209,8 @@ export default function PackDetailClient({
     return null;
   }, [catalogMeta.data, initialFacultySlug, packKey, userFacultyId]);
 
-  // Apply initial ?faculty= query filter once on Externat packs (and Résidanat Tab 2 when opened from a faculty).
+  // Apply initial ?faculty= query filter once on Externat packs, and default faculty-scoped
+  // Pack Résidanat Complet Tab 2 to that faculty's sittingFaculty when opened directly on Tab 2.
   const initialSittingApplied = useRef(false);
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
@@ -216,22 +218,48 @@ export default function PackDetailClient({
     if (packKey.startsWith("externat-") && initialFacultySlug) {
       initialSittingApplied.current = true;
       setSittingFaculties([myFaculty.sittingFaculty]);
+    } else if (
+      packKey.startsWith("residanat-fac-") &&
+      initialResTab === "externat_program" &&
+      !expandedAllFaculties
+    ) {
+      initialSittingApplied.current = true;
+      setSittingFaculties([myFaculty.sittingFaculty]);
     }
-  }, [myFaculty, packKey, initialFacultySlug]);
+  }, [myFaculty, packKey, initialFacultySlug, initialResTab, expandedAllFaculties]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const isResidanatPack = packKey.startsWith("residanat-");
+  const isFacultyResidanatPack = packKey.startsWith("residanat-fac-");
 
   const packQuery = useMemo(() => {
     const params = new URLSearchParams();
     if (isResidanatPack) params.append("tab", resTab);
     for (const type of questionTypes) params.append("types", type);
     for (const fac of sittingFaculties) params.append("sittingFaculties", fac);
+    if (
+      isFacultyResidanatPack &&
+      resTab === "externat_program" &&
+      sittingFaculties.length === 0 &&
+      expandedAllFaculties
+    ) {
+      params.append("allFaculties", "true");
+    }
     for (const period of periods) params.append("periods", period);
     if (examYears.length > 0) params.append("examYears", examYears.join(","));
     params.append("_k", String(quotaKey));
     return params.toString();
-  }, [isResidanatPack, resTab, questionTypes, sittingFaculties, periods, examYears, quotaKey]);
+  }, [
+    isResidanatPack,
+    isFacultyResidanatPack,
+    resTab,
+    questionTypes,
+    sittingFaculties,
+    expandedAllFaculties,
+    periods,
+    examYears,
+    quotaKey,
+  ]);
 
   const packRes = useApiResource<{ pack: PackDetail }>(
     isHydrated && user ? `/packs/${encodeURIComponent(packKey)}?${packQuery}` : null
@@ -292,15 +320,22 @@ export default function PackDetailClient({
   // Determine whether "Ma faculté" toggle is currently active for this pack + tab
   const isMyFacultyActive = useMemo(() => {
     if (!myFaculty || !pack) return false;
-    if (pack.kind === "externat" || (pack.kind === "residanat" && resTab === "externat_program")) {
+    if (pack.kind === "externat") {
       return sittingFaculties.length === 1 && sittingFaculties[0] === myFaculty.sittingFaculty;
     }
+    if (pack.kind === "residanat" && resTab === "externat_program") {
+      if (sittingFaculties.length > 0) {
+        return sittingFaculties.length === 1 && sittingFaculties[0] === myFaculty.sittingFaculty;
+      }
+      return isFacultyResidanatPack && !expandedAllFaculties && pack.facultySlug === myFaculty.slug;
+    }
     return pack.facultySlug === myFaculty.slug;
-  }, [myFaculty, pack, resTab, sittingFaculties]);
+  }, [myFaculty, pack, resTab, sittingFaculties, isFacultyResidanatPack, expandedAllFaculties]);
 
   function handleScopeToggle(targetScope: "mine" | "all") {
     if (!myFaculty || !pack) return;
     if (pack.kind === "externat" || (pack.kind === "residanat" && resTab === "externat_program")) {
+      setExpandedAllFaculties(targetScope === "all");
       setSittingFaculties(targetScope === "mine" ? [myFaculty.sittingFaculty] : []);
       return;
     }
@@ -362,7 +397,11 @@ export default function PackDetailClient({
       if (isProgramTab) {
         payload.yearLabels = EXTERNAT_YEAR_LABELS;
         payload.excludeCategories = EXCLUDED_RESIDANAT_EXTERNAT_MODULES;
-        if (sittingFaculties.length > 0) payload.sittingFaculties = sittingFaculties;
+        if (sittingFaculties.length > 0) {
+          payload.sittingFaculties = sittingFaculties;
+        } else if (!expandedAllFaculties && pack.sittingFaculty) {
+          payload.sittingFaculties = [pack.sittingFaculty];
+        }
       } else {
         payload.yearLabel = "Résidanat";
         if (pack.facultyId) payload.facultyIds = [pack.facultyId];
@@ -594,6 +633,7 @@ export default function PackDetailClient({
                       setResTab(tabKey);
                       setPeriods([]);
                       setExamYears([]);
+                      setExpandedAllFaculties(false);
                       if (tabKey === "externat_program" && myFaculty && packKey !== "residanat-national") {
                         setSittingFaculties([myFaculty.sittingFaculty]);
                       } else {
@@ -904,8 +944,14 @@ export default function PackDetailClient({
                         </legend>
                         <div className="flex flex-wrap gap-2">
                           <Pill
-                            selected={sittingFaculties.length === 0}
-                            onClick={() => setSittingFaculties([])}
+                            selected={
+                              sittingFaculties.length === 0 &&
+                              (!isFacultyResidanatPack || resTab !== "externat_program" || expandedAllFaculties)
+                            }
+                            onClick={() => {
+                              setExpandedAllFaculties(true);
+                              setSittingFaculties([]);
+                            }}
                             disabled={startingKey !== null}
                           >
                             {t("rb.allFaculties")}
@@ -913,9 +959,28 @@ export default function PackDetailClient({
                           {pack.bySittingFaculty.map((entry) => (
                             <Pill
                               key={entry.faculty}
-                              selected={sittingFaculties.includes(entry.faculty)}
+                              selected={
+                                sittingFaculties.includes(entry.faculty) ||
+                                (sittingFaculties.length === 0 &&
+                                  isFacultyResidanatPack &&
+                                  resTab === "externat_program" &&
+                                  !expandedAllFaculties &&
+                                  pack.sittingFaculty === entry.faculty)
+                              }
                               count={entry.count}
-                              onClick={() => setSittingFaculties(toggle(sittingFaculties, entry.faculty))}
+                              onClick={() => {
+                                const baseList =
+                                  sittingFaculties.length === 0 &&
+                                  isFacultyResidanatPack &&
+                                  resTab === "externat_program" &&
+                                  !expandedAllFaculties &&
+                                  pack.sittingFaculty
+                                    ? [pack.sittingFaculty]
+                                    : sittingFaculties;
+                                const next = toggle(baseList, entry.faculty);
+                                setSittingFaculties(next);
+                                setExpandedAllFaculties(next.length === 0);
+                              }}
                               disabled={startingKey !== null}
                             >
                               {entry.faculty === UNSPECIFIED_SITTING_FACULTY

@@ -788,13 +788,45 @@ const yearArrayParam = z.preprocess((value) => {
   return parts.map((p) => Number(String(p).trim())).filter((n) => Number.isFinite(n));
 }, z.array(z.number().int().min(1000).max(9999)).max(60).optional());
 
+const boolParam = z.preprocess((value) => {
+  if (value === undefined) return undefined;
+  if (typeof value === "boolean") return value;
+  const s = String(value).trim().toLowerCase();
+  if (s === "true" || s === "1") return true;
+  if (s === "false" || s === "0" || s === "") return false;
+  return value;
+}, z.boolean().optional().default(false));
+
 const packDetailQuerySchema = z.object({
   tab: z.enum(["annales", "externat_program"]).optional().default("annales"),
   types: typeArrayParam,
   sittingFaculties: stringArrayParam,
+  allFaculties: boolParam,
   examYears: yearArrayParam,
   periods: stringArrayParam,
 });
+
+function resolveEffectiveSittingFaculties(
+  scope: PackScopeResolved,
+  effectiveTab: "annales" | "externat_program",
+  query: z.infer<typeof packDetailQuerySchema>
+): string[] | undefined {
+  if (query.sittingFaculties && query.sittingFaculties.length > 0) {
+    return query.sittingFaculties;
+  }
+  // Faculty-scoped Pack Résidanat Complet Tab 2 defaults to that faculty's own
+  // non-excluded Externat modules (aligning Tab 1 + Tab 2 with the card total),
+  // unless the student explicitly expands to all faculties via ?allFaculties=true.
+  if (
+    scope.kind === "residanat" &&
+    effectiveTab === "externat_program" &&
+    scope.sittingFaculty &&
+    !query.allFaculties
+  ) {
+    return [scope.sittingFaculty];
+  }
+  return undefined;
+}
 
 interface PackScopeResolved {
   packKey: string;
@@ -981,9 +1013,10 @@ async function loadPackDetailBase(
     (scope.kind === "residanat" && effectiveTab === "annales") ||
     scope.kind === "annales";
 
+  const effectiveSittingFaculties = resolveEffectiveSittingFaculties(scope, effectiveTab, query);
   const typeClause =
     query.types && query.types.length > 0 ? Prisma.sql`type = ANY(${query.types}::text[])` : null;
-  const sittingFacClause = useSittingFacFacet ? buildSittingFacSql(query.sittingFaculties) : null;
+  const sittingFacClause = useSittingFacFacet ? buildSittingFacSql(effectiveSittingFaculties) : null;
   const examYearClause =
     query.examYears && query.examYears.length > 0
       ? Prisma.sql`exam_year = ANY(${query.examYears}::int[])`
@@ -1128,12 +1161,14 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
     const userId = req.auth?.userId;
     const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
 
+    const effectiveSittingFaculties = resolveEffectiveSittingFaculties(scope, effectiveTab, query);
+
     const cacheKey = JSON.stringify([
       scope.packKey,
       effectiveTab,
       viewerUniversityId ?? null,
       query.types ? [...query.types].sort() : null,
-      query.sittingFaculties ? [...query.sittingFaculties].sort() : null,
+      effectiveSittingFaculties ? [...effectiveSittingFaculties].sort() : null,
       query.examYears ? [...query.examYears].sort((a, b) => a - b) : null,
       query.periods ? [...query.periods].sort() : null,
     ]);
@@ -1176,7 +1211,7 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
         scope.kind === "externat" ||
         (scope.kind === "residanat" && effectiveTab === "externat_program");
       if (useSittingFac) {
-        const sfSql = buildSittingFacSql(query.sittingFaculties, "q.");
+        const sfSql = buildSittingFacSql(effectiveSittingFaculties, "q.");
         if (sfSql) clauses.push(sfSql);
       }
 
