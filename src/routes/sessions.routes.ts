@@ -293,6 +293,7 @@ const createSessionSchema = z.object({
   // Singular + plural both accepted; singular wins inside buildQuestionWhere.
   category: z.string().min(1).max(120).optional(),
   categories: z.array(z.string().min(1).max(120)).optional(),
+  excludeCategories: z.array(z.string().min(1).max(120)).max(50).optional(),
   subcategory: z.string().min(1).max(120).optional(),
   subcategories: z.array(z.string().min(1).max(120)).optional(),
   period: z.string().min(1).max(120).optional(),
@@ -339,6 +340,7 @@ export interface BuildSessionParams {
   yearLabels?: string[];
   category?: string;
   categories?: string[];
+  excludeCategories?: string[];
   subcategory?: string;
   subcategories?: string[];
   period?: string;
@@ -380,6 +382,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     yearLabels,
     category,
     categories,
+    excludeCategories,
     subcategory,
     subcategories,
     period,
@@ -556,6 +559,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     yearLabels,
     category,
     categories,
+    excludeCategories,
     subcategory,
     subcategories,
     period,
@@ -904,6 +908,7 @@ async function createSession(req: Request, res: Response, next: NextFunction) {
       yearLabels: body.yearLabels,
       category: body.category,
       categories: body.categories,
+      excludeCategories: body.excludeCategories,
       subcategory: body.subcategory,
       subcategories: body.subcategories,
       period: body.period,

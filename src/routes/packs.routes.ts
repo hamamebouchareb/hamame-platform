@@ -5,7 +5,10 @@ import { optionalAuth } from "../middleware/auth";
 import { validateQuery } from "../middleware/validate";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { UNSPECIFIED_SITTING_FACULTY } from "../lib/question-filters";
+import {
+  EXCLUDED_RESIDANAT_EXTERNAT_MODULES,
+  UNSPECIFIED_SITTING_FACULTY,
+} from "../lib/question-filters";
 import { resolveViewerUniversityId } from "../lib/university-scope";
 
 const router = Router();
@@ -245,6 +248,14 @@ async function loadPacksCatalogBase(
     ? Prisma.sql`q.faculty_id = ${selectedFac.id}`
     : Prisma.sql`TRUE`;
 
+  const excludedCategories = [...EXCLUDED_RESIDANAT_EXTERNAT_MODULES];
+  const facIds = visibleFaculties.map((f) => f.id);
+  const facSlugs = visibleFaculties.map((f) => f.slug);
+  const facNames = visibleFaculties.map((f) => f.name);
+  const facSittings = visibleFaculties.map(
+    (f) => SLUG_TO_SITTING_FACULTY[f.slug] ?? facultyShortName(f.name)
+  );
+
   const rows = await prisma.$queryRaw<
     {
       bucket: string;
@@ -310,30 +321,62 @@ async function loadPacksCatalogBase(
       COUNT(*) FILTER (WHERE type = 'QCM')::int AS qcm,
       COUNT(*) FILTER (WHERE type = 'QROC')::int AS qroc,
       COUNT(DISTINCT NULLIF(btrim(category), ''))::int AS module_count,
-      MIN(exam_year)::int AS min_exam_year,
-      MAX(exam_year)::int AS max_exam_year,
-      COUNT(DISTINCT exam_year)::int AS exam_year_count
+      COALESCE(MIN(exam_year) FILTER (WHERE year_label = 'Résidanat'), MIN(exam_year))::int AS min_exam_year,
+      COALESCE(MAX(exam_year) FILTER (WHERE year_label = 'Résidanat'), MAX(exam_year))::int AS max_exam_year,
+      COUNT(DISTINCT exam_year) FILTER (WHERE year_label = 'Résidanat')::int AS exam_year_count
     FROM base
     WHERE year_label = 'Résidanat'
+       OR (year_label <> 'Résidanat' AND COALESCE(btrim(category), '') <> ALL(${excludedCategories}::text[]))
 
     UNION ALL
 
     SELECT
       'residanat_fac'::text AS bucket,
-      faculty_id AS k1,
-      faculty_slug AS k2,
-      faculty_name AS k3,
+      fac.faculty_id AS k1,
+      fac.faculty_slug AS k2,
+      fac.faculty_name AS k3,
       COUNT(*)::int AS total,
-      COUNT(*) FILTER (WHERE type = 'QCS')::int AS qcs,
-      COUNT(*) FILTER (WHERE type = 'QCM')::int AS qcm,
-      COUNT(*) FILTER (WHERE type = 'QROC')::int AS qroc,
-      COUNT(DISTINCT NULLIF(btrim(category), ''))::int AS module_count,
-      MIN(exam_year)::int AS min_exam_year,
-      MAX(exam_year)::int AS max_exam_year,
-      COUNT(DISTINCT exam_year)::int AS exam_year_count
+      COUNT(*) FILTER (WHERE b.type = 'QCS')::int AS qcs,
+      COUNT(*) FILTER (WHERE b.type = 'QCM')::int AS qcm,
+      COUNT(*) FILTER (WHERE b.type = 'QROC')::int AS qroc,
+      COUNT(DISTINCT NULLIF(btrim(b.category), ''))::int AS module_count,
+      COALESCE(MIN(b.exam_year) FILTER (WHERE b.year_label = 'Résidanat'), MIN(b.exam_year))::int AS min_exam_year,
+      COALESCE(MAX(b.exam_year) FILTER (WHERE b.year_label = 'Résidanat'), MAX(b.exam_year))::int AS max_exam_year,
+      COUNT(DISTINCT b.exam_year) FILTER (WHERE b.year_label = 'Résidanat')::int AS exam_year_count
+    FROM unnest(
+      ${facIds}::text[],
+      ${facSlugs}::text[],
+      ${facNames}::text[],
+      ${facSittings}::text[]
+    ) AS fac(faculty_id, faculty_slug, faculty_name, sitting_fac)
+    INNER JOIN base b ON (
+      (b.year_label = 'Résidanat' AND b.faculty_slug = fac.faculty_slug)
+      OR (
+        b.year_label <> 'Résidanat'
+        AND COALESCE(btrim(b.category), '') <> ALL(${excludedCategories}::text[])
+        AND (b.sitting_label = fac.sitting_fac OR b.sitting_label LIKE fac.sitting_fac || ' %')
+      )
+    )
+    GROUP BY fac.faculty_id, fac.faculty_slug, fac.faculty_name
+
+    UNION ALL
+
+    SELECT
+      'switcher_res'::text AS bucket,
+      faculty_slug AS k1,
+      NULL::text AS k2,
+      NULL::text AS k3,
+      COUNT(*)::int AS total,
+      0::int AS qcs,
+      0::int AS qcm,
+      0::int AS qroc,
+      0::int AS module_count,
+      NULL::int AS min_exam_year,
+      NULL::int AS max_exam_year,
+      0::int AS exam_year_count
     FROM base
     WHERE year_label = 'Résidanat' AND faculty_slug <> 'medicine'
-    GROUP BY faculty_id, faculty_slug, faculty_name
+    GROUP BY faculty_slug
 
     UNION ALL
 
@@ -391,7 +434,11 @@ async function loadPacksCatalogBase(
       case "residanat_fac":
         if (r.k2 && r.total > 0) {
           resFacRows.push(r);
-          resCountBySlug.set(r.k2, r.total);
+        }
+        break;
+      case "switcher_res":
+        if (r.k1 && r.total > 0) {
+          resCountBySlug.set(r.k1, r.total);
         }
         break;
       case "annales_free":
@@ -580,6 +627,9 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
       const annalesFacultyWhere = selectedOpt
         ? Prisma.sql`q.faculty_id = ${selectedOpt.facultyId}::uuid`
         : Prisma.sql`TRUE`;
+      const excludedCategories = [...EXCLUDED_RESIDANAT_EXTERNAT_MODULES];
+      const progFacSlugs = catalog.faculties.map((f) => f.slug);
+      const progFacSittings = catalog.faculties.map((f) => f.sittingFaculty);
 
       const progRows = await prisma.$queryRaw<
         {
@@ -607,6 +657,7 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
             f.slug AS faculty_slug,
             q.type,
             q.source,
+            q.category,
             q.exam_year,
             q.sitting_label,
             l.is_correct
@@ -640,18 +691,29 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
           COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS TRUE)::int AS correct
         FROM joined
         WHERE year_label = 'Résidanat'
+           OR (year_label <> 'Résidanat' AND COALESCE(btrim(category), '') <> ALL(${excludedCategories}::text[]))
 
         UNION ALL
 
         SELECT
           'residanat_fac'::text AS bucket,
-          faculty_slug AS k1,
+          fac.faculty_slug AS k1,
           COUNT(*)::int AS resolved,
-          COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS NOT NULL)::int AS gradable,
-          COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS TRUE)::int AS correct
-        FROM joined
-        WHERE year_label = 'Résidanat'
-        GROUP BY faculty_slug
+          COUNT(*) FILTER (WHERE j.type IN ('QCS', 'QCM') AND j.is_correct IS NOT NULL)::int AS gradable,
+          COUNT(*) FILTER (WHERE j.type IN ('QCS', 'QCM') AND j.is_correct IS TRUE)::int AS correct
+        FROM unnest(
+          ${progFacSlugs}::text[],
+          ${progFacSittings}::text[]
+        ) AS fac(faculty_slug, sitting_fac)
+        INNER JOIN joined j ON (
+          (j.year_label = 'Résidanat' AND j.faculty_slug = fac.faculty_slug)
+          OR (
+            j.year_label <> 'Résidanat'
+            AND COALESCE(btrim(j.category), '') <> ALL(${excludedCategories}::text[])
+            AND (j.sitting_label = fac.sitting_fac OR j.sitting_label LIKE fac.sitting_fac || ' %')
+          )
+        )
+        GROUP BY fac.faculty_slug
 
         UNION ALL
 
@@ -886,6 +948,9 @@ function buildScopeBaseClauses(
   } else if (scope.kind === "residanat") {
     if (tab === "externat_program") {
       baseClauses.push(Prisma.sql`y.label <> 'Résidanat'`);
+      baseClauses.push(
+        Prisma.sql`COALESCE(btrim(q.category), '') <> ALL(${[...EXCLUDED_RESIDANAT_EXTERNAT_MODULES]}::text[])`
+      );
     } else {
       baseClauses.push(Prisma.sql`y.label = 'Résidanat'`);
       if (scope.facultyId) baseClauses.push(Prisma.sql`f.id = ${scope.facultyId}::uuid`);

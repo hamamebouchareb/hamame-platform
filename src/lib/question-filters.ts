@@ -11,6 +11,16 @@ const VISIBLE_ROLLOUT_STATUSES = ["beta", "live"] as const;
 // (NULL, empty, or generic "Externat [YYYY]" / "Résidanat [YYYY]" sittings).
 export const UNSPECIFIED_SITTING_FACULTY = "__UNSPECIFIED__";
 
+// Non-Résidanat Year 1 foundational modules excluded from Pack Résidanat Tab 2
+// (`externat_program`) and Pack Résidanat Complet combined totals. Cytologie stays included.
+export const EXCLUDED_RESIDANAT_EXTERNAT_MODULES = [
+  "SSH",
+  "Chimie",
+  "Physique / Biophysique",
+  "Physique",
+  "Biostatistiques",
+] as const;
+
 // Shared question-matching filter logic for GET /api/questions (single-id filters) and
 // POST /api/sessions (array filters for the session builder). Kept in one place so the
 // unit -> module -> year -> faculty traversal isn't duplicated/drifted between the two.
@@ -57,6 +67,9 @@ export interface QuestionFilterInput {
   // filter. Singular wins over plural, mirroring type/types.
   category?: string;
   categories?: string[];
+  // Categories to exclude (e.g. non-Résidanat Y1 modules on Pack Résidanat Tab 2).
+  // NULL/untagged categories are preserved so 'Autre' rows are not silently dropped.
+  excludeCategories?: string[];
   subcategory?: string;
   subcategories?: string[];
   period?: string;
@@ -179,6 +192,12 @@ export function buildQuestionWhere(input: QuestionFilterInput): Prisma.QuestionW
     } else {
       where.category = { in: catList };
     }
+  }
+
+  if (input.excludeCategories && input.excludeCategories.length > 0) {
+    andConditions.push({
+      OR: [{ category: null }, { category: { notIn: input.excludeCategories } }],
+    });
   }
 
   if (subcatList.length > 0) {

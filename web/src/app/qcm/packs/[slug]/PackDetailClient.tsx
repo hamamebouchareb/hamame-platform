@@ -46,6 +46,16 @@ const EXTERNAT_YEAR_LABELS = [
   "Externat Général",
 ];
 
+// Non-Résidanat Year 1 foundational modules excluded from Pack Résidanat Tab 2
+// (kept in sync with EXCLUDED_RESIDANAT_EXTERNAT_MODULES in src/lib/question-filters.ts).
+const EXCLUDED_RESIDANAT_EXTERNAT_MODULES = [
+  "SSH",
+  "Chimie",
+  "Physique / Biophysique",
+  "Physique",
+  "Biostatistiques",
+];
+
 const EXTERNAT_TITLE_KEYS: Record<number, I18nKey> = {
   1: "packs.externatYear1",
   2: "packs.externatYear2",
@@ -351,6 +361,7 @@ export default function PackDetailClient({
     } else if (pack.kind === "residanat") {
       if (isProgramTab) {
         payload.yearLabels = EXTERNAT_YEAR_LABELS;
+        payload.excludeCategories = EXCLUDED_RESIDANAT_EXTERNAT_MODULES;
         if (sittingFaculties.length > 0) payload.sittingFaculties = sittingFaculties;
       } else {
         payload.yearLabel = "Résidanat";

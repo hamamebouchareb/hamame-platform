@@ -1,6 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildQuestionWhere, type QuestionFilterInput } from "./question-filters";
+import {
+  buildQuestionWhere,
+  EXCLUDED_RESIDANAT_EXTERNAT_MODULES,
+  type QuestionFilterInput,
+} from "./question-filters";
 
 // BR-2: only approved questions reach students. The `status` input field is
 // internal-only — verified by grep, no route passes user input into it, so
@@ -90,5 +94,23 @@ describe("buildQuestionWhere (BR-2)", () => {
   it("applies the faculty rollout gate even with zero filters", () => {
     const where = buildQuestionWhere(base);
     assert.deepEqual(facultyStatuses(where), { in: ["beta", "live"] });
+  });
+
+  it("excludes specified categories while preserving NULL categories", () => {
+    const where = buildQuestionWhere({
+      ...base,
+      excludeCategories: [...EXCLUDED_RESIDANAT_EXTERNAT_MODULES],
+    });
+    assert.ok(Array.isArray(where.AND));
+    assert.deepEqual(where.AND, [
+      { universityId: null },
+      {
+        OR: [
+          { category: null },
+          { category: { notIn: ["SSH", "Chimie", "Physique / Biophysique", "Physique", "Biostatistiques"] } },
+        ],
+      },
+    ]);
+    assert.ok(!EXCLUDED_RESIDANAT_EXTERNAT_MODULES.includes("Cytologie" as never));
   });
 });
