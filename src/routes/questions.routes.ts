@@ -8,7 +8,16 @@ import { limitQuestionReads } from "../middleware/rateLimit";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { buildQuestionWhere, UNSPECIFIED_SITTING_FACULTY } from "../lib/question-filters";
-import { getUserEntitlements, isFacultyEntitled, type UserEntitlements } from "../lib/entitlements";
+import {
+  buildEntitledCountsSqlClause,
+  buildEntitledQuestionPrismaFilter,
+  checkRequestedFacultyAccess,
+  getUserEntitlements,
+  hasFullFacultyAccess,
+  isAnnalesFreeScope,
+  isFacultyEntitled,
+  type UserEntitlements,
+} from "../lib/entitlements";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 
 // docs/hamame_api_contract.md — "Question Bank & Sessions" section (question-level
@@ -78,7 +87,28 @@ async function listQuestions(req: Request, res: Response, next: NextFunction) {
     // exists purely so a signed-in student's university can be read here at all. An
     // anonymous caller resolves to null, i.e. global questions only (FR-10a).
     const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth?.userId);
-    const where = buildQuestionWhere({
+    const entitlements = req.auth?.userId
+      ? await getUserEntitlements(prisma, req.auth.userId)
+      : null;
+
+    if (entitlements && !hasFullFacultyAccess(entitlements)) {
+      const hasExplicitFacultyParam =
+        Boolean(facultyId) ||
+        Boolean(facultyIds && facultyIds.length > 0) ||
+        Boolean(sittingLabel);
+      if (hasExplicitFacultyParam) {
+        const deniedMsg = checkRequestedFacultyAccess(entitlements, {
+          facultyId,
+          facultyIds,
+          sittingLabel,
+        });
+        if (deniedMsg) {
+          throw new ApiError(403, "PACK_REQUIRED", deniedMsg);
+        }
+      }
+    }
+
+    const baseWhere = buildQuestionWhere({
       ids,
       unitId,
       moduleId,
@@ -96,6 +126,10 @@ async function listQuestions(req: Request, res: Response, next: NextFunction) {
       period,
       viewerUniversityId,
     });
+    const entitlementFilter = entitlements ? buildEntitledQuestionPrismaFilter(entitlements) : null;
+    const where: Prisma.QuestionWhereInput = entitlementFilter
+      ? { AND: [baseWhere, entitlementFilter] }
+      : baseWhere;
 
     const [total, questions] = await Promise.all([
       prisma.question.count({ where }),
@@ -198,6 +232,8 @@ const countsQuerySchema = z.object({
   examYears: yearArrayQueryParam,
   examYearFrom: z.coerce.number().int().min(1000).max(9999).optional(),
   examYearTo: z.coerce.number().int().min(1000).max(9999).optional(),
+  hasExamYear: z.coerce.boolean().optional(),
+  packKey: z.string().min(1).max(120).optional(),
   sittingLabel: z.string().min(1).max(120).optional(),
   sittingFaculty: z.string().min(1).max(120).optional(),
   lockedSittingFaculty: z.string().min(1).max(120).optional(),
@@ -281,7 +317,8 @@ interface CountsQueryRow {
 
 async function computeQuestionCounts(
   params: z.infer<typeof countsQuerySchema>,
-  viewerUniversityId: string | null
+  viewerUniversityId: string | null,
+  entitlementSqlClause: Prisma.Sql | null = null
 ) {
   const {
     facultyId,
@@ -297,6 +334,7 @@ async function computeQuestionCounts(
     examYears,
     examYearFrom,
     examYearTo,
+    hasExamYear,
     sittingLabel,
     sittingFaculty,
     lockedSittingFaculty,
@@ -328,6 +366,8 @@ async function computeQuestionCounts(
   if (yearLabel) baseClauses.push(Prisma.sql`y.label = ${yearLabel}`);
   if (yearId) baseClauses.push(Prisma.sql`y.id = ${yearId}::uuid`);
   if (source) baseClauses.push(Prisma.sql`q.source = ${source}`);
+  if (hasExamYear) baseClauses.push(Prisma.sql`q.exam_year IS NOT NULL`);
+  if (entitlementSqlClause) baseClauses.push(entitlementSqlClause);
   const enforcedSittingFac = lockedSittingFaculty ?? sittingFaculty;
   if (enforcedSittingFac) {
     baseClauses.push(
@@ -621,7 +661,60 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
       ? await getUserEntitlements(prisma, req.auth.userId)
       : null;
 
+    // Enforce strict server-side faculty entitlement on authenticated count requests.
+    // Free Annales (packKey=annales-* or hasExamYear=true on Résidanat) may browse all faculties;
+    // any other explicit request for a locked faculty returns 403 PACK_REQUIRED.
+    if (entitlements && !hasFullFacultyAccess(entitlements)) {
+      const hasExplicitFacultyParam =
+        Boolean(parsed.facultyId) ||
+        Boolean(parsed.facultyIds && parsed.facultyIds.length > 0) ||
+        Boolean(parsed.sittingFaculty) ||
+        Boolean(parsed.lockedSittingFaculty) ||
+        Boolean(parsed.sittingFaculties && parsed.sittingFaculties.length > 0) ||
+        Boolean(parsed.sittingLabel);
+      if (hasExplicitFacultyParam) {
+        const deniedMsg = checkRequestedFacultyAccess(entitlements, {
+          facultyId: parsed.facultyId,
+          facultyIds: parsed.facultyIds,
+          sittingFaculty: parsed.sittingFaculty,
+          lockedSittingFaculty: parsed.lockedSittingFaculty,
+          sittingFaculties: parsed.sittingFaculties,
+          sittingLabel: parsed.sittingLabel,
+          packKey: parsed.packKey,
+          hasExamYear: parsed.hasExamYear,
+          yearLabel: parsed.yearLabel,
+        });
+        if (deniedMsg) {
+          throw new ApiError(403, "PACK_REQUIRED", deniedMsg);
+        }
+      }
+    }
+
+    const entitlementSqlClause = entitlements
+      ? buildEntitledCountsSqlClause(entitlements, {
+          packKey: parsed.packKey,
+          hasExamYear: parsed.hasExamYear,
+          yearLabel: parsed.yearLabel,
+        })
+      : null;
+
+    const entitlementCacheScope = !entitlements || hasFullFacultyAccess(entitlements)
+      ? "full"
+      : isAnnalesFreeScope({
+            packKey: parsed.packKey,
+            hasExamYear: parsed.hasExamYear,
+            yearLabel: parsed.yearLabel,
+          })
+        ? "annales"
+        : JSON.stringify({
+            f: [...entitlements.unlockedFacultyIds].sort(),
+            s: [...entitlements.unlockedSittingFaculties].sort(),
+            y: [...entitlements.unlockedYearIds].sort(),
+            m: [...entitlements.unlockedModuleIds].sort(),
+          });
+
     const cacheKey = JSON.stringify([
+      entitlementCacheScope,
       viewerUniversityId ?? null,
       parsed.facultyId ?? null,
       parsed.facultyIds ? [...parsed.facultyIds].sort() : null,
@@ -635,6 +728,8 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
       parsed.examYears ? [...parsed.examYears].sort((a, b) => a - b) : null,
       parsed.examYearFrom ?? null,
       parsed.examYearTo ?? null,
+      parsed.hasExamYear ?? null,
+      parsed.packKey ?? null,
       parsed.sittingLabel ?? null,
       parsed.sittingFaculty ?? null,
       parsed.lockedSittingFaculty ?? null,
@@ -654,7 +749,7 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
       // Stale-While-Revalidate: refresh in the background without blocking the response.
       if (cached.isStale && !countsInFlight.has(cacheKey)) {
         countsInFlight.add(cacheKey);
-        computeQuestionCounts(parsed, viewerUniversityId)
+        computeQuestionCounts(parsed, viewerUniversityId, entitlementSqlClause)
           .then((fresh) => setCachedCounts(cacheKey, fresh))
           .catch(() => {
             // Keep serving stale until next attempt or expiry.
@@ -664,7 +759,7 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
       return;
     }
 
-    const payload = await computeQuestionCounts(parsed, viewerUniversityId);
+    const payload = await computeQuestionCounts(parsed, viewerUniversityId, entitlementSqlClause);
     setCachedCounts(cacheKey, payload);
     res.status(200).json(attachEntitlementLocks(payload, entitlements));
   } catch (err) {

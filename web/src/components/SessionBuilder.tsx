@@ -58,6 +58,8 @@ export interface SessionConfig {
   timeLimitSeconds?: number | null;
   resultSort: ResultSort;
   showStats: boolean;
+  packKey?: string;
+  hasExamYear?: boolean;
 }
 
 /** "Repeat my last quiz" hydration (the session echo carries settings, not scope). */
@@ -78,6 +80,14 @@ export interface SessionBuilderProps {
   lockedSittingFaculty?: string;
   /** Lock builder strictly to one Résidanat faculty id (paid faculty pack). */
   lockedFacultyId?: string;
+  /** Pre-scope and lock the study year (e.g. "Year 4" or "Résidanat") inside a Pack view. */
+  lockedYearLabel?: string;
+  /** Pack key when embedded inside a Pack workspace (sent to counts + session creation). */
+  packKey?: string;
+  /** Restrict to official concours papers with examYear IS NOT NULL (Annales Gratuit). */
+  hasExamYear?: boolean;
+  /** Embedded inside a Pack workspace: hides Externat/Résidanat switcher and year picker. */
+  embeddedInPack?: boolean;
   /** Annales Gratuit mode: allows picking any faculty with > 0 questions. */
   allowAllFaculties?: boolean;
   entitlements?: Entitlements | null;
@@ -226,6 +236,10 @@ export function SessionBuilder({
   initialYearId = null,
   lockedSittingFaculty,
   lockedFacultyId,
+  lockedYearLabel,
+  packKey,
+  hasExamYear = false,
+  embeddedInPack = false,
   allowAllFaculties = false,
   entitlements = null,
   prefill = null,
@@ -236,9 +250,20 @@ export function SessionBuilder({
 }: SessionBuilderProps) {
   const effectiveLockedSittingFaculty = !allowAllFaculties && lockedSittingFaculty ? lockedSittingFaculty : null;
   const effectiveLockedFacultyId = !allowAllFaculties && lockedFacultyId ? lockedFacultyId : null;
+  const isYearLocked = Boolean(lockedYearLabel);
   const { t } = useLanguage();
-  const [tab, setTab] = useState<BuilderTab>(effectiveLockedFacultyId ? "residanat" : "externat");
-  const [externatYear, setExternatYear] = useState<string>("Year 4");
+  const [tab, setTab] = useState<BuilderTab>(
+    lockedYearLabel
+      ? lockedYearLabel === RESIDANAT_YEAR_LABEL
+        ? "residanat"
+        : "externat"
+      : effectiveLockedFacultyId
+        ? "residanat"
+        : "externat"
+  );
+  const [externatYear, setExternatYear] = useState<string>(
+    lockedYearLabel && lockedYearLabel !== RESIDANAT_YEAR_LABEL ? lockedYearLabel : "Year 4"
+  );
   const [resSubMode, setResSubMode] = useState<ResidanatSubMode>("annale");
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
@@ -264,14 +289,14 @@ export function SessionBuilder({
   const yearLabel = tab === "residanat" ? RESIDANAT_YEAR_LABEL : externatYear;
   const isResidanat = tab === "residanat";
 
-  // Hydrate default tab/year from the logged-in student's profile year once.
+  // Hydrate default tab/year from the logged-in student's profile year once (skip when locked to a Pack).
   const profileYears = useApiResource<{ years: Year[] }>(
-    initialFacultyId && initialYearId ? `/faculties/${initialFacultyId}/years` : null
+    !isYearLocked && initialFacultyId && initialYearId ? `/faculties/${initialFacultyId}/years` : null
   );
   const profileHydrated = useRef(false);
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    if (profileHydrated.current || !initialYearId || !profileYears.data?.years) return;
+    if (isYearLocked || profileHydrated.current || !initialYearId || !profileYears.data?.years) return;
     const match = profileYears.data.years.find((y) => y.id === initialYearId);
     if (!match) return;
     profileHydrated.current = true;
@@ -281,7 +306,7 @@ export function SessionBuilder({
       setTab("externat");
       setExternatYear(match.label);
     }
-  }, [initialYearId, profileYears.data]);
+  }, [isYearLocked, initialYearId, profileYears.data]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   function resetScopeFilters() {
@@ -312,6 +337,8 @@ export function SessionBuilder({
   const rawCountsQuery = useMemo(() => {
     const params = new URLSearchParams();
     params.append("yearLabel", yearLabel);
+    if (packKey) params.append("packKey", packKey);
+    if (hasExamYear) params.append("hasExamYear", "true");
     if (isResidanat) {
       const effectiveFacIds = effectiveLockedFacultyId ? [effectiveLockedFacultyId] : facultyIds;
       if (effectiveFacIds.length > 0) params.append("facultyIds", effectiveFacIds.join(","));
@@ -330,6 +357,8 @@ export function SessionBuilder({
     return params.toString();
   }, [
     yearLabel,
+    packKey,
+    hasExamYear,
     isResidanat,
     effectiveLockedFacultyId,
     effectiveLockedSittingFaculty,
@@ -401,12 +430,24 @@ export function SessionBuilder({
 
   const total = data?.total;
   const access = entitlements?.access;
+  const hasFullAccess = Boolean(
+    access?.isFullPro === true ||
+      entitlements?.premium?.unrestricted === true ||
+      entitlements?.premium?.allResidanatFaculties === true ||
+      access?.unlockedSittingFaculties.includes("*")
+  );
+  const hasPaidEntitlement =
+    hasFullAccess ||
+    (access?.unlockedFacultyIds.length ?? 0) > 0 ||
+    (access?.unlockedSittingFaculties.length ?? 0) > 0 ||
+    (access?.unlockedYearIds.length ?? 0) > 0 ||
+    (access?.unlockedModuleIds.length ?? 0) > 0;
+  // A free user outside Annales Gratuit has no unlocked paid packs for Session personnalisée.
+  const isLockedCustomBuilder = Boolean(entitlements && !allowAllFaculties && !hasPaidEntitlement);
   const isUnlimited =
     !entitlements ||
-    access?.isFullPro === true ||
-    entitlements.dailyQuestions.isUnlimited === true ||
-    entitlements.premium?.unrestricted === true ||
-    entitlements.premium?.allResidanatFaculties === true ||
+    hasFullAccess ||
+    (!allowAllFaculties && hasPaidEntitlement) ||
     (isResidanat &&
       facultyIds.length > 0 &&
       facultyIds.every((fid) => access?.unlockedFacultyIds.includes(fid) || entitlements.premium?.facultyId === fid)) ||
@@ -551,10 +592,17 @@ export function SessionBuilder({
     size: effectiveSize,
     resultSort,
     showStats,
+    ...(packKey ? { packKey } : {}),
+    ...(hasExamYear ? { hasExamYear: true } : {}),
     ...(mode === "exam" ? { timeLimitSeconds } : {}),
   };
 
-  const canStart = !isStarting && questionTypes.length > 0 && (total ?? 0) > 0 && (isUnlimited || maxAllowed > 0);
+  const canStart =
+    !isStarting &&
+    !isLockedCustomBuilder &&
+    questionTypes.length > 0 &&
+    (total ?? 0) > 0 &&
+    (isUnlimited || maxAllowed > 0);
   const formattedTotal = total !== undefined ? total.toLocaleString() : "—";
 
   const moduleSection = (stepIndex: number) => (
@@ -697,6 +745,7 @@ export function SessionBuilder({
       </Step>
     ) : null;
 
+  const unlockedFacultyChipCount = facultyChips.filter((c) => allowAllFaculties || !c.locked).length;
   const residanatFacultyBlock = effectiveLockedFacultyId ? (
     <div className="inline-flex min-h-touch-target items-center gap-2 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-3.5 text-meta font-semibold text-accent-soft">
       <span>
@@ -709,22 +758,40 @@ export function SessionBuilder({
       </span>
     </div>
   ) : (
-    <div className="flex flex-wrap gap-2">
-      <Chip selected={facultyIds.length === 0} onClick={() => setFacultyIds([])} disabled={isStarting}>
-        {t("rb.allFaculties")}
-      </Chip>
-      {facultyChips.map((chip) => (
-        <Chip
-          key={chip.id}
-          selected={facultyIds.includes(chip.id)}
-          onClick={() => setFacultyIds(toggle(facultyIds, chip.id))}
-          count={chip.count}
-          disabled={isStarting}
-        >
-          {!allowAllFaculties && chip.locked ? "🔒 " : ""}
-          {chip.label}
-        </Chip>
-      ))}
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap gap-2">
+        {allowAllFaculties || hasFullAccess || unlockedFacultyChipCount > 1 ? (
+          <Chip selected={facultyIds.length === 0} onClick={() => setFacultyIds([])} disabled={isStarting}>
+            {t("rb.allFaculties")}
+          </Chip>
+        ) : null}
+        {facultyChips.map((chip) => {
+          const isChipLocked = !allowAllFaculties && chip.locked;
+          return (
+            <Chip
+              key={chip.id}
+              selected={facultyIds.includes(chip.id)}
+              onClick={() => {
+                if (isChipLocked) return;
+                setFacultyIds(toggle(facultyIds, chip.id));
+              }}
+              count={chip.count}
+              disabled={isStarting || isChipLocked}
+            >
+              {isChipLocked ? "🔒 " : ""}
+              {chip.label}
+            </Chip>
+          );
+        })}
+      </div>
+      {!allowAllFaculties && !hasFullAccess && hasPaidEntitlement ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-input border border-border bg-surface-2 px-3 py-2 text-caption text-text-secondary">
+          <span>🔒 {t("rb.unlockOtherFacultiesHint")}</span>
+          <Link href="/offres" className="font-semibold text-accent-soft hover:underline">
+            {t("rb.unlockPackCta")}
+          </Link>
+        </div>
+      ) : null}
     </div>
   );
 
@@ -784,65 +851,93 @@ export function SessionBuilder({
         if (canStart) onStart(config);
       }}
     >
-      {/* Top 2-tab segmented toggle: Externat | Résidanat */}
-      <div
-        role="tablist"
-        aria-label={t("rb.stepStage")}
-        className="grid grid-cols-2 gap-1 rounded-pill border border-border bg-surface-2 p-1"
-      >
-        {(["externat", "residanat"] as const).map((tabKey) => {
-          const active = tab === tabKey;
-          return (
-            <button
-              key={tabKey}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => handleSelectTab(tabKey)}
-              disabled={isStarting}
-              className={cx(
-                "min-h-touch-target rounded-pill px-4 text-body font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                active
-                  ? "bg-accent-qcm text-white shadow-glow-qcm"
-                  : "text-text-secondary hover:text-text-primary"
-              )}
+      {/* Free user upgrade CTA when visiting standalone Session personnalisée without an active Pack */}
+      {isLockedCustomBuilder ? (
+        <section className="rounded-card border border-accent-qcm/40 bg-accent-qcm/5 p-card-padding shadow-card">
+          <h2 className="font-display text-body font-semibold text-text-primary">
+            🔒 {t("rb.lockedBuilderTitle")}
+          </h2>
+          <p className="mt-1.5 text-meta text-text-secondary">{t("rb.lockedBuilderDesc")}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Link
+              href="/offres"
+              className="inline-flex min-h-touch-target items-center justify-center rounded-pill bg-accent-qcm px-4 text-meta font-semibold text-white transition hover:opacity-95"
             >
-              {t(tabKey === "externat" ? "rb.tabExternat" : "rb.tabResidanat")}
-            </button>
-          );
-        })}
-      </div>
+              {t("rb.unlockPackCta")}
+            </Link>
+            <Link
+              href="/qcm/packs/annales-national"
+              className="inline-flex min-h-touch-target items-center justify-center rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-text-primary transition hover:bg-surface-2"
+            >
+              {t("rb.tryFreeAnnalesCta")}
+            </Link>
+          </div>
+        </section>
+      ) : null}
+
+      {/* Top 2-tab segmented toggle: Externat | Résidanat (hidden when embedded in a Pack) */}
+      {!embeddedInPack && !isYearLocked ? (
+        <div
+          role="tablist"
+          aria-label={t("rb.stepStage")}
+          className="grid grid-cols-2 gap-1 rounded-pill border border-border bg-surface-2 p-1"
+        >
+          {(["externat", "residanat"] as const).map((tabKey) => {
+            const active = tab === tabKey;
+            return (
+              <button
+                key={tabKey}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => handleSelectTab(tabKey)}
+                disabled={isStarting}
+                className={cx(
+                  "min-h-touch-target rounded-pill px-4 text-body font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                  active
+                    ? "bg-accent-qcm text-white shadow-glow-qcm"
+                    : "text-text-secondary hover:text-text-primary"
+                )}
+              >
+                {t(tabKey === "externat" ? "rb.tabExternat" : "rb.tabResidanat")}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
 
       {/* TAB 1: EXTERNAT */}
       {!isResidanat ? (
         <>
-          <Step index={1} title={t("rb.stepExternatYear")} done={true}>
-            <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
-              {EXTERNAT_YEAR_PILLS.map((pill) => {
-                const selected = externatYear === pill.value;
-                return (
-                  <button
-                    key={pill.value}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => handleSelectExternatYear(pill.value)}
-                    disabled={isStarting}
-                    className={cx(
-                      "min-h-touch-target shrink-0 rounded-pill border px-4 text-body font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                      selected
-                        ? "border-accent-qcm bg-accent-qcm text-white"
-                        : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
-                    )}
-                  >
-                    {t(pill.pillKey)}
-                  </button>
-                );
-              })}
-            </div>
-          </Step>
+          {!embeddedInPack && !isYearLocked ? (
+            <Step index={1} title={t("rb.stepExternatYear")} done={true}>
+              <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
+                {EXTERNAT_YEAR_PILLS.map((pill) => {
+                  const selected = externatYear === pill.value;
+                  return (
+                    <button
+                      key={pill.value}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => handleSelectExternatYear(pill.value)}
+                      disabled={isStarting}
+                      className={cx(
+                        "min-h-touch-target shrink-0 rounded-pill border px-4 text-body font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                        selected
+                          ? "border-accent-qcm bg-accent-qcm text-white"
+                          : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                      )}
+                    >
+                      {t(pill.pillKey)}
+                    </button>
+                  );
+                })}
+              </div>
+            </Step>
+          ) : null}
 
-          {moduleSection(2)}
-          {topicSection(3)}
+          {moduleSection(embeddedInPack || isYearLocked ? 1 : 2)}
+          {topicSection(embeddedInPack || isYearLocked ? 2 : 3)}
         </>
       ) : (
         /* TAB 2: RÉSIDANAT */
@@ -964,28 +1059,46 @@ export function SessionBuilder({
                   {t("rb.sittingFacultyLabel")}
                 </legend>
                 <div className="flex flex-wrap gap-2">
-                  <Chip
-                    selected={sittingFaculties.length === 0}
-                    onClick={() => setSittingFaculties([])}
-                    disabled={isStarting}
-                  >
-                    {t("rb.allFaculties")}
-                  </Chip>
-                  {sittingFacultyChips.map((entry) => (
+                  {allowAllFaculties ||
+                  hasFullAccess ||
+                  sittingFacultyChips.filter((e) => !e.locked).length > 1 ? (
                     <Chip
-                      key={entry.faculty}
-                      selected={sittingFaculties.includes(entry.faculty)}
-                      onClick={() => setSittingFaculties(toggle(sittingFaculties, entry.faculty))}
-                      count={entry.count}
+                      selected={sittingFaculties.length === 0}
+                      onClick={() => setSittingFaculties([])}
                       disabled={isStarting}
                     >
-                      {!allowAllFaculties && entry.locked ? "🔒 " : ""}
-                      {entry.faculty === UNSPECIFIED_SITTING_FACULTY
-                        ? t("rb.facultyUnspecified")
-                        : entry.faculty}
+                      {t("rb.allFaculties")}
                     </Chip>
-                  ))}
+                  ) : null}
+                  {sittingFacultyChips.map((entry) => {
+                    const isEntryLocked = !allowAllFaculties && Boolean(entry.locked);
+                    return (
+                      <Chip
+                        key={entry.faculty}
+                        selected={sittingFaculties.includes(entry.faculty)}
+                        onClick={() => {
+                          if (isEntryLocked) return;
+                          setSittingFaculties(toggle(sittingFaculties, entry.faculty));
+                        }}
+                        count={entry.count}
+                        disabled={isStarting || isEntryLocked}
+                      >
+                        {isEntryLocked ? "🔒 " : ""}
+                        {entry.faculty === UNSPECIFIED_SITTING_FACULTY
+                          ? t("rb.facultyUnspecified")
+                          : entry.faculty}
+                      </Chip>
+                    );
+                  })}
                 </div>
+                {!allowAllFaculties && !hasFullAccess && hasPaidEntitlement ? (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-input border border-border bg-surface-2 px-3 py-2 text-caption text-text-secondary">
+                    <span>🔒 {t("rb.unlockOtherFacultiesHint")}</span>
+                    <Link href="/offres" className="font-semibold text-accent-soft hover:underline">
+                      {t("rb.unlockPackCta")}
+                    </Link>
+                  </div>
+                ) : null}
               </fieldset>
             ) : null}
 

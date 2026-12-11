@@ -21,6 +21,8 @@ import {
   LoadingSkeleton,
   PageShell,
   RewardedQcmAdCard,
+  SessionBuilder,
+  type SessionConfig,
 } from "@/components";
 import {
   UNSPECIFIED_SITTING_FACULTY,
@@ -162,6 +164,7 @@ export default function PackDetailClient({
   const { user, isHydrated } = useRequireAuth();
   const { t } = useLanguage();
 
+  const [packView, setPackView] = useState<"modules" | "custom">("modules");
   const [resTab, setResTab] = useState<ResidanatTab>(initialResTab);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("unanswered");
   const [questionTypes, setQuestionTypes] = useState<QuestionType[]>(["QCS", "QCM"]);
@@ -302,7 +305,6 @@ export default function PackDetailClient({
   const isUnlimited =
     !entitlements.data ||
     access?.isFullPro === true ||
-    entitlements.data.dailyQuestions.isUnlimited === true ||
     entitlements.data.premium?.unrestricted === true ||
     entitlements.data.premium?.allResidanatFaculties === true ||
     (pack?.facultyId != null &&
@@ -444,6 +446,46 @@ export default function PackDetailClient({
       const { session } = await apiFetch<{ session: { id: string } }>("/sessions", {
         method: "POST",
         body: JSON.stringify(payload),
+      });
+      router.push(`/sessions/${session.id}`);
+    } catch (err) {
+      if (isDailyLimitError(err)) {
+        setStartError(t("quota.reachedDesc"));
+        setQuotaKey((k) => k + 1);
+      } else {
+        setStartError(err instanceof ApiError ? err.message : t("qcmBuilder.startError"));
+      }
+      setStartingKey(null);
+    }
+  }
+
+  async function handleCustomSessionStart(config: SessionConfig) {
+    if (!pack || startingKey !== null) return;
+    setStartingKey("__custom__");
+    setStartError(null);
+    try {
+      const { session } = await apiFetch<{ session: { id: string } }>("/sessions", {
+        method: "POST",
+        body: JSON.stringify({
+          name: config.name,
+          packKey: pack.packKey,
+          mode: config.mode,
+          yearLabel: config.yearLabel,
+          ...(pack.kind === "annales" ? { hasExamYear: true } : {}),
+          ...(config.facultyIds.length > 0 ? { facultyIds: config.facultyIds } : {}),
+          ...(config.sittingFaculties.length > 0 ? { sittingFaculties: config.sittingFaculties } : {}),
+          ...(config.examYears.length > 0 ? { examYears: config.examYears } : {}),
+          ...(config.periods.length > 0 ? { periods: config.periods } : {}),
+          ...(config.categories.length > 0 ? { categories: config.categories } : {}),
+          ...(config.subcategories.length > 0 ? { subcategories: config.subcategories } : {}),
+          questionTypes: config.questionTypes,
+          size: config.size,
+          sort: config.resultSort,
+          showStats: config.showStats,
+          ...(config.mode === "exam" && config.timeLimitSeconds
+            ? { timeLimitSeconds: config.timeLimitSeconds }
+            : {}),
+        }),
       });
       router.push(`/sessions/${session.id}`);
     } catch (err) {
@@ -734,6 +776,61 @@ export default function PackDetailClient({
 
           {pack ? (
             <div className="mt-4 flex flex-col gap-4">
+              {/* PACK WORKSPACE VIEW SWITCHER: Modules & Cours | Session personnalisée */}
+              <div
+                role="tablist"
+                aria-label={t("packs.viewModeAria")}
+                className="grid max-w-md grid-cols-2 gap-1 rounded-pill border border-border bg-surface-2 p-1"
+              >
+                {(["modules", "custom"] as const).map((viewKey) => {
+                  const active = packView === viewKey;
+                  return (
+                    <button
+                      key={viewKey}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => {
+                        setPackView(viewKey);
+                        setStartError(null);
+                      }}
+                      className={cx(
+                        "min-h-touch-target truncate rounded-pill px-4 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                        active
+                          ? "bg-accent-qcm text-white shadow-glow-qcm"
+                          : "text-text-secondary hover:text-text-primary"
+                      )}
+                    >
+                      {t(viewKey === "modules" ? "packs.viewModules" : "packs.viewCustomSession")}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {packView === "custom" ? (
+                <SessionBuilder
+                  embeddedInPack
+                  packKey={pack.packKey}
+                  lockedYearLabel={pack.kind === "externat" ? pack.yearLabel : "Résidanat"}
+                  lockedFacultyId={
+                    pack.kind === "residanat" && isFacultyLockedPack && pack.facultyId
+                      ? pack.facultyId
+                      : undefined
+                  }
+                  lockedSittingFaculty={
+                    pack.kind === "externat" && isFacultyLockedPack
+                      ? (myFaculty?.sittingFaculty ?? undefined)
+                      : undefined
+                  }
+                  allowAllFaculties={pack.isFree}
+                  hasExamYear={pack.kind === "annales"}
+                  entitlements={entitlements.data ?? null}
+                  onStart={handleCustomSessionStart}
+                  isStarting={startingKey === "__custom__"}
+                  startError={startError}
+                />
+              ) : (
+                <>
               {/* PACK HERO PROGRESS + CONTINUER CTA */}
               <Card
                 className={cx(
@@ -1230,6 +1327,8 @@ export default function PackDetailClient({
                     renderModuleRow(item, pack.kind === "residanat")
                   )}
                 </ul>
+              )}
+                </>
               )}
             </div>
           ) : null}

@@ -18,7 +18,12 @@ import {
   FREE_MAX_MODULES,
   FREE_MAX_SESSION_SIZE,
   SLUG_TO_SITTING_FACULTY,
+  buildEntitledQuestionPrismaFilter,
+  checkRequestedFacultyAccess,
   getUserEntitlements,
+  hasAnyPaidEntitlement,
+  hasFullFacultyAccess,
+  isAnnalesFreeScope,
   isFacultyEntitled,
   isQuestionEntitled,
   nextUtcDay,
@@ -467,6 +472,28 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     }
   }
 
+  // 1b-bis. Enforce strict entitlement rules across ALL sessions (including standalone
+  // Session personnalisée without packKey):
+  // - Free users may only access Free Annales (packKey=annales-* or hasExamYear=true on Résidanat).
+  // - Single-faculty / multi-faculty Pack owners may only query their unlocked faculties.
+  if (enforceDailyLimit && entitlements && !hasFullFacultyAccess(entitlements)) {
+    const deniedMsg = checkRequestedFacultyAccess(entitlements, {
+      facultyId,
+      facultyIds,
+      sittingFaculty,
+      sittingFaculties,
+      sittingLabel,
+      packKey,
+      hasExamYear,
+      yearLabel,
+      yearLabels,
+      yearId,
+    });
+    if (deniedMsg) {
+      throw new ApiError(403, "PACK_REQUIRED", deniedMsg);
+    }
+  }
+
   // 1c. Determine whether the requested session scope is covered by the user's active
   // entitlements (Full Pro, or active paid pack/subscription covering the requested scope).
   const isUnlimited = !enforceDailyLimit || Boolean(entitlements?.isFullPro);
@@ -476,6 +503,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
 
   let isRequestedScopeEntitled = isUnlimited;
   if (!isRequestedScopeEntitled && entitlements) {
+    const isFreeAnnalesReq = isAnnalesFreeScope({ packKey, hasExamYear, yearLabel });
     const hasYearEnt = Boolean(yearId && entitlements.unlockedYearIds.includes(yearId));
     const hasAllFacsEnt =
       requestedFacultyIds.length > 0 &&
@@ -486,7 +514,15 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     const hasAllModsEnt =
       requestedModuleIds.length > 0 &&
       requestedModuleIds.every((mid) => entitlements.unlockedModuleIds.includes(mid));
-    isRequestedScopeEntitled = hasYearEnt || hasAllFacsEnt || hasAllSittingEnt || hasAllModsEnt;
+    // When a paid Pack holder omits explicit faculty/module filters in Session personnalisée,
+    // `entitlementFilter` below constrains the candidate pool strictly to their unlocked scope.
+    const implicitPaidScope =
+      !isFreeAnnalesReq &&
+      hasAnyPaidEntitlement(entitlements) &&
+      requestedFacultyIds.length === 0 &&
+      (!sittingFaculties || sittingFaculties.length === 0);
+    isRequestedScopeEntitled =
+      hasYearEnt || hasAllFacsEnt || hasAllSittingEnt || hasAllModsEnt || implicitPaidScope;
   }
 
   // Enforce smart-filter gate (onlyIncorrect / onlyUnanswered / onlyFavorites) server-side.
@@ -511,7 +547,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     effectiveSize = Math.min(size, FREE_MAX_SESSION_SIZE);
   }
 
-  const needsDailyLimitCheck = enforceDailyLimit && !isUnlimited;
+  const needsDailyLimitCheck = enforceDailyLimit && !isRequestedScopeEntitled;
   const dailyLimit = entitlements?.dailyQuotaLimit ?? 0;
   const coveredYearId = entitlements?.unlockedYearIds[0] ?? null;
 
@@ -577,7 +613,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     }
   }
 
-  const where = buildQuestionWhere({
+  const baseWhere = buildQuestionWhere({
     ids: effectiveQuestionIds,
     unitIds,
     moduleIds,
@@ -607,6 +643,13 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     periods,
     viewerUniversityId,
   });
+  const entitlementFilter =
+    enforceDailyLimit && entitlements
+      ? buildEntitledQuestionPrismaFilter(entitlements, { packKey, hasExamYear, yearLabel })
+      : null;
+  const where: Prisma.QuestionWhereInput = entitlementFilter
+    ? { AND: [baseWhere, entitlementFilter] }
+    : baseWhere;
 
   // 3. Fast candidate sampling: fetch ONLY lightweight { id } (or { id, unitId }) using
   // an indexed UUID-pivot window instead of pulling 117k questions + 541k options across

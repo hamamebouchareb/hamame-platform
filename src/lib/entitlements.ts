@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import { utcDateString } from "./admob-ssv";
+import { UNSPECIFIED_SITTING_FACULTY } from "./question-filters";
 
 // Premium = an active, unexpired subscription on a paid plan. It unlocks every
 // question and resource of ONE faculty-year (Subscription.facultyId/yearId).
@@ -433,4 +434,202 @@ export function isQuestionEntitled(
     if (entitlements.unlockedSittingFaculties.some((f) => f.toLowerCase() === needle)) return true;
   }
   return false;
+}
+
+export function isAnnalesFreeScope(opts: {
+  packKey?: string;
+  hasExamYear?: boolean;
+  yearLabel?: string;
+}): boolean {
+  if (opts.packKey && opts.packKey.startsWith("annales-")) return true;
+  if (opts.hasExamYear === true && (!opts.yearLabel || opts.yearLabel === "Résidanat")) return true;
+  return false;
+}
+
+export function hasFullFacultyAccess(entitlements: UserEntitlements): boolean {
+  return entitlements.isFullPro || entitlements.unlockedSittingFaculties.includes("*");
+}
+
+export function hasAnyPaidEntitlement(entitlements: UserEntitlements): boolean {
+  return (
+    hasFullFacultyAccess(entitlements) ||
+    entitlements.unlockedFacultyIds.length > 0 ||
+    entitlements.unlockedSittingFaculties.length > 0 ||
+    entitlements.unlockedYearIds.length > 0 ||
+    entitlements.unlockedModuleIds.length > 0
+  );
+}
+
+/**
+ * Validates that any explicitly requested faculties / sittingFaculties / sittingLabel
+ * are allowed under the user's entitlements. Returns an error message string if blocked,
+ * or `null` when permitted.
+ */
+export function checkRequestedFacultyAccess(
+  entitlements: UserEntitlements,
+  req: {
+    facultyId?: string;
+    facultyIds?: string[];
+    sittingFaculty?: string;
+    lockedSittingFaculty?: string;
+    sittingFaculties?: string[];
+    sittingLabel?: string;
+    packKey?: string;
+    hasExamYear?: boolean;
+    yearLabel?: string;
+    yearLabels?: string[];
+    yearId?: string;
+  }
+): string | null {
+  if (hasFullFacultyAccess(entitlements)) return null;
+  if (isAnnalesFreeScope(req)) return null;
+
+  const hasPaid = hasAnyPaidEntitlement(entitlements);
+
+  const requestedFacIds = [
+    ...(req.facultyId ? [req.facultyId] : []),
+    ...(req.facultyIds ?? []),
+  ];
+  for (const fid of requestedFacIds) {
+    if (!isFacultyEntitled(entitlements, { facultyId: fid })) {
+      return "Cette faculté nécessite un pack actif ou l'abonnement Pro.";
+    }
+  }
+
+  const requestedSittingFacs = [
+    ...(req.lockedSittingFaculty ? [req.lockedSittingFaculty] : []),
+    ...(req.sittingFaculty ? [req.sittingFaculty] : []),
+    ...(req.sittingFaculties ?? []),
+  ];
+  if (req.sittingLabel) {
+    const prefix = extractSittingFacultyPrefix(req.sittingLabel);
+    if (prefix) requestedSittingFacs.push(prefix);
+  }
+  for (const sf of requestedSittingFacs) {
+    if (sf === UNSPECIFIED_SITTING_FACULTY) {
+      if (!hasPaid) {
+        return "Ce contenu nécessite un pack actif ou l'abonnement Pro.";
+      }
+      continue;
+    }
+    if (!isFacultyEntitled(entitlements, { sittingFaculty: sf })) {
+      return `La faculté ${sf} nécessite un pack actif ou l'abonnement Pro.`;
+    }
+  }
+
+  // A free user with zero paid packs/subscriptions cannot access non-Annales scopes
+  // (e.g. Externat years or paid Résidanat packs) outside Annales Gratuit.
+  if (!hasPaid) {
+    return "Cette session personnalisée nécessite un pack actif ou l'abonnement Pro (les Annales Officielles restent gratuites).";
+  }
+
+  return null;
+}
+
+/**
+ * Builds an extra Prisma `QuestionWhereInput` restriction that constrains queries
+ * (when faculty filters are omitted or broad) strictly to the user's unlocked faculties
+ * plus National/shared questions belonging to their unlocked Pack.
+ * Returns `null` for Full Pro / Admin or Free Annales scope.
+ */
+export function buildEntitledQuestionPrismaFilter(
+  entitlements: UserEntitlements,
+  opts?: { packKey?: string; hasExamYear?: boolean; yearLabel?: string }
+): Prisma.QuestionWhereInput | null {
+  if (hasFullFacultyAccess(entitlements)) return null;
+  if (opts && isAnnalesFreeScope(opts)) {
+    return {
+      examYear: { not: null },
+      unit: { module: { year: { label: "Résidanat" } } },
+    };
+  }
+
+  const orClauses: Prisma.QuestionWhereInput[] = [];
+  if (entitlements.unlockedFacultyIds.length > 0) {
+    orClauses.push({
+      unit: { module: { year: { facultyId: { in: entitlements.unlockedFacultyIds } } } },
+    });
+  }
+  for (const sf of entitlements.unlockedSittingFaculties) {
+    if (sf === "*") return null;
+    orClauses.push({ sittingLabel: sf });
+    orClauses.push({ sittingLabel: { startsWith: `${sf} ` } });
+  }
+  if (entitlements.unlockedYearIds.length > 0) {
+    orClauses.push({ unit: { module: { yearId: { in: entitlements.unlockedYearIds } } } });
+  }
+  if (entitlements.unlockedModuleIds.length > 0) {
+    orClauses.push({ unit: { moduleId: { in: entitlements.unlockedModuleIds } } });
+  }
+
+  if (orClauses.length === 0) {
+    // Pure free user outside Annales Gratuit: restrict strictly to Free Annales.
+    return {
+      examYear: { not: null },
+      unit: { module: { year: { label: "Résidanat" } } },
+    };
+  }
+
+  // Paid Pack holder: also include National / unspecified-faculty shared Externat questions
+  // that belong to the shared curriculum alongside their unlocked faculty.
+  if (entitlements.unlockedSittingFaculties.length > 0 || entitlements.unlockedFacultyIds.length > 0) {
+    orClauses.push({
+      AND: [
+        { unit: { module: { year: { label: { not: "Résidanat" } } } } },
+        {
+          OR: [
+            { sittingLabel: null },
+            { sittingLabel: "" },
+            { sittingLabel: "Externat" },
+            { sittingLabel: { startsWith: "Externat " } },
+          ],
+        },
+      ],
+    });
+  }
+
+  return { OR: orClauses };
+}
+
+/**
+ * Builds an extra SQL predicate for `computeQuestionCounts` CTE `baseClauses` so
+ * locked faculties' questions are never counted for non-Pro users outside Free Annales.
+ */
+export function buildEntitledCountsSqlClause(
+  entitlements: UserEntitlements,
+  opts: { packKey?: string; hasExamYear?: boolean; yearLabel?: string }
+): Prisma.Sql | null {
+  if (hasFullFacultyAccess(entitlements)) return null;
+  if (isAnnalesFreeScope(opts)) {
+    return Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat')`;
+  }
+
+  const orClauses: Prisma.Sql[] = [];
+  if (entitlements.unlockedFacultyIds.length > 0) {
+    orClauses.push(Prisma.sql`y.faculty_id = ANY(${entitlements.unlockedFacultyIds}::uuid[])`);
+  }
+  for (const sf of entitlements.unlockedSittingFaculties) {
+    if (sf === "*") return null;
+    orClauses.push(Prisma.sql`(q.sitting_label = ${sf} OR q.sitting_label LIKE ${`${sf} %`})`);
+  }
+  if (entitlements.unlockedYearIds.length > 0) {
+    orClauses.push(Prisma.sql`y.id = ANY(${entitlements.unlockedYearIds}::uuid[])`);
+  }
+  if (entitlements.unlockedModuleIds.length > 0) {
+    orClauses.push(Prisma.sql`u.module_id = ANY(${entitlements.unlockedModuleIds}::uuid[])`);
+  }
+
+  if (orClauses.length === 0) {
+    // Pure free user outside Annales Gratuit -> zero locked counts.
+    return Prisma.sql`FALSE`;
+  }
+
+  // Include National/shared Externat questions (unspecified sitting_label) alongside unlocked faculty.
+  if (entitlements.unlockedSittingFaculties.length > 0 || entitlements.unlockedFacultyIds.length > 0) {
+    orClauses.push(
+      Prisma.sql`(y.label <> 'Résidanat' AND (q.sitting_label IS NULL OR btrim(q.sitting_label) = '' OR q.sitting_label = 'Externat' OR q.sitting_label LIKE 'Externat %'))`
+    );
+  }
+
+  return Prisma.sql`(${Prisma.join(orClauses, " OR ")})`;
 }
