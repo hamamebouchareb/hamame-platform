@@ -332,13 +332,98 @@ export function SessionBuilder({
     resetScopeFilters();
   }
 
-  const faculties = useApiResource<{ faculties: Faculty[] }>(isResidanat ? "/faculties" : null);
+  const access = entitlements?.access;
+  const grants = useMemo(() => access?.grants ?? [], [access]);
+  const hasFullAccess = Boolean(
+    access?.isFullPro === true ||
+      entitlements?.premium?.unrestricted === true ||
+      access?.unlockedSittingFaculties.includes("*")
+  );
+  const hasResidanatAll = Boolean(
+    hasFullAccess ||
+      entitlements?.premium?.allResidanatFaculties === true ||
+      grants.some((g) => g.kind === "residanat_all")
+  );
+  const hasPaidEntitlement = hasFullAccess || grants.length > 0;
+  const isFreeTier = Boolean(entitlements && !hasPaidEntitlement);
+
+  const unlockedExternatYearLabels = useMemo(
+    () =>
+      new Set(
+        grants
+          .filter(
+            (g): g is Extract<(typeof grants)[number], { kind: "externat_year_faculty" }> =>
+              g.kind === "externat_year_faculty"
+          )
+          .map((g) => g.yearLabel)
+      ),
+    [grants]
+  );
+
+  // Determine whether THIS exact active tab + year (+ locked faculty) is unlocked by the user's grants.
+  const ownsCurrentScope = useMemo(() => {
+    if (!entitlements) return false;
+    if (hasFullAccess) return true;
+    if (isResidanat) {
+      if (hasResidanatAll) return true;
+      if (effectiveLockedFacultyId) {
+        return grants.some(
+          (g) => g.kind === "residanat_faculty" && g.facultyId === effectiveLockedFacultyId
+        );
+      }
+      return grants.some((g) => g.kind === "residanat_faculty");
+    }
+    const yearGrants = grants.filter(
+      (g): g is Extract<(typeof grants)[number], { kind: "externat_year_faculty" }> =>
+        g.kind === "externat_year_faculty" && g.yearLabel === externatYear
+    );
+    if (effectiveLockedSittingFaculty) {
+      return yearGrants.some(
+        (g) => g.sittingFaculty.toLowerCase() === effectiveLockedSittingFaculty.toLowerCase()
+      );
+    }
+    return yearGrants.length > 0;
+  }, [entitlements, hasFullAccess, isResidanat, hasResidanatAll, effectiveLockedFacultyId, grants, externatYear, effectiveLockedSittingFaculty]);
+
+  // Free users on standalone Résidanat tab browse Free Annales (hasExamYear=true, 20 Qs/day).
+  const effectiveHasExamYear = hasExamYear || Boolean(isResidanat && isFreeTier && !embeddedInPack);
+  const effectiveAllowAllFaculties = allowAllFaculties || Boolean(isResidanat && isFreeTier && !embeddedInPack);
+  // Locked when: a paid Pack holder views a track/year they do NOT own (outside Free Annales),
+  // OR an embedded paid Pack builder is mounted for an unowned pack.
+  const isLockedCustomBuilder = Boolean(
+    entitlements &&
+      !effectiveAllowAllFaculties &&
+      !ownsCurrentScope &&
+      !(isFreeTier && !embeddedInPack)
+  );
+
+  // Auto-align standalone builder default tab/year to the user's first owned grant once.
+  const grantHydrated = useRef(false);
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    if (grantHydrated.current || isYearLocked || embeddedInPack || !entitlements || hasFullAccess || grants.length === 0) {
+      return;
+    }
+    grantHydrated.current = true;
+    const first = grants[0]!;
+    if (first.kind === "externat_year_faculty") {
+      setTab("externat");
+      if (EXTERNAT_YEAR_PILLS.some((p) => p.value === first.yearLabel)) {
+        setExternatYear(first.yearLabel);
+      }
+    } else {
+      setTab("residanat");
+    }
+  }, [isYearLocked, embeddedInPack, entitlements, hasFullAccess, grants]);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  const faculties = useApiResource<{ faculties: Faculty[] }>(isResidanat && !isLockedCustomBuilder ? "/faculties" : null);
 
   const rawCountsQuery = useMemo(() => {
     const params = new URLSearchParams();
     params.append("yearLabel", yearLabel);
     if (packKey) params.append("packKey", packKey);
-    if (hasExamYear) params.append("hasExamYear", "true");
+    if (effectiveHasExamYear) params.append("hasExamYear", "true");
     if (isResidanat) {
       const effectiveFacIds = effectiveLockedFacultyId ? [effectiveLockedFacultyId] : facultyIds;
       if (effectiveFacIds.length > 0) params.append("facultyIds", effectiveFacIds.join(","));
@@ -358,7 +443,7 @@ export function SessionBuilder({
   }, [
     yearLabel,
     packKey,
-    hasExamYear,
+    effectiveHasExamYear,
     isResidanat,
     effectiveLockedFacultyId,
     effectiveLockedSittingFaculty,
@@ -378,7 +463,9 @@ export function SessionBuilder({
     return () => clearTimeout(timer);
   }, [rawCountsQuery]);
 
-  const counts = useApiResource<QuestionCountsResponse>(`/questions/counts?${debouncedQuery}`);
+  const counts = useApiResource<QuestionCountsResponse>(
+    isLockedCustomBuilder ? null : `/questions/counts?${debouncedQuery}`
+  );
   const data = counts.data;
   const typeCountMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -429,32 +516,14 @@ export function SessionBuilder({
   }, [data, topicSearch, subcategories]);
 
   const total = data?.total;
-  const access = entitlements?.access;
-  const hasFullAccess = Boolean(
-    access?.isFullPro === true ||
-      entitlements?.premium?.unrestricted === true ||
-      entitlements?.premium?.allResidanatFaculties === true ||
-      access?.unlockedSittingFaculties.includes("*")
-  );
-  const hasPaidEntitlement =
-    hasFullAccess ||
-    (access?.unlockedFacultyIds.length ?? 0) > 0 ||
-    (access?.unlockedSittingFaculties.length ?? 0) > 0 ||
-    (access?.unlockedYearIds.length ?? 0) > 0 ||
-    (access?.unlockedModuleIds.length ?? 0) > 0;
-  // A free user outside Annales Gratuit has no unlocked paid packs for Session personnalisée.
-  const isLockedCustomBuilder = Boolean(entitlements && !allowAllFaculties && !hasPaidEntitlement);
   const isUnlimited =
     !entitlements ||
     hasFullAccess ||
-    (!allowAllFaculties && hasPaidEntitlement) ||
+    (!effectiveAllowAllFaculties && ownsCurrentScope) ||
     (isResidanat &&
       facultyIds.length > 0 &&
-      facultyIds.every((fid) => access?.unlockedFacultyIds.includes(fid) || entitlements.premium?.facultyId === fid)) ||
-    (!isResidanat &&
-      sittingFaculties.length > 0 &&
-      sittingFaculties.every((sf) =>
-        access?.unlockedSittingFaculties.some((u) => u === "*" || u.toLowerCase() === sf.toLowerCase())
+      facultyIds.every((fid) =>
+        hasResidanatAll || grants.some((g) => g.kind === "residanat_faculty" && g.facultyId === fid)
       ));
   const maxAllowed = isUnlimited
     ? MAX_SIZE
@@ -516,7 +585,7 @@ export function SessionBuilder({
       const nextPeriods = periods.filter((period) => validPeriods.has(period));
       if (nextPeriods.length !== periods.length) setPeriods(nextPeriods);
     }
-  }, [data, isResidanat, examYears, categories, subcategories, sittingFaculties, periods]);
+  }, [data, isResidanat, effectiveLockedSittingFaculty, examYears, categories, subcategories, sittingFaculties, periods]);
 
   useEffect(() => {
     if (!hasQrocInBank && questionTypes.includes("QROC")) {
@@ -593,7 +662,7 @@ export function SessionBuilder({
     resultSort,
     showStats,
     ...(packKey ? { packKey } : {}),
-    ...(hasExamYear ? { hasExamYear: true } : {}),
+    ...(effectiveHasExamYear ? { hasExamYear: true } : {}),
     ...(mode === "exam" ? { timeLimitSeconds } : {}),
   };
 
@@ -745,7 +814,7 @@ export function SessionBuilder({
       </Step>
     ) : null;
 
-  const unlockedFacultyChipCount = facultyChips.filter((c) => allowAllFaculties || !c.locked).length;
+  const unlockedFacultyChipCount = facultyChips.filter((c) => effectiveAllowAllFaculties || !c.locked).length;
   const residanatFacultyBlock = effectiveLockedFacultyId ? (
     <div className="inline-flex min-h-touch-target items-center gap-2 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-3.5 text-meta font-semibold text-accent-soft">
       <span>
@@ -760,13 +829,13 @@ export function SessionBuilder({
   ) : (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap gap-2">
-        {allowAllFaculties || hasFullAccess || unlockedFacultyChipCount > 1 ? (
+        {effectiveAllowAllFaculties || hasFullAccess || unlockedFacultyChipCount > 1 ? (
           <Chip selected={facultyIds.length === 0} onClick={() => setFacultyIds([])} disabled={isStarting}>
             {t("rb.allFaculties")}
           </Chip>
         ) : null}
         {facultyChips.map((chip) => {
-          const isChipLocked = !allowAllFaculties && chip.locked;
+          const isChipLocked = !effectiveAllowAllFaculties && chip.locked;
           return (
             <Chip
               key={chip.id}
@@ -784,7 +853,7 @@ export function SessionBuilder({
           );
         })}
       </div>
-      {!allowAllFaculties && !hasFullAccess && hasPaidEntitlement ? (
+      {!effectiveAllowAllFaculties && !hasFullAccess && hasPaidEntitlement ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-input border border-border bg-surface-2 px-3 py-2 text-caption text-text-secondary">
           <span>🔒 {t("rb.unlockOtherFacultiesHint")}</span>
           <Link href="/offres" className="font-semibold text-accent-soft hover:underline">
@@ -851,30 +920,6 @@ export function SessionBuilder({
         if (canStart) onStart(config);
       }}
     >
-      {/* Free user upgrade CTA when visiting standalone Session personnalisée without an active Pack */}
-      {isLockedCustomBuilder ? (
-        <section className="rounded-card border border-accent-qcm/40 bg-accent-qcm/5 p-card-padding shadow-card">
-          <h2 className="font-display text-body font-semibold text-text-primary">
-            🔒 {t("rb.lockedBuilderTitle")}
-          </h2>
-          <p className="mt-1.5 text-meta text-text-secondary">{t("rb.lockedBuilderDesc")}</p>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <Link
-              href="/offres"
-              className="inline-flex min-h-touch-target items-center justify-center rounded-pill bg-accent-qcm px-4 text-meta font-semibold text-white transition hover:opacity-95"
-            >
-              {t("rb.unlockPackCta")}
-            </Link>
-            <Link
-              href="/qcm/packs/annales-national"
-              className="inline-flex min-h-touch-target items-center justify-center rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-text-primary transition hover:bg-surface-2"
-            >
-              {t("rb.tryFreeAnnalesCta")}
-            </Link>
-          </div>
-        </section>
-      ) : null}
-
       {/* Top 2-tab segmented toggle: Externat | Résidanat (hidden when embedded in a Pack) */}
       {!embeddedInPack && !isYearLocked ? (
         <div
@@ -906,6 +951,30 @@ export function SessionBuilder({
         </div>
       ) : null}
 
+      {/* Locked scope card (when a paid Pack holder views a track/year not included in their pack) */}
+      {isLockedCustomBuilder ? (
+        <section className="rounded-card border border-accent-qcm/40 bg-accent-qcm/5 p-card-padding shadow-card">
+          <h2 className="font-display text-body font-semibold text-text-primary">
+            🔒 {t("packs.lockedPackTitle")}
+          </h2>
+          <p className="mt-1.5 text-meta text-text-secondary">{t("packs.lockedPackDesc")}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Link
+              href="/offres"
+              className="inline-flex min-h-touch-target items-center justify-center rounded-pill bg-accent-qcm px-4 text-meta font-semibold text-white transition hover:opacity-95"
+            >
+              {t("rb.unlockPackCta")}
+            </Link>
+            <Link
+              href="/qcm/packs/annales-national"
+              className="inline-flex min-h-touch-target items-center justify-center rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-text-primary transition hover:bg-surface-2"
+            >
+              {t("rb.tryFreeAnnalesCta")}
+            </Link>
+          </div>
+        </section>
+      ) : (
+      <>
       {/* TAB 1: EXTERNAT */}
       {!isResidanat ? (
         <>
@@ -914,20 +983,28 @@ export function SessionBuilder({
               <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
                 {EXTERNAT_YEAR_PILLS.map((pill) => {
                   const selected = externatYear === pill.value;
+                  const pillLocked =
+                    !hasFullAccess &&
+                    hasPaidEntitlement &&
+                    !unlockedExternatYearLabels.has(pill.value);
                   return (
                     <button
                       key={pill.value}
                       type="button"
                       aria-pressed={selected}
-                      onClick={() => handleSelectExternatYear(pill.value)}
-                      disabled={isStarting}
+                      onClick={() => {
+                        if (pillLocked) return;
+                        handleSelectExternatYear(pill.value);
+                      }}
+                      disabled={isStarting || pillLocked}
                       className={cx(
-                        "min-h-touch-target shrink-0 rounded-pill border px-4 text-body font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                        "min-h-touch-target shrink-0 rounded-pill border px-4 text-body font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
                         selected
                           ? "border-accent-qcm bg-accent-qcm text-white"
                           : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
                       )}
                     >
+                      {pillLocked ? "🔒 " : ""}
                       {t(pill.pillKey)}
                     </button>
                   );
@@ -1365,6 +1442,8 @@ export function SessionBuilder({
           </Button>
         </div>
       </div>
+      </>
+      )}
     </form>
   );
 }

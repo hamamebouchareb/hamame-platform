@@ -87,6 +87,8 @@ export default function QcmBuilderClient({ initialMode = "practice" }: QcmBuilde
           name: config.name,
           mode: config.mode,
           yearLabel: config.yearLabel,
+          ...(config.packKey ? { packKey: config.packKey } : {}),
+          ...(config.hasExamYear ? { hasExamYear: true } : {}),
           ...(config.facultyIds.length > 0 ? { facultyIds: config.facultyIds } : {}),
           ...(config.sittingFaculties.length > 0 ? { sittingFaculties: config.sittingFaculties } : {}),
           ...(config.examYears.length > 0 ? { examYears: config.examYears } : {}),

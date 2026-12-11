@@ -7,6 +7,7 @@ import { uuidParam } from "../lib/common-schemas";
 import { requireAuth } from "../middleware/auth";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
+import { getUserEntitlements, isQuestionEntitled } from "../lib/entitlements";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 
 // Spaced repetition engine (FR-26/27, V2): ReviewSettings + ReviewQueueItem. Manual
@@ -204,10 +205,44 @@ async function enqueueReview(req: Request, res: Response, next: NextFunction) {
           unit: { module: { year: { faculty: { rolloutStatus: { in: ["beta", "live"] } } } } },
           AND: [universityScopeFilter(viewerUniversityId)],
         },
-        select: { id: true },
+        select: {
+          id: true,
+          sittingLabel: true,
+          unit: {
+            select: {
+              moduleId: true,
+              module: { select: { yearId: true, year: { select: { label: true, facultyId: true } } } },
+            },
+          },
+        },
       });
       if (!question) {
         throw new ApiError(404, "QUESTION_NOT_FOUND", "No question exists with this id.");
+      }
+
+      // Prevent harvesting answers/explanations via arbitrary unseen/unentitled questionIds:
+      // allow enqueue only if the question is covered by the user's paid entitlement OR
+      // the user has already attempted it in one of their own study sessions.
+      const userEnt = await getUserEntitlements(prisma, userId);
+      const entitled = isQuestionEntitled(userEnt, {
+        yearId: question.unit.module.yearId,
+        yearLabel: question.unit.module.year.label,
+        moduleId: question.unit.moduleId,
+        facultyId: question.unit.module.year.facultyId,
+        sittingLabel: question.sittingLabel,
+      });
+      if (!entitled) {
+        const priorAttempt = await prisma.attempt.findFirst({
+          where: { sessionQuestion: { questionId, session: { userId } } },
+          select: { id: true },
+        });
+        if (!priorAttempt) {
+          throw new ApiError(
+            403,
+            "PACK_REQUIRED",
+            "Vous ne pouvez ajouter aux révisions que les questions déjà tentées ou incluses dans votre pack actif."
+          );
+        }
       }
     }
     if (lessonId) {
@@ -240,28 +275,57 @@ router.post("/enqueue", validateBody(enqueueSchema), enqueueReview);
 async function getDueReviews(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
-    const items = await prisma.reviewQueueItem.findMany({
-      where: { userId, dueAt: { lte: new Date() } },
-      orderBy: { dueAt: "asc" },
-      include: {
-        lesson: { select: { id: true, title: true } },
-        question: {
-          select: {
-            id: true,
-            type: true,
-            source: true,
-            bodyRichtext: true,
-            explanationRichtext: true,
-            category: true,
-            sittingLabel: true,
-            options: {
-              orderBy: { orderIndex: "asc" },
-              select: { id: true, bodyText: true, isCorrect: true, orderIndex: true },
+    const [userEnt, rawItems] = await Promise.all([
+      getUserEntitlements(prisma, userId),
+      prisma.reviewQueueItem.findMany({
+        where: { userId, dueAt: { lte: new Date() } },
+        orderBy: { dueAt: "asc" },
+        include: {
+          lesson: { select: { id: true, title: true } },
+          question: {
+            select: {
+              id: true,
+              type: true,
+              source: true,
+              bodyRichtext: true,
+              explanationRichtext: true,
+              category: true,
+              sittingLabel: true,
+              unit: {
+                select: {
+                  moduleId: true,
+                  module: { select: { yearId: true, year: { select: { label: true, facultyId: true } } } },
+                },
+              },
+              options: {
+                orderBy: { orderIndex: "asc" },
+                select: { id: true, bodyText: true, isCorrect: true, orderIndex: true },
+              },
             },
           },
+          flashcard: { select: { id: true, front: true, back: true } },
         },
-        flashcard: { select: { id: true, front: true, back: true } },
-      },
+      }),
+    ]);
+
+    const items = rawItems.map((item) => {
+      if (!item.question) return item;
+      const { unit, ...restQuestion } = item.question;
+      const canSeeExplanation = isQuestionEntitled(userEnt, {
+        yearId: unit.module.yearId,
+        yearLabel: unit.module.year.label,
+        moduleId: unit.moduleId,
+        facultyId: unit.module.year.facultyId,
+        sittingLabel: restQuestion.sittingLabel,
+      });
+      return {
+        ...item,
+        question: {
+          ...restQuestion,
+          explanationRichtext: canSeeExplanation ? restQuestion.explanationRichtext : null,
+          explanationLocked: !canSeeExplanation,
+        },
+      };
     });
 
     res.status(200).json({ items });

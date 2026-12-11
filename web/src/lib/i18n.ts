@@ -1588,6 +1588,9 @@ const fr = {
   "packs.viewModeAria": "Vue du pack",
   "packs.viewModules": "Modules & Cours",
   "packs.viewCustomSession": "Session personnalisée",
+  "packs.lockedPackTitle": "Ce pack n'est pas inclus dans votre abonnement",
+  "packs.lockedPackDesc":
+    "Activez ce pack ou passez à l'offre Pro pour créer des sessions personnalisées et débloquer toutes les explications dans ce pack.",
   "rb.lockedFacultyBadge": "Faculté verrouillée : {faculty}",
   "rb.freeMultiModuleHint": "Mode gratuit : 1 module max et 20 QCM/session.",
   "rb.unlockPackCta": "Voir les offres →",
@@ -3768,6 +3771,9 @@ const en: Record<I18nKey, string> = {
   "packs.viewModeAria": "Pack view",
   "packs.viewModules": "Modules & Lectures",
   "packs.viewCustomSession": "Custom session",
+  "packs.lockedPackTitle": "This pack is not included in your plan",
+  "packs.lockedPackDesc":
+    "Activate this pack or upgrade to Pro to build custom sessions and unlock full explanations for this pack.",
   "rb.lockedFacultyBadge": "Locked faculty: {faculty}",
   "rb.freeMultiModuleHint": "Free tier: max 1 module and 20 QCMs/session.",
   "rb.unlockPackCta": "View plans →",

@@ -302,29 +302,104 @@ export default function PackDetailClient({
   const hasQroc = (typeCountMap.get("QROC") ?? 0) > 0;
 
   const access = entitlements.data?.access;
-  const isUnlimited =
-    !entitlements.data ||
-    access?.isFullPro === true ||
-    entitlements.data.premium?.unrestricted === true ||
-    entitlements.data.premium?.allResidanatFaculties === true ||
-    (pack?.facultyId != null &&
-      (access?.unlockedFacultyIds.includes(pack.facultyId) ||
-        entitlements.data.premium?.facultyId === pack.facultyId)) ||
-    (pack?.sittingFaculty != null &&
-      access?.unlockedSittingFaculties.some(
-        (u) => u === "*" || u.toLowerCase() === pack.sittingFaculty!.toLowerCase()
-      ));
+  const grants = useMemo(() => access?.grants ?? [], [access]);
+  const hasFullPro = Boolean(
+    access?.isFullPro === true || entitlements.data?.premium?.unrestricted === true
+  );
+  const hasResidanatAll = Boolean(
+    hasFullPro ||
+      entitlements.data?.premium?.allResidanatFaculties === true ||
+      grants.some((g) => g.kind === "residanat_all")
+  );
+  const hasAnyPaidGrants = hasFullPro || grants.length > 0;
 
-  const canUseSmartFilters = isUnlimited;
+  // Strict per-pack ownership check (`ownsCurrentPack`): never conflate owning Pack A
+  // with owning Pack B (e.g., Sétif owner viewing Alger or National, or Y1 viewing Y2..6).
+  const matchingExternatYearGrants = useMemo(
+    () =>
+      pack && pack.kind === "externat"
+        ? grants.filter(
+            (g): g is Extract<(typeof grants)[number], { kind: "externat_year_faculty" }> =>
+              g.kind === "externat_year_faculty" && g.yearLabel === pack.yearLabel
+          )
+        : [],
+    [grants, pack]
+  );
+
+  const ownsCurrentPack = useMemo(() => {
+    if (!pack || !entitlements.data) return false;
+    if (hasFullPro) return true;
+    if (pack.isFree) {
+      // Annales Gratuit is free for all (20/day); paid unlimited applies only if the user's
+      // Résidanat grant covers the active Annales faculty (or residanat_all for National).
+      if (pack.facultyId) {
+        return (
+          hasResidanatAll ||
+          grants.some((g) => g.kind === "residanat_faculty" && g.facultyId === pack.facultyId)
+        );
+      }
+      return hasResidanatAll;
+    }
+    if (pack.packKey === "residanat-national") {
+      return hasResidanatAll;
+    }
+    if (pack.kind === "residanat" && pack.facultyId) {
+      return (
+        hasResidanatAll ||
+        grants.some((g) => g.kind === "residanat_faculty" && g.facultyId === pack.facultyId)
+      );
+    }
+    if (pack.kind === "externat") {
+      const targetSitting = initialFacultySlug ? myFaculty?.sittingFaculty ?? null : null;
+      if (targetSitting) {
+        return matchingExternatYearGrants.some(
+          (g) => g.sittingFaculty.toLowerCase() === targetSitting.toLowerCase()
+        );
+      }
+      return matchingExternatYearGrants.length > 0;
+    }
+    return false;
+  }, [pack, entitlements.data, hasFullPro, hasResidanatAll, grants, initialFacultySlug, myFaculty, matchingExternatYearGrants]);
+
+  const isUnlimited = !entitlements.data || ownsCurrentPack;
+  const canUseSmartFilters = Boolean(entitlements.data && ownsCurrentPack);
+
+  // Free users (0 paid grants) may still practise Externat modules on Tab 1 within their
+  // 20 Qs/day + ad bonus quota; unowned Résidanat packs and cross-year unowned Externat packs
+  // for paid Pack holders are locked with an upgrade card.
+  const canLaunchFreeExternatModules = Boolean(
+    pack && pack.kind === "externat" && entitlements.data && !hasAnyPaidGrants
+  );
+  const isModulesTabLocked = Boolean(
+    pack &&
+      !pack.isFree &&
+      entitlements.data &&
+      !ownsCurrentPack &&
+      !canLaunchFreeExternatModules
+  );
+  const isCustomTabLocked = Boolean(
+    pack && !pack.isFree && entitlements.data && !ownsCurrentPack
+  );
+
+  // Resolve locked sitting faculty for owned Externat pack when user owns a single faculty for that year.
+  const ownedExternatLockedSittingFaculty =
+    pack?.kind === "externat" && !hasFullPro && matchingExternatYearGrants.length === 1
+      ? matchingExternatYearGrants[0]!.sittingFaculty
+      : initialFacultySlug
+        ? myFaculty?.sittingFaculty ?? undefined
+        : undefined;
 
   // Non-Annales faculty-specific packs are strictly locked to their own faculty.
   const isFacultyLockedPack = Boolean(
     pack &&
       !pack.isFree &&
-      (pack.facultyId !== null || (pack.kind === "externat" && Boolean(initialFacultySlug)))
+      (pack.facultyId !== null ||
+        (pack.kind === "externat" && (Boolean(initialFacultySlug) || Boolean(ownedExternatLockedSittingFaculty))))
   );
   const lockedFacultyDisplayName =
-    pack?.shortFacultyName ?? (isFacultyLockedPack ? myFaculty?.shortName ?? null : null);
+    pack?.shortFacultyName ??
+    ownedExternatLockedSittingFaculty ??
+    (isFacultyLockedPack ? myFaculty?.shortName ?? null : null);
 
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
@@ -509,7 +584,11 @@ export default function PackDetailClient({
     isUnlimited ? sessionSize : Math.min(sessionSize, Math.max(1, maxQuota))
   );
   const canLaunchHero =
-    !!pack && startingKey === null && heroPoolCount > 0 && (isUnlimited || maxQuota > 0);
+    !!pack &&
+    !isModulesTabLocked &&
+    startingKey === null &&
+    heroPoolCount > 0 &&
+    (isUnlimited || maxQuota > 0);
 
   function renderModuleRow(
     item: { mod: PackModuleEntry; matchingCours: PackModuleEntry["cours"]; forceExpand: boolean },
@@ -582,7 +661,7 @@ export default function PackDetailClient({
             type="button"
             size="sm"
             variant={modDone && statusFilter === "unanswered" ? "outline" : "primary"}
-            disabled={startingKey !== null || modPool <= 0 || (!isUnlimited && maxQuota <= 0)}
+            disabled={isModulesTabLocked || startingKey !== null || modPool <= 0 || (!isUnlimited && maxQuota <= 0)}
             onClick={() =>
               launchPackSession({
                 targetKey: modTargetKey,
@@ -640,7 +719,7 @@ export default function PackDetailClient({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={startingKey !== null || cPool <= 0 || (!isUnlimited && maxQuota <= 0)}
+                    disabled={isModulesTabLocked || startingKey !== null || cPool <= 0 || (!isUnlimited && maxQuota <= 0)}
                     onClick={() =>
                       launchPackSession({
                         targetKey: cTargetKey,
@@ -808,29 +887,72 @@ export default function PackDetailClient({
               </div>
 
               {packView === "custom" ? (
-                <SessionBuilder
-                  embeddedInPack
-                  packKey={pack.packKey}
-                  lockedYearLabel={pack.kind === "externat" ? pack.yearLabel : "Résidanat"}
-                  lockedFacultyId={
-                    pack.kind === "residanat" && isFacultyLockedPack && pack.facultyId
-                      ? pack.facultyId
-                      : undefined
-                  }
-                  lockedSittingFaculty={
-                    pack.kind === "externat" && isFacultyLockedPack
-                      ? (myFaculty?.sittingFaculty ?? undefined)
-                      : undefined
-                  }
-                  allowAllFaculties={pack.isFree}
-                  hasExamYear={pack.kind === "annales"}
-                  entitlements={entitlements.data ?? null}
-                  onStart={handleCustomSessionStart}
-                  isStarting={startingKey === "__custom__"}
-                  startError={startError}
-                />
+                isCustomTabLocked ? (
+                  <Card className="border-accent-qcm/40 bg-accent-qcm/5">
+                    <h2 className="font-display text-body font-semibold text-text-primary">
+                      🔒 {t("packs.lockedPackTitle")}
+                    </h2>
+                    <p className="mt-1.5 text-meta text-text-secondary">{t("packs.lockedPackDesc")}</p>
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      <Link
+                        href="/offres"
+                        className="inline-flex min-h-touch-target items-center justify-center rounded-pill bg-accent-qcm px-5 text-meta font-semibold text-white transition hover:opacity-95"
+                      >
+                        {t("packs.upgradeCta")}
+                      </Link>
+                      <Link
+                        href="/qcm/packs/annales-national"
+                        className="inline-flex min-h-touch-target items-center justify-center rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-text-primary transition hover:bg-surface-2"
+                      >
+                        {t("rb.tryFreeAnnalesCta")}
+                      </Link>
+                    </div>
+                  </Card>
+                ) : !entitlements.data ? (
+                  <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
+                ) : (
+                  <SessionBuilder
+                    embeddedInPack
+                    packKey={pack.packKey}
+                    lockedYearLabel={pack.kind === "externat" ? pack.yearLabel : "Résidanat"}
+                    lockedFacultyId={
+                      pack.kind === "residanat" && isFacultyLockedPack && pack.facultyId
+                        ? pack.facultyId
+                        : undefined
+                    }
+                    lockedSittingFaculty={
+                      pack.kind === "externat" && isFacultyLockedPack
+                        ? ownedExternatLockedSittingFaculty
+                        : undefined
+                    }
+                    allowAllFaculties={pack.isFree}
+                    hasExamYear={pack.kind === "annales"}
+                    entitlements={entitlements.data}
+                    onStart={handleCustomSessionStart}
+                    isStarting={startingKey === "__custom__"}
+                    startError={startError}
+                  />
+                )
               ) : (
                 <>
+              {isModulesTabLocked ? (
+                <Card className="border-accent-qcm/40 bg-accent-qcm/5">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <h2 className="font-display text-body font-semibold text-text-primary">
+                        🔒 {t("packs.lockedPackTitle")}
+                      </h2>
+                      <p className="mt-1 text-meta text-text-secondary">{t("packs.lockedPackDesc")}</p>
+                    </div>
+                    <Link
+                      href="/offres"
+                      className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill bg-accent-qcm px-5 text-meta font-semibold text-white transition hover:opacity-95"
+                    >
+                      {t("packs.upgradeCta")}
+                    </Link>
+                  </div>
+                </Card>
+              ) : null}
               {/* PACK HERO PROGRESS + CONTINUER CTA */}
               <Card
                 className={cx(
@@ -1289,6 +1411,7 @@ export default function PackDetailClient({
                             type="button"
                             size="sm"
                             disabled={
+                              isModulesTabLocked ||
                               startingKey !== null ||
                               pillarPool <= 0 ||
                               (!isUnlimited && maxQuota <= 0)

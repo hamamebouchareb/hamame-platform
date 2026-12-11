@@ -13,9 +13,11 @@ import {
   buildEntitledQuestionPrismaFilter,
   checkRequestedFacultyAccess,
   getUserEntitlements,
+  hasAnyPaidEntitlement,
   hasFullFacultyAccess,
   isAnnalesFreeScope,
   isFacultyEntitled,
+  isFreeExternatScope,
   type UserEntitlements,
 } from "../lib/entitlements";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
@@ -91,15 +93,24 @@ async function listQuestions(req: Request, res: Response, next: NextFunction) {
       ? await getUserEntitlements(prisma, req.auth.userId)
       : null;
 
+    let resolvedYearLabel: string | undefined;
+    if (yearId && entitlements && !hasFullFacultyAccess(entitlements)) {
+      const yr = await prisma.year.findUnique({ where: { id: yearId }, select: { label: true } });
+      resolvedYearLabel = yr?.label;
+    }
+
     if (entitlements && !hasFullFacultyAccess(entitlements)) {
-      const hasExplicitFacultyParam =
+      const hasExplicitScopeParam =
         Boolean(facultyId) ||
         Boolean(facultyIds && facultyIds.length > 0) ||
+        Boolean(yearId) ||
         Boolean(sittingLabel);
-      if (hasExplicitFacultyParam) {
+      if (hasExplicitScopeParam) {
         const deniedMsg = checkRequestedFacultyAccess(entitlements, {
           facultyId,
           facultyIds,
+          yearId,
+          yearLabel: resolvedYearLabel,
           sittingLabel,
         });
         if (deniedMsg) {
@@ -126,7 +137,13 @@ async function listQuestions(req: Request, res: Response, next: NextFunction) {
       period,
       viewerUniversityId,
     });
-    const entitlementFilter = entitlements ? buildEntitledQuestionPrismaFilter(entitlements) : null;
+    const entitlementFilter = entitlements
+      ? buildEntitledQuestionPrismaFilter(entitlements, {
+          yearLabel: resolvedYearLabel,
+          facultyId,
+          facultyIds,
+        })
+      : null;
     const where: Prisma.QuestionWhereInput = entitlementFilter
       ? { AND: [baseWhere, entitlementFilter] }
       : baseWhere;
@@ -215,6 +232,15 @@ const yearArrayQueryParam = z.preprocess((value) => {
   return parts.map((part) => Number(String(part).trim())).filter((part) => Number.isFinite(part));
 }, z.array(z.number().int().min(1000).max(9999)).max(60).optional());
 
+const optionalBooleanQueryParam = z.preprocess((value) => {
+  if (value === undefined || value === "") return undefined;
+  if (typeof value === "boolean") return value;
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized === "true" || normalized === "1") return true;
+  if (normalized === "false" || normalized === "0") return false;
+  return value;
+}, z.boolean().optional());
+
 const countsQuerySchema = z.object({
   facultyId: z.string().uuid().optional(),
   facultyIds: uuidArrayQueryParam,
@@ -232,7 +258,7 @@ const countsQuerySchema = z.object({
   examYears: yearArrayQueryParam,
   examYearFrom: z.coerce.number().int().min(1000).max(9999).optional(),
   examYearTo: z.coerce.number().int().min(1000).max(9999).optional(),
-  hasExamYear: z.coerce.boolean().optional(),
+  hasExamYear: optionalBooleanQueryParam,
   packKey: z.string().min(1).max(120).optional(),
   sittingLabel: z.string().min(1).max(120).optional(),
   sittingFaculty: z.string().min(1).max(120).optional(),
@@ -624,29 +650,45 @@ async function computeQuestionCounts(
 
 type CountsPayload = Awaited<ReturnType<typeof computeQuestionCounts>>;
 
-function attachEntitlementLocks(payload: CountsPayload, entitlements: UserEntitlements | null) {
+function attachEntitlementLocks(
+  payload: CountsPayload,
+  entitlements: UserEntitlements | null,
+  scope?: { yearLabel?: string; yearId?: string }
+) {
   if (!entitlements) return payload;
-  const full = entitlements.isFullPro || entitlements.unlockedSittingFaculties.includes("*");
+  const full = hasFullFacultyAccess(entitlements);
+  const hasPaid = hasAnyPaidEntitlement(entitlements);
   return {
     ...payload,
     byFaculty: payload.byFaculty.map((entry) => ({
       ...entry,
-      locked: !full && !isFacultyEntitled(entitlements, { facultyId: entry.facultyId }),
+      locked:
+        !full &&
+        !isFacultyEntitled(entitlements, {
+          facultyId: entry.facultyId,
+          yearLabel: "Résidanat",
+        }),
     })),
     bySittingFaculty: payload.bySittingFaculty.map((entry) => ({
       ...entry,
       locked:
         !full &&
-        (entry.faculty === UNSPECIFIED_SITTING_FACULTY
-          ? true
-          : !isFacultyEntitled(entitlements, { sittingFaculty: entry.faculty })),
+        !isFacultyEntitled(entitlements, {
+          sittingFaculty: entry.faculty,
+          yearLabel: scope?.yearLabel ?? null,
+          yearId: scope?.yearId ?? null,
+        }),
     })),
     byModule: payload.byModule.map((entry) => ({
       ...entry,
       locked:
         !full &&
-        !entitlements.unlockedModuleIds.includes(entry.moduleId) &&
-        entitlements.unlockedYearIds.length === 0,
+        (!hasPaid ||
+          (!entitlements.unlockedModuleIds.includes(entry.moduleId) &&
+            !isFacultyEntitled(entitlements, {
+              yearLabel: scope?.yearLabel ?? null,
+              yearId: scope?.yearId ?? null,
+            }))),
     })),
   };
 }
@@ -695,6 +737,8 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
           packKey: parsed.packKey,
           hasExamYear: parsed.hasExamYear,
           yearLabel: parsed.yearLabel,
+          facultyId: parsed.facultyId,
+          facultyIds: parsed.facultyIds,
         })
       : null;
 
@@ -706,12 +750,14 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
             yearLabel: parsed.yearLabel,
           })
         ? "annales"
-        : JSON.stringify({
-            f: [...entitlements.unlockedFacultyIds].sort(),
-            s: [...entitlements.unlockedSittingFaculties].sort(),
-            y: [...entitlements.unlockedYearIds].sort(),
-            m: [...entitlements.unlockedModuleIds].sort(),
-          });
+        : isFreeExternatScope(entitlements, {
+              packKey: parsed.packKey,
+              yearLabel: parsed.yearLabel,
+              facultyId: parsed.facultyId,
+              facultyIds: parsed.facultyIds,
+            })
+          ? "free-externat"
+          : JSON.stringify(entitlements.grants);
 
     const cacheKey = JSON.stringify([
       entitlementCacheScope,
@@ -743,9 +789,10 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
       parsed.periods ? [...parsed.periods].sort() : null,
     ]);
 
+    const lockScope = { yearLabel: parsed.yearLabel, yearId: parsed.yearId };
     const cached = getCachedCounts(cacheKey);
     if (cached !== undefined) {
-      res.status(200).json(attachEntitlementLocks(cached.payload as CountsPayload, entitlements));
+      res.status(200).json(attachEntitlementLocks(cached.payload as CountsPayload, entitlements, lockScope));
       // Stale-While-Revalidate: refresh in the background without blocking the response.
       if (cached.isStale && !countsInFlight.has(cacheKey)) {
         countsInFlight.add(cacheKey);
@@ -761,7 +808,7 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
 
     const payload = await computeQuestionCounts(parsed, viewerUniversityId, entitlementSqlClause);
     setCachedCounts(cacheKey, payload);
-    res.status(200).json(attachEntitlementLocks(payload, entitlements));
+    res.status(200).json(attachEntitlementLocks(payload, entitlements, lockScope));
   } catch (err) {
     next(err);
   }

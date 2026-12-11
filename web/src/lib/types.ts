@@ -453,6 +453,25 @@ export interface Plan {
 }
 
 // GET /api/subscriptions/me/entitlements
+export type EntitlementGrant =
+  | {
+      kind: "externat_year_faculty";
+      yearIds: string[];
+      yearLabel: string;
+      sittingFaculty: string;
+      moduleIds: string[];
+    }
+  | {
+      kind: "residanat_faculty";
+      facultyId: string;
+      facultySlug: string;
+      sittingFaculty: string;
+      moduleIds: string[];
+    }
+  | {
+      kind: "residanat_all";
+    };
+
 export interface Entitlements {
   premium: {
     planName: string;
@@ -467,6 +486,7 @@ export interface Entitlements {
   dailyQuestions: { limit: number; usedToday: number; remaining: number; resetAt: string; isUnlimited?: boolean };
   access?: {
     isFullPro: boolean;
+    grants: EntitlementGrant[];
     unlockedYearIds: string[];
     unlockedModuleIds: string[];
     unlockedFacultyIds: string[];
