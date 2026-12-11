@@ -4,7 +4,7 @@ import { validateBody } from "../middleware/validate";
 import { requireAuth } from "../middleware/auth";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { getDailyQuestionsView, resolvePremiumScope } from "../lib/entitlements";
+import { getDailyQuestionsView, getUserEntitlements, resolvePremiumScope } from "../lib/entitlements";
 
 // docs/hamame_api_contract.md — "Monetization" section (subscription lifecycle).
 // Promo-code redeem/admin live under `/api/promo-codes` (promoCodes.routes.ts), not here.
@@ -169,6 +169,7 @@ async function getEntitlements(req: Request, res: Response, next: NextFunction) 
         })
       : null;
     const dailyQuestions = await getDailyQuestionsView(prisma, userId);
+    const access = await getUserEntitlements(prisma, userId);
     res.status(200).json({
       premium: scope
         ? {
@@ -183,6 +184,7 @@ async function getEntitlements(req: Request, res: Response, next: NextFunction) 
           }
         : null,
       dailyQuestions,
+      access,
     });
   } catch (err) {
     next(err);

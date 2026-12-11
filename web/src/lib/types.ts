@@ -60,7 +60,7 @@ export interface QuestionCountsResponse {
   /** Per-unit counts for the module scope (unit selection excluded). Empty without moduleId. */
   byUnit: Array<{ unitId: string; count: number }>;
   /** Per-module counts for the year scope (module/unit selection excluded). Empty without yearId. */
-  byModule: Array<{ moduleId: string; count: number }>;
+  byModule: Array<{ moduleId: string; count: number; locked?: boolean }>;
   /** Distinct sittings actually present in scope (untagged rows excluded). */
   sittings: Array<{ examYear: number | null; sittingLabel: string | null; count: number }>;
   /** Distinct Résidanat facets present in scope (untagged rows excluded). Optional for backward compat with older API shapes. */
@@ -71,9 +71,9 @@ export interface QuestionCountsResponse {
   /** Sitting-year chips (year selection excluded), newest first. */
   byExamYear?: Array<{ examYear: number; count: number }>;
   /** "Whose paper" chips (faculty selection excluded), largest first. */
-  byFaculty?: Array<{ facultyId: string; count: number }>;
+  byFaculty?: Array<{ facultyId: string; count: number; locked?: boolean }>;
   /** Externat sitting-faculty chips extracted from sittingLabel (largest first). */
-  bySittingFaculty?: Array<{ faculty: string; count: number }>;
+  bySittingFaculty?: Array<{ faculty: string; count: number; locked?: boolean }>;
   /** Per-question-type breakdown (type filter excluded) for transparent QCS/QCM/QROC chips. */
   byType?: Array<{ type: QuestionType | string; count: number }>;
 }
@@ -281,6 +281,7 @@ export interface AnswerAttemptResponse {
   // Only present in practice mode (BR-4: exam mode gets no feedback until results).
   isCorrect?: boolean | null;
   explanation?: unknown;
+  explanationLocked?: boolean;
   // Correct option ids, practice mode only — revealing these pre-submission in
   // exam mode would leak the answer key.
   correctOptionIds?: string[];
@@ -464,6 +465,17 @@ export interface Entitlements {
     allResidanatFaculties?: boolean;
   } | null;
   dailyQuestions: { limit: number; usedToday: number; remaining: number; resetAt: string; isUnlimited?: boolean };
+  access?: {
+    isFullPro: boolean;
+    unlockedYearIds: string[];
+    unlockedModuleIds: string[];
+    unlockedFacultyIds: string[];
+    unlockedSittingFaculties: string[];
+    dailyQuotaRemaining: number;
+    dailyQuotaLimit: number;
+    dailyQuotaUsed: number;
+    canUseAdvancedFilters: boolean;
+  };
 }
 
 // GET /api/wallet → premiumOffers / aiCreditPacks
@@ -618,6 +630,7 @@ export interface SessionResultItem {
     expectedAnswerText: string | null;
   }[];
   explanation: unknown;
+  explanationLocked?: boolean;
 }
 
 // GET /api/reviews/due — spaced-repetition items due now or earlier (reviews.routes.ts).

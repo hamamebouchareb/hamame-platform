@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { cx } from "@/lib/cx";
 import { useLanguage } from "@/context/LanguageContext";
 import { AnswerOption } from "@/components/AnswerOption";
@@ -17,6 +18,7 @@ export interface QuestionAnswerState {
   submitted: boolean;
   isCorrect?: boolean | null;
   explanationParagraphs?: string[];
+  explanationLocked?: boolean;
   submitError?: string | null;
   /** Correct option ids (practice mode, post-submit only — never in exam mode). */
   correctOptionIds?: string[];
@@ -322,7 +324,20 @@ export function QuestionCard({
               ) : null}
             </div>
 
-            {(answer.explanationParagraphs?.length ?? 0) > 0 ? (
+            {answer.explanationLocked ? (
+              <section className="rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
+                <p className="text-meta font-semibold text-text-primary">
+                  🔒 {t("qcard.explanationLockedTitle")}
+                </p>
+                <p className="mt-1 text-caption text-text-secondary">{t("qcard.explanationLockedDesc")}</p>
+                <Link
+                  href="/offres"
+                  className="mt-2 inline-flex text-meta font-semibold text-accent-soft hover:underline"
+                >
+                  {t("qcard.unlockExplanations")}
+                </Link>
+              </section>
+            ) : (answer.explanationParagraphs?.length ?? 0) > 0 ? (
               <section className="rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
                 <h3 className="mb-2 text-meta font-semibold uppercase tracking-wide text-accent-soft">
                   {t("qcard.explanation")}

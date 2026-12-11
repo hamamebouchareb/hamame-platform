@@ -15,10 +15,13 @@ import { shuffle } from "../lib/shuffle";
 import { awardSessionPoints } from "../lib/points";
 import { batchCreateFlashcardsFromQuestions } from "../lib/flashcard-from-question";
 import {
-  adBonusQuestionsToday,
-  computeDailyQuestionPolicy,
+  FREE_MAX_MODULES,
+  FREE_MAX_SESSION_SIZE,
+  SLUG_TO_SITTING_FACULTY,
+  getUserEntitlements,
+  isFacultyEntitled,
+  isQuestionEntitled,
   nextUtcDay,
-  parsePlanFeatures,
   questionsUsedToday,
   utcDay,
 } from "../lib/entitlements";
@@ -56,22 +59,6 @@ function serializeScore(score: { toNumber: () => number } | null): number | null
 // Streak.lastActiveDate's @db.Date column type.
 function startOfUtcDay(date: Date): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
-}
-
-// 60s in-process cache for the free plan's `features` JSON so POST /api/sessions
-// doesn't hit `plans` on every session creation.
-let cachedFreePlan: { features: Prisma.JsonValue | undefined; expiresAt: number } | null = null;
-async function getFreePlanFeatures(): Promise<Prisma.JsonValue | undefined> {
-  const now = Date.now();
-  if (cachedFreePlan && cachedFreePlan.expiresAt > now) {
-    return cachedFreePlan.features;
-  }
-  const freePlan = await prisma.plan.findFirst({
-    where: { name: "free", isActive: true },
-    select: { features: true },
-  });
-  cachedFreePlan = { features: freePlan?.features, expiresAt: now + 60_000 };
-  return cachedFreePlan.features;
 }
 
 // Single atomic SQL upsert for Streak (1 DB round-trip instead of findUnique + upsert).
@@ -280,7 +267,9 @@ const createSessionSchema = z.object({
   examYearTo: z.number().int().min(1000).max(9999).optional(),
   hasExamYear: z.boolean().optional(),
   sittingLabel: z.string().min(1).max(120).optional(),
+  sittingFaculty: z.string().min(1).max(120).optional(),
   sittingFaculties: z.array(z.string().min(1).max(120)).max(50).optional(),
+  packKey: z.string().min(1).max(120).optional(),
   annalesFaculty: z
     .object({
       facultyId: z.string().uuid(),
@@ -302,6 +291,7 @@ const createSessionSchema = z.object({
   // only questions whose newest attempt by this user was graded incorrect.
   onlyUnanswered: z.boolean().optional().default(false),
   onlyIncorrect: z.boolean().optional().default(false),
+  onlyFavorites: z.boolean().optional().default(false),
   size: z.number().int().min(1).max(5000),
   isOfficialMock: z.boolean().optional().default(false),
   timeLimitSeconds: z.number().int().min(1).optional(),
@@ -334,7 +324,9 @@ export interface BuildSessionParams {
   examYearTo?: number;
   hasExamYear?: boolean;
   sittingLabel?: string;
+  sittingFaculty?: string;
   sittingFaculties?: string[];
+  packKey?: string;
   annalesFaculty?: { facultyId: string; sittingFaculty: string };
   yearLabel?: string;
   yearLabels?: string[];
@@ -347,6 +339,7 @@ export interface BuildSessionParams {
   periods?: string[];
   onlyUnanswered?: boolean;
   onlyIncorrect?: boolean;
+  onlyFavorites?: boolean;
   size: number;
   isOfficialMock?: boolean;
   timeLimitSeconds?: number;
@@ -376,7 +369,9 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     examYearTo,
     hasExamYear,
     sittingLabel,
-    sittingFaculties,
+    sittingFaculty,
+    sittingFaculties: rawSittingFaculties,
+    packKey,
     annalesFaculty,
     yearLabel,
     yearLabels,
@@ -389,6 +384,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     periods,
     onlyUnanswered = false,
     onlyIncorrect = false,
+    onlyFavorites = false,
     size,
     isOfficialMock = false,
     timeLimitSeconds,
@@ -417,92 +413,137 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
   // 1. Resolve user university scope + entitlement context in a single DB round-trip
   // (replaces 6-7 sequential calls across resolveViewerUniversityId, resolvePremiumScope,
   // and resolveDailyQuestionPolicy).
-  const userCtx = await prisma.user.findUnique({
+  const sittingFaculties =
+    sittingFaculty && (!rawSittingFaculties || rawSittingFaculties.length === 0)
+      ? [sittingFaculty]
+      : rawSittingFaculties;
+
+  // 1. Resolve viewer university + unified pack/subscription entitlements.
+  const viewerRow = await prisma.user.findUnique({
     where: { id: userId },
-    select: {
-      universityId: true,
-      yearId: true,
-      dailyQuestionLimitOverride: true,
-      unlimitedQuestionsOverride: true,
-      userRoles: { select: { role: { select: { name: true } } } },
-      subscriptions: {
-        where: {
-          status: "active",
-          currentPeriodEnd: { gt: new Date() },
-          plan: { priceDzd: { gt: 0 } },
-        },
-        orderBy: { currentPeriodEnd: "desc" },
-        take: 1,
-        select: {
-          yearId: true,
-          plan: { select: { features: true } },
-        },
-      },
-    },
+    select: { universityId: true },
   });
+  const viewerUniversityId = viewerRow?.universityId ?? null;
+  const entitlements = enforceDailyLimit ? await getUserEntitlements(prisma, userId) : null;
 
-  const viewerUniversityId = userCtx?.universityId ?? null;
-  const isAdmin =
-    enforceDailyLimit &&
-    Boolean(
-      userCtx?.userRoles.some((ur) => ur.role.name === "admin" || ur.role.name === "super_admin")
-    );
-
-  let coveredYearId: string | null = null;
-  let allResidanatFaculties = false;
-  if (enforceDailyLimit && !isAdmin && userCtx) {
-    const activeSub = userCtx.subscriptions[0];
-    if (activeSub) {
-      coveredYearId = activeSub.yearId ?? userCtx.yearId ?? null;
-      const planFeatures = parsePlanFeatures(activeSub.plan.features);
-      allResidanatFaculties = planFeatures?.residanatAllFaculties === true;
+  // 1b. Enforce pack faculty lock server-side: any paid / faculty-specific pack
+  // (e.g. residanat-fac-setif or DB Pack with sittingFaculty) rejects queries for another faculty.
+  if (packKey && !packKey.startsWith("annales-")) {
+    let lockedSlug: string | null = null;
+    let lockedSitting: string | null = null;
+    if (packKey.startsWith("residanat-fac-")) {
+      lockedSlug = packKey.slice("residanat-".length);
+      lockedSitting = SLUG_TO_SITTING_FACULTY[lockedSlug] ?? null;
+    } else {
+      const dbPack = await prisma.pack.findUnique({
+        where: { slug: packKey },
+        select: { isFreeAnnales: true, sittingFaculty: true, year: { select: { faculty: { select: { slug: true } } } } },
+      });
+      if (dbPack && !dbPack.isFreeAnnales) {
+        lockedSitting = dbPack.sittingFaculty ?? null;
+        lockedSlug = dbPack.year?.faculty?.slug ?? null;
+      }
+    }
+    if (lockedSitting && sittingFaculties && sittingFaculties.some((f) => f.toLowerCase() !== lockedSitting!.toLowerCase())) {
+      throw new ApiError(
+        403,
+        "PACK_REQUIRED",
+        `Ce pack est strictement limité à la faculté ${lockedSitting}.`
+      );
+    }
+    if (lockedSlug) {
+      const expectedFac = await prisma.faculty.findFirst({
+        where: { slug: lockedSlug },
+        select: { id: true },
+      });
+      const requestedFacIds = facultyId ? [facultyId] : facultyIds ?? [];
+      if (expectedFac && requestedFacIds.length > 0 && requestedFacIds.some((fid) => fid !== expectedFac.id)) {
+        throw new ApiError(
+          403,
+          "PACK_REQUIRED",
+          "Ce pack est strictement limité à sa propre faculté."
+        );
+      }
     }
   }
 
-  let baseDailyLimit = 0;
-  let isUnlimited = true;
-  if (enforceDailyLimit) {
-    const freePlanFeatures = await getFreePlanFeatures();
-    const policy = computeDailyQuestionPolicy({
-      freePlanFeatures,
-      isAdmin,
-      userOverride: userCtx
-        ? {
-            dailyQuestionLimitOverride: userCtx.dailyQuestionLimitOverride,
-            unlimitedQuestionsOverride: userCtx.unlimitedQuestionsOverride,
-          }
-        : null,
-    });
-    baseDailyLimit = policy.limit;
-    isUnlimited = policy.isUnlimited;
+  // 1c. Determine whether the requested session scope is covered by the user's active
+  // entitlements (Full Pro, or active paid pack/subscription covering the requested scope).
+  const isUnlimited = !enforceDailyLimit || Boolean(entitlements?.isFullPro);
+  const requestedFacultyIds = facultyId ? [facultyId] : facultyIds ?? [];
+  const requestedModuleIds = moduleIds ?? [];
+  const requestedCategories = category ? [category] : categories ?? [];
+
+  let isRequestedScopeEntitled = isUnlimited;
+  if (!isRequestedScopeEntitled && entitlements) {
+    const hasYearEnt = Boolean(yearId && entitlements.unlockedYearIds.includes(yearId));
+    const hasAllFacsEnt =
+      requestedFacultyIds.length > 0 &&
+      requestedFacultyIds.every((fid) => isFacultyEntitled(entitlements, { facultyId: fid }));
+    const hasAllSittingEnt =
+      Boolean(sittingFaculties && sittingFaculties.length > 0) &&
+      sittingFaculties!.every((sf) => isFacultyEntitled(entitlements, { sittingFaculty: sf }));
+    const hasAllModsEnt =
+      requestedModuleIds.length > 0 &&
+      requestedModuleIds.every((mid) => entitlements.unlockedModuleIds.includes(mid));
+    isRequestedScopeEntitled = hasYearEnt || hasAllFacsEnt || hasAllSittingEnt || hasAllModsEnt;
   }
 
-  const needsDailyLimitCheck = enforceDailyLimit && !isAdmin && !isUnlimited;
-  const bonusDailyLimit = needsDailyLimitCheck ? await adBonusQuestionsToday(prisma, userId) : 0;
-  const dailyLimit = isUnlimited ? baseDailyLimit : baseDailyLimit + bonusDailyLimit;
+  // Enforce smart-filter gate (onlyIncorrect / onlyUnanswered / onlyFavorites) server-side.
+  if (enforceDailyLimit && (onlyIncorrect || onlyUnanswered || onlyFavorites) && !isRequestedScopeEntitled) {
+    throw new ApiError(
+      403,
+      "PACK_REQUIRED",
+      "Les filtres intelligents (erreurs, non répondues, favoris) nécessitent un pack actif ou l'abonnement Pro."
+    );
+  }
 
-  // Pre-resolve covered unitIds only when a limited user also holds a year-scoped subscription,
-  // avoiding a 3-table unit->module->year join on every candidate question.
+  // Enforce free-tier multi-module mixing & max 20 questions/session on non-entitled scopes.
+  let effectiveSize = size;
+  if (enforceDailyLimit && !isRequestedScopeEntitled) {
+    if (requestedModuleIds.length > FREE_MAX_MODULES || requestedCategories.length > FREE_MAX_MODULES) {
+      throw new ApiError(
+        403,
+        "PACK_REQUIRED",
+        `Le mode gratuit est limité à ${FREE_MAX_MODULES} module par session. Passez à un pack ou Pro pour combiner plusieurs modules.`
+      );
+    }
+    effectiveSize = Math.min(size, FREE_MAX_SESSION_SIZE);
+  }
+
+  const needsDailyLimitCheck = enforceDailyLimit && !isUnlimited;
+  const dailyLimit = entitlements?.dailyQuotaLimit ?? 0;
+  const coveredYearId = entitlements?.unlockedYearIds[0] ?? null;
+
+  // Pre-resolve covered unitIds when a non-Pro user has unlocked years, faculties, or modules.
   let coveredUnitIds: Set<string> | null = null;
-  if (needsDailyLimitCheck && coveredYearId !== null) {
-    let allowAllResidanat = false;
-    if (allResidanatFaculties) {
-      const coveredYear = await prisma.year.findUnique({
-        where: { id: coveredYearId },
-        select: { label: true },
-      });
-      allowAllResidanat = coveredYear?.label === "Résidanat";
+  const hasAnyUnlockedScope =
+    Boolean(entitlements) &&
+    !isUnlimited &&
+    (entitlements!.unlockedYearIds.length > 0 ||
+      entitlements!.unlockedFacultyIds.length > 0 ||
+      entitlements!.unlockedModuleIds.length > 0);
+  if (needsDailyLimitCheck && hasAnyUnlockedScope && entitlements) {
+    const orClauses: Prisma.UnitWhereInput[] = [];
+    if (entitlements.unlockedModuleIds.length > 0) {
+      orClauses.push({ moduleId: { in: entitlements.unlockedModuleIds } });
+    }
+    if (entitlements.unlockedYearIds.length > 0) {
+      orClauses.push({ module: { yearId: { in: entitlements.unlockedYearIds } } });
+    }
+    if (entitlements.unlockedFacultyIds.length > 0) {
+      orClauses.push({ module: { year: { facultyId: { in: entitlements.unlockedFacultyIds } } } });
     }
     const unitRows = await prisma.unit.findMany({
-      where: allowAllResidanat
-        ? { module: { year: { OR: [{ id: coveredYearId }, { label: "Résidanat" }] } } }
-        : { module: { yearId: coveredYearId } },
+      where: { OR: orClauses },
       select: { id: true },
     });
     coveredUnitIds = new Set(unitRows.map((u) => u.id));
   }
 
   const needUnitId = coveredUnitIds !== null;
+  const needSittingLabel =
+    needsDailyLimitCheck && Boolean(entitlements && entitlements.unlockedSittingFaculties.length > 0);
 
   // 2. Pack quick-filters (onlyIncorrect / onlyUnanswered) resolved before candidate fetch
   // so onlyIncorrect pushes its small ID list straight into the indexed WHERE clause.
@@ -571,9 +612,13 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
   // an indexed UUID-pivot window instead of pulling 117k questions + 541k options across
   // the wire. Random v4 UUIDs are uniformly distributed across the PK btree, so starting
   // at a fresh random pivot and wrapping around gives fast, uniform random sampling.
-  type CandidateRow = { id: string; unitId?: string };
+  type CandidateRow = { id: string; unitId?: string; sittingLabel?: string | null };
   let candidates: CandidateRow[];
-  const candidateSelect = needUnitId ? ({ id: true, unitId: true } as const) : ({ id: true } as const);
+  const candidateSelect: Prisma.QuestionSelect = {
+    id: true,
+    ...(needUnitId ? { unitId: true } : {}),
+    ...(needSittingLabel ? { sittingLabel: true } : {}),
+  };
 
   const hasSelectiveFilter = Boolean(
     (unitIds && unitIds.length > 0) ||
@@ -742,9 +787,14 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
       let limitedCount = 0;
       let selected: CandidateRow[] = [];
       for (const question of shuffled) {
-        if (selected.length >= size) break;
+        if (selected.length >= effectiveSize) break;
         const isCovered =
-          coveredUnitIds !== null && question.unitId !== undefined && coveredUnitIds.has(question.unitId);
+          (coveredUnitIds !== null && question.unitId !== undefined && coveredUnitIds.has(question.unitId)) ||
+          Boolean(
+            entitlements &&
+              question.sittingLabel &&
+              isQuestionEntitled(entitlements, { sittingLabel: question.sittingLabel })
+          );
         if (isCovered) {
           selected.push(question);
         } else if (remaining > 0) {
@@ -902,7 +952,9 @@ async function createSession(req: Request, res: Response, next: NextFunction) {
       examYearTo: body.examYearTo,
       hasExamYear: body.hasExamYear,
       sittingLabel: body.sittingLabel,
+      sittingFaculty: body.sittingFaculty,
       sittingFaculties: body.sittingFaculties,
+      packKey: body.packKey,
       annalesFaculty: body.annalesFaculty,
       yearLabel: body.yearLabel,
       yearLabels: body.yearLabels,
@@ -915,6 +967,7 @@ async function createSession(req: Request, res: Response, next: NextFunction) {
       periods: body.periods,
       onlyUnanswered: body.onlyUnanswered,
       onlyIncorrect: body.onlyIncorrect,
+      onlyFavorites: body.onlyFavorites,
       size: body.size,
       isOfficialMock: body.isOfficialMock,
       timeLimitSeconds: body.timeLimitSeconds,
@@ -1124,7 +1177,14 @@ async function submitAnswer(req: Request, res: Response, next: NextFunction) {
           question: {
             select: {
               type: true,
+              sittingLabel: true,
               explanationRichtext: true,
+              unit: {
+                select: {
+                  moduleId: true,
+                  module: { select: { yearId: true, year: { select: { facultyId: true } } } },
+                },
+              },
               options: { select: { id: true, isCorrect: true } },
             },
           },
@@ -1174,8 +1234,16 @@ async function submitAnswer(req: Request, res: Response, next: NextFunction) {
     // correctOptionIds is practice-only for the same reason: revealing it in exam mode
     // would leak the answer key before submission.
     if (session.mode === "practice") {
+      const userEnt = await getUserEntitlements(prisma, req.auth!.userId);
+      const canSeeExplanation = isQuestionEntitled(userEnt, {
+        yearId: sessionQuestion.question.unit.module.yearId,
+        moduleId: sessionQuestion.question.unit.moduleId,
+        facultyId: sessionQuestion.question.unit.module.year.facultyId,
+        sittingLabel: sessionQuestion.question.sittingLabel,
+      });
       responseAttempt.isCorrect = attempt.isCorrect;
-      responseAttempt.explanation = sessionQuestion.question.explanationRichtext;
+      responseAttempt.explanation = canSeeExplanation ? sessionQuestion.question.explanationRichtext : null;
+      responseAttempt.explanationLocked = !canSeeExplanation;
       responseAttempt.correctOptionIds = sessionQuestion.question.options
         .filter((option) => option.isCorrect)
         .map((option) => option.id);
@@ -1540,6 +1608,8 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
       throw new ApiError(409, "SESSION_NOT_COMPLETED", "This session has not been submitted yet.");
     }
 
+    const userEnt = await getUserEntitlements(prisma, req.auth!.userId);
+
     // Single indexed query joining session_questions + questions + latest attempt via LATERAL
     // (cuts 5 Prisma sub-queries down to 2-3 tight indexed queries).
     const rows = await prisma.$queryRaw<
@@ -1551,6 +1621,10 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
         question_type: string;
         question_source: string;
         question_difficulty: string | null;
+        sitting_label: string | null;
+        module_id: string;
+        year_id: string;
+        faculty_id: string;
         body_richtext: Prisma.JsonValue;
         explanation_richtext: Prisma.JsonValue;
         has_attempt: boolean;
@@ -1567,6 +1641,10 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
         q.type AS question_type,
         q.source AS question_source,
         q.difficulty AS question_difficulty,
+        q.sitting_label,
+        u.module_id,
+        m.year_id,
+        y.faculty_id,
         q.body_richtext,
         q.explanation_richtext,
         (la.id IS NOT NULL) AS has_attempt,
@@ -1575,6 +1653,9 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
         la.is_correct
       FROM session_questions sq
       INNER JOIN questions q ON q.id = sq.question_id
+      INNER JOIN units u ON u.id = q.unit_id
+      INNER JOIN modules m ON m.id = u.module_id
+      INNER JOIN years y ON y.id = m.year_id
       LEFT JOIN LATERAL (
         SELECT a.id, a.selected_option_ids, a.free_text_answer, a.is_correct
         FROM attempts a
@@ -1642,24 +1723,33 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
 
     // Now that the session is submitted, revealing isCorrect / expectedAnswerText is
     // exactly the point of this endpoint (unlike everywhere else questions are surfaced).
-    const results = rows.map((row) => ({
-      sessionQuestionId: row.sq_id,
-      presentedOrder: row.presented_order,
-      question: {
-        id: row.question_id,
-        type: row.question_type,
-        source: row.question_source,
-        difficulty: row.question_difficulty,
-        bodyRichtext: row.body_richtext,
-      },
-      studentAnswer: row.has_attempt
-        ? { selectedOptionIds: row.selected_option_ids, freeTextAnswer: row.free_text_answer }
-        : null,
-      isCorrect: row.has_attempt ? row.is_correct : null,
-      options: reorderOptions(optionsByQuestionId.get(row.question_id) ?? [], row.option_order),
-      clinicalCaseParts: partsByQuestionId.get(row.question_id) ?? [],
-      explanation: row.explanation_richtext,
-    }));
+    const results = rows.map((row) => {
+      const canSeeExplanation = isQuestionEntitled(userEnt, {
+        yearId: row.year_id,
+        moduleId: row.module_id,
+        facultyId: row.faculty_id,
+        sittingLabel: row.sitting_label,
+      });
+      return {
+        sessionQuestionId: row.sq_id,
+        presentedOrder: row.presented_order,
+        question: {
+          id: row.question_id,
+          type: row.question_type,
+          source: row.question_source,
+          difficulty: row.question_difficulty,
+          bodyRichtext: row.body_richtext,
+        },
+        studentAnswer: row.has_attempt
+          ? { selectedOptionIds: row.selected_option_ids, freeTextAnswer: row.free_text_answer }
+          : null,
+        isCorrect: row.has_attempt ? row.is_correct : null,
+        options: reorderOptions(optionsByQuestionId.get(row.question_id) ?? [], row.option_order),
+        clinicalCaseParts: partsByQuestionId.get(row.question_id) ?? [],
+        explanation: canSeeExplanation ? row.explanation_richtext : null,
+        explanationLocked: !canSeeExplanation,
+      };
+    });
 
     res.status(200).json({
       session: {

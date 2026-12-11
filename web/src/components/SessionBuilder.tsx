@@ -74,6 +74,12 @@ export interface SessionBuilderProps {
   initialMode?: "practice" | "exam";
   initialFacultyId?: string | null;
   initialYearId?: string | null;
+  /** Lock builder strictly to one Externat sitting faculty (paid faculty pack). */
+  lockedSittingFaculty?: string;
+  /** Lock builder strictly to one Résidanat faculty id (paid faculty pack). */
+  lockedFacultyId?: string;
+  /** Annales Gratuit mode: allows picking any faculty with > 0 questions. */
+  allowAllFaculties?: boolean;
   entitlements?: Entitlements | null;
   prefill?: SessionBuilderPrefill | null;
   onStart: (config: SessionConfig) => void;
@@ -218,6 +224,9 @@ export function SessionBuilder({
   initialMode = "practice",
   initialFacultyId = null,
   initialYearId = null,
+  lockedSittingFaculty,
+  lockedFacultyId,
+  allowAllFaculties = false,
   entitlements = null,
   prefill = null,
   onStart,
@@ -225,15 +234,19 @@ export function SessionBuilder({
   startError,
   className,
 }: SessionBuilderProps) {
+  const effectiveLockedSittingFaculty = !allowAllFaculties && lockedSittingFaculty ? lockedSittingFaculty : null;
+  const effectiveLockedFacultyId = !allowAllFaculties && lockedFacultyId ? lockedFacultyId : null;
   const { t } = useLanguage();
-  const [tab, setTab] = useState<BuilderTab>("externat");
+  const [tab, setTab] = useState<BuilderTab>(effectiveLockedFacultyId ? "residanat" : "externat");
   const [externatYear, setExternatYear] = useState<string>("Year 4");
   const [resSubMode, setResSubMode] = useState<ResidanatSubMode>("annale");
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [mode, setMode] = useState<"practice" | "exam">(initialMode);
-  const [facultyIds, setFacultyIds] = useState<string[]>([]);
-  const [sittingFaculties, setSittingFaculties] = useState<string[]>([]);
+  const [facultyIds, setFacultyIds] = useState<string[]>(effectiveLockedFacultyId ? [effectiveLockedFacultyId] : []);
+  const [sittingFaculties, setSittingFaculties] = useState<string[]>(
+    effectiveLockedSittingFaculty ? [effectiveLockedSittingFaculty] : []
+  );
   const [examYears, setExamYears] = useState<number[]>([]);
   const [periods, setPeriods] = useState<string[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
@@ -272,8 +285,8 @@ export function SessionBuilder({
   /* eslint-enable react-hooks/set-state-in-effect */
 
   function resetScopeFilters() {
-    setFacultyIds([]);
-    setSittingFaculties([]);
+    setFacultyIds(effectiveLockedFacultyId ? [effectiveLockedFacultyId] : []);
+    setSittingFaculties(effectiveLockedSittingFaculty ? [effectiveLockedSittingFaculty] : []);
     setExamYears([]);
     setPeriods([]);
     setCategories([]);
@@ -299,8 +312,12 @@ export function SessionBuilder({
   const rawCountsQuery = useMemo(() => {
     const params = new URLSearchParams();
     params.append("yearLabel", yearLabel);
-    if (isResidanat && facultyIds.length > 0) params.append("facultyIds", facultyIds.join(","));
-    if (!isResidanat && sittingFaculties.length > 0) {
+    if (isResidanat) {
+      const effectiveFacIds = effectiveLockedFacultyId ? [effectiveLockedFacultyId] : facultyIds;
+      if (effectiveFacIds.length > 0) params.append("facultyIds", effectiveFacIds.join(","));
+    } else if (effectiveLockedSittingFaculty) {
+      params.append("lockedSittingFaculty", effectiveLockedSittingFaculty);
+    } else if (sittingFaculties.length > 0) {
       for (const fac of sittingFaculties) params.append("sittingFaculties", fac);
     }
     if (examYears.length > 0) params.append("examYears", examYears.join(","));
@@ -311,7 +328,19 @@ export function SessionBuilder({
     for (const subcategory of subcategories) params.append("subcategories", subcategory);
     for (const type of questionTypes) params.append("types", type);
     return params.toString();
-  }, [yearLabel, isResidanat, facultyIds, sittingFaculties, examYears, periods, categories, subcategories, questionTypes]);
+  }, [
+    yearLabel,
+    isResidanat,
+    effectiveLockedFacultyId,
+    effectiveLockedSittingFaculty,
+    facultyIds,
+    sittingFaculties,
+    examYears,
+    periods,
+    categories,
+    subcategories,
+    questionTypes,
+  ]);
 
   // Debounce counts queries by 180ms so rapid multi-taps don't flood the API.
   const [debouncedQuery, setDebouncedQuery] = useState(rawCountsQuery);
@@ -338,18 +367,22 @@ export function SessionBuilder({
   const facultyChips = useMemo(
     () =>
       (data?.byFaculty ?? [])
-        .filter((entry) => facultyById.has(entry.facultyId))
+        .filter((entry) => entry.count > 0 && facultyById.has(entry.facultyId))
         .map((entry) => {
           const fac = facultyById.get(entry.facultyId)!;
           return {
             id: entry.facultyId,
             label: fac.slug === "medicine" ? t("rb.facultyOther") : facultyShortName(fac.name),
             count: entry.count,
+            locked: Boolean(entry.locked),
           };
         }),
     [data, facultyById, t]
   );
-  const sittingFacultyChips = useMemo(() => data?.bySittingFaculty ?? [], [data]);
+  const sittingFacultyChips = useMemo(
+    () => (data?.bySittingFaculty ?? []).filter((entry) => entry.count > 0),
+    [data]
+  );
   const yearChips = useMemo(() => data?.byExamYear ?? [], [data]);
   const availableYears = useMemo(() => yearChips.map((entry) => entry.examYear), [yearChips]);
   const periodChips = useMemo(() => data?.byPeriod ?? [], [data]);
@@ -367,18 +400,24 @@ export function SessionBuilder({
   }, [data, topicSearch, subcategories]);
 
   const total = data?.total;
+  const access = entitlements?.access;
   const isUnlimited =
     !entitlements ||
+    access?.isFullPro === true ||
     entitlements.dailyQuestions.isUnlimited === true ||
     entitlements.premium?.unrestricted === true ||
     entitlements.premium?.allResidanatFaculties === true ||
-    (entitlements.premium?.yearId != null &&
-      entitlements.premium.facultyId != null &&
-      facultyIds.length === 1 &&
-      facultyIds[0] === entitlements.premium.facultyId);
+    (isResidanat &&
+      facultyIds.length > 0 &&
+      facultyIds.every((fid) => access?.unlockedFacultyIds.includes(fid) || entitlements.premium?.facultyId === fid)) ||
+    (!isResidanat &&
+      sittingFaculties.length > 0 &&
+      sittingFaculties.every((sf) =>
+        access?.unlockedSittingFaculties.some((u) => u === "*" || u.toLowerCase() === sf.toLowerCase())
+      ));
   const maxAllowed = isUnlimited
     ? MAX_SIZE
-    : Math.min(MAX_SIZE, Math.max(0, entitlements.dailyQuestions.remaining));
+    : Math.min(20, Math.max(0, entitlements.dailyQuestions.remaining));
   const effectiveMax = isUnlimited ? MAX_SIZE : Math.max(1, maxAllowed);
   const effectiveSize = Math.max(1, Math.min(size, effectiveMax, total ?? effectiveMax));
   const sizeTouched = useRef(false);
@@ -426,7 +465,7 @@ export function SessionBuilder({
       const nextSubcategories = subcategories.filter((sub) => validSubcategories.has(sub));
       if (nextSubcategories.length !== subcategories.length) setSubcategories(nextSubcategories);
     }
-    if (!isResidanat && data.bySittingFaculty && sittingFaculties.length > 0) {
+    if (!isResidanat && !effectiveLockedSittingFaculty && data.bySittingFaculty && sittingFaculties.length > 0) {
       const validSittingFacs = new Set(data.bySittingFaculty.map((entry) => entry.faculty));
       const nextSittingFacs = sittingFaculties.filter((fac) => validSittingFacs.has(fac));
       if (nextSittingFacs.length !== sittingFaculties.length) setSittingFaculties(nextSittingFacs);
@@ -542,13 +581,17 @@ export function SessionBuilder({
       <div className="mt-3 grid max-h-80 grid-cols-1 gap-2 overflow-y-auto sm:grid-cols-2">
         {specialtyChips.map((entry) => {
           const selected = categories.includes(entry.category);
+          const blockedByFreeMulti = !isUnlimited && !selected && categories.length >= 1;
           return (
             <button
               key={entry.category}
               type="button"
               aria-pressed={selected}
-              onClick={() => setCategories(toggle(categories, entry.category))}
-              disabled={isStarting}
+              onClick={() => {
+                if (blockedByFreeMulti) return;
+                setCategories(toggle(categories, entry.category));
+              }}
+              disabled={isStarting || blockedByFreeMulti}
               className={cx(
                 "flex min-h-touch-target items-center justify-between gap-2 rounded-control border px-3 py-2 text-left text-body transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
                 selected
@@ -556,7 +599,10 @@ export function SessionBuilder({
                   : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
               )}
             >
-              <span className="truncate font-medium">{entry.category}</span>
+              <span className="truncate font-medium">
+                {blockedByFreeMulti ? "🔒 " : ""}
+                {entry.category}
+              </span>
               <span
                 className={cx(
                   "shrink-0 rounded-pill px-2 py-0.5 text-meta font-semibold tabular-nums",
@@ -569,6 +615,14 @@ export function SessionBuilder({
           );
         })}
       </div>
+      {!isUnlimited ? (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-input border border-border bg-surface-2 px-3 py-2 text-caption text-text-secondary">
+          <span>🔒 {t("rb.freeMultiModuleHint")}</span>
+          <Link href="/offres" className="font-semibold text-accent-soft hover:underline">
+            {t("rb.unlockPackCta")}
+          </Link>
+        </div>
+      ) : null}
     </Step>
   );
 
@@ -643,7 +697,18 @@ export function SessionBuilder({
       </Step>
     ) : null;
 
-  const residanatFacultyBlock = (
+  const residanatFacultyBlock = effectiveLockedFacultyId ? (
+    <div className="inline-flex min-h-touch-target items-center gap-2 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-3.5 text-meta font-semibold text-accent-soft">
+      <span>
+        {t("rb.lockedFacultyBadge", {
+          faculty: (() => {
+            const fac = facultyById.get(effectiveLockedFacultyId);
+            return fac ? facultyShortName(fac.name) : effectiveLockedFacultyId;
+          })(),
+        })}
+      </span>
+    </div>
+  ) : (
     <div className="flex flex-wrap gap-2">
       <Chip selected={facultyIds.length === 0} onClick={() => setFacultyIds([])} disabled={isStarting}>
         {t("rb.allFaculties")}
@@ -656,6 +721,7 @@ export function SessionBuilder({
           count={chip.count}
           disabled={isStarting}
         >
+          {!allowAllFaculties && chip.locked ? "🔒 " : ""}
           {chip.label}
         </Chip>
       ))}
@@ -887,8 +953,12 @@ export function SessionBuilder({
 
         {advancedOpen ? (
           <div className="flex flex-col gap-5 border-t border-border p-card-padding">
-            {/* Externat Faculty filter (from sittingLabel) */}
-            {!isResidanat && sittingFacultyChips.length > 0 ? (
+            {/* Externat Faculty filter (from sittingLabel): locked badge in faculty packs, all chips in Annales / custom */}
+            {!isResidanat && effectiveLockedSittingFaculty ? (
+              <div className="inline-flex min-h-touch-target w-fit items-center gap-2 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-3.5 text-meta font-semibold text-accent-soft">
+                <span>{t("rb.lockedFacultyBadge", { faculty: effectiveLockedSittingFaculty })}</span>
+              </div>
+            ) : !isResidanat && sittingFacultyChips.length > 0 ? (
               <fieldset>
                 <legend className="mb-2 text-meta font-medium text-text-secondary">
                   {t("rb.sittingFacultyLabel")}
@@ -909,6 +979,7 @@ export function SessionBuilder({
                       count={entry.count}
                       disabled={isStarting}
                     >
+                      {!allowAllFaculties && entry.locked ? "🔒 " : ""}
                       {entry.faculty === UNSPECIFIED_SITTING_FACULTY
                         ? t("rb.facultyUnspecified")
                         : entry.faculty}

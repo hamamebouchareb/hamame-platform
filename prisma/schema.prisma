@@ -187,6 +187,7 @@ model User {
   resourcePurchases              ResourcePurchase[]
   dailyQuestionUsage             DailyQuestionUsage[]
   adQcmRewards                   AdQcmReward[]
+  userPacks                      UserPack[]
 
   @@map("users")
 }
@@ -409,6 +410,7 @@ model Year {
   simulations          Simulation[]
   studyGroups          StudyGroup[]
   subscriptions        Subscription[]
+  packs                Pack[]
 
   @@index([label, facultyId])
   @@map("years")
@@ -992,6 +994,49 @@ model Subscription {
   payments Payment[]
 
   @@map("subscriptions")
+}
+
+// Granular study packs (Annales Gratuit + paid faculty/year/module packs).
+// Coexists with Subscription so both legacy faculty-year subscriptions and
+// per-pack entitlements resolve through the single getUserEntitlements() helper.
+model Pack {
+  id             String   @id @default(uuid()) @db.Uuid
+  slug           String   @unique
+  title          String
+  description    String?
+  priceDzd       Int      @default(0) @map("price_dzd")
+  isFreeAnnales  Boolean  @default(false) @map("is_free_annales")
+  track          String? // 'externat' | 'residanat' | 'annales'
+  yearId         String?  @map("year_id") @db.Uuid
+  moduleIds      String[] @default([]) @map("module_ids")
+  sittingFaculty String?  @map("sitting_faculty")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  year      Year?      @relation(fields: [yearId], references: [id], onDelete: SetNull)
+  userPacks UserPack[]
+
+  @@index([isActive, isFreeAnnales])
+  @@index([sittingFaculty])
+  @@map("packs")
+}
+
+model UserPack {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  packId    String    @map("pack_id") @db.Uuid
+  status    String    @default("active") // 'active' | 'expired' | 'revoked'
+  startsAt  DateTime  @default(now()) @map("starts_at") @db.Timestamptz
+  expiresAt DateTime? @map("expires_at") @db.Timestamptz
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pack Pack @relation(fields: [packId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, packId])
+  @@index([userId, status])
+  @@map("user_packs")
 }
 
 model Payment {

@@ -32,6 +32,7 @@ interface AnswerState {
   submitted: boolean;
   isCorrect?: boolean | null;
   explanationParagraphs?: string[];
+  explanationLocked?: boolean;
   submitError?: string | null;
   /** Correct option ids (practice mode, post-submit only — never in exam mode). */
   correctOptionIds?: string[];
@@ -261,6 +262,7 @@ export default function SessionQuestionPage() {
             submitError: null,
             isCorrect: attempt.isCorrect,
             explanationParagraphs: attempt.explanation ? extractParagraphs(attempt.explanation) : undefined,
+            explanationLocked: Boolean(attempt.explanationLocked),
             correctOptionIds: attempt.correctOptionIds,
           },
         }));

@@ -521,7 +521,20 @@ export default function SessionResultsPage() {
                       </p>
                     )}
 
-                    {extractParagraphs(result.explanation).length > 0 && (
+                    {result.explanationLocked ? (
+                      <section className="mt-3 rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
+                        <p className="text-meta font-semibold text-text-primary">
+                          🔒 {t("qcard.explanationLockedTitle")}
+                        </p>
+                        <p className="mt-1 text-caption text-text-secondary">{t("qcard.explanationLockedDesc")}</p>
+                        <Link
+                          href="/offres"
+                          className="mt-2 inline-flex text-meta font-semibold text-accent-soft hover:underline"
+                        >
+                          {t("qcard.unlockExplanations")}
+                        </Link>
+                      </section>
+                    ) : extractParagraphs(result.explanation).length > 0 ? (
                       <section className="mt-3 rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
                         <h3 className="mb-2 text-meta font-semibold uppercase tracking-wide text-accent-soft">
                           {t("qcard.explanation")}
@@ -534,7 +547,7 @@ export default function SessionResultsPage() {
                             .filter((letter): letter is string => letter !== null)}
                         />
                       </section>
-                    )}
+                    ) : null}
 
                     <NoteComposer questionId={result.question.id} className="mt-3" />
                   </li>

@@ -204,3 +204,233 @@ export async function getDailyQuestionsView(client: Client, userId: string): Pro
     isUnlimited,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Unified Pack + Subscription + Session Personnalisée Entitlements
+// ---------------------------------------------------------------------------
+
+export const FREE_MAX_SESSION_SIZE = 20;
+export const FREE_MAX_MODULES = 1;
+
+export const SLUG_TO_SITTING_FACULTY: Record<string, string> = {
+  "fac-alger": "Alger",
+  "fac-annaba": "Annaba",
+  "fac-batna": "Batna",
+  "fac-blida": "Blida",
+  "fac-constantine": "Constantine",
+  "fac-oran": "Oran",
+  "fac-setif": "Sétif",
+  "fac-sidi-bel-abbes": "Sidi Bel Abbès",
+  "fac-tizi-ouzou": "Tizi Ouzou",
+  "fac-tlemcen": "Tlemcen",
+};
+
+export const SITTING_FACULTY_TO_SLUG: Record<string, string> = Object.fromEntries(
+  Object.entries(SLUG_TO_SITTING_FACULTY).map(([slug, name]) => [name, slug])
+);
+
+export function extractSittingFacultyPrefix(label: string | null | undefined): string | null {
+  if (!label) return null;
+  const trimmed = label.trim();
+  if (!trimmed) return null;
+  const cleaned = trimmed.replace(/\s+\d{4}$/, "").trim();
+  if (!cleaned) return null;
+  if (/^(externat|r[eé]sidanat)\b/i.test(cleaned)) return null;
+  return cleaned;
+}
+
+export interface UserEntitlements {
+  isFullPro: boolean;
+  unlockedYearIds: string[];
+  unlockedModuleIds: string[];
+  unlockedFacultyIds: string[];
+  /** e.g. ["Sétif"] for a Pack Résidanat Sétif holder, or ["*"] only for Full Pro. */
+  unlockedSittingFaculties: string[];
+  dailyQuotaRemaining: number;
+  dailyQuotaLimit: number;
+  dailyQuotaUsed: number;
+  canUseAdvancedFilters: boolean;
+}
+
+export async function getUserEntitlements(client: Client, userId: string): Promise<UserEntitlements> {
+  const now = new Date();
+  const [userRow, freePlan, adBonus, usedToday] = await Promise.all([
+    client.user.findUnique({
+      where: { id: userId },
+      select: {
+        facultyId: true,
+        yearId: true,
+        dailyQuestionLimitOverride: true,
+        unlimitedQuestionsOverride: true,
+        userRoles: { select: { role: { select: { name: true } } } },
+        subscriptions: {
+          where: {
+            status: "active",
+            currentPeriodEnd: { gt: now },
+            plan: { priceDzd: { gt: 0 } },
+          },
+          orderBy: { currentPeriodEnd: "desc" },
+          select: {
+            facultyId: true,
+            yearId: true,
+            faculty: { select: { id: true, slug: true } },
+            year: { select: { id: true, label: true, facultyId: true, faculty: { select: { id: true, slug: true } } } },
+            plan: { select: { name: true, features: true } },
+          },
+        },
+        userPacks: {
+          where: {
+            status: "active",
+            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+            pack: { isActive: true },
+          },
+          select: {
+            pack: {
+              select: {
+                isFreeAnnales: true,
+                yearId: true,
+                moduleIds: true,
+                sittingFaculty: true,
+                year: { select: { facultyId: true, faculty: { select: { slug: true } } } },
+              },
+            },
+          },
+        },
+      },
+    }),
+    client.plan.findFirst({ where: { name: "free", isActive: true }, select: { features: true } }),
+    adBonusQuestionsToday(client, userId, now),
+    questionsUsedToday(client, userId),
+  ]);
+
+  const isAdmin = Boolean(
+    userRow?.userRoles.some((ur) => ur.role.name === "admin" || ur.role.name === "super_admin")
+  );
+  const policy = computeDailyQuestionPolicy({
+    freePlanFeatures: freePlan?.features,
+    isAdmin,
+    userOverride: userRow
+      ? {
+          dailyQuestionLimitOverride: userRow.dailyQuestionLimitOverride,
+          unlimitedQuestionsOverride: userRow.unlimitedQuestionsOverride,
+        }
+      : null,
+  });
+
+  const activeSubs = userRow?.subscriptions ?? [];
+  const activePaidPacks = (userRow?.userPacks ?? []).filter((up) => !up.pack.isFreeAnnales);
+
+  // isFullPro is strictly Admin, explicit per-user unlimited override, or a Full Pro subscription
+  // — never the free plan's global beta `unlimitedFreeAccess` switch.
+  let isFullPro = isAdmin || Boolean(userRow?.unlimitedQuestionsOverride);
+  const unlockedYearIds = new Set<string>();
+  const unlockedModuleIds = new Set<string>();
+  const unlockedFacultyIds = new Set<string>();
+  const unlockedSittingFaculties = new Set<string>();
+  let needsAllResidanatFacs = false;
+  const sittingFacsNeedingFacultyId = new Set<string>();
+
+  for (const sub of activeSubs) {
+    const features = parsePlanFeatures(sub.plan.features);
+    if (features?.fullPro === true || features?.allFaculties === true) {
+      isFullPro = true;
+    }
+    if (features?.residanatAllFaculties === true) {
+      needsAllResidanatFacs = true;
+    }
+    const yId = sub.yearId ?? userRow?.yearId ?? null;
+    if (yId) unlockedYearIds.add(yId);
+    const fId = sub.facultyId ?? sub.year?.facultyId ?? userRow?.facultyId ?? null;
+    if (fId) unlockedFacultyIds.add(fId);
+    const fSlug = sub.faculty?.slug ?? sub.year?.faculty?.slug ?? null;
+    if (fSlug && SLUG_TO_SITTING_FACULTY[fSlug]) {
+      unlockedSittingFaculties.add(SLUG_TO_SITTING_FACULTY[fSlug]);
+    }
+  }
+
+  for (const up of activePaidPacks) {
+    const p = up.pack;
+    if (p.yearId) unlockedYearIds.add(p.yearId);
+    for (const mid of p.moduleIds) unlockedModuleIds.add(mid);
+    if (p.sittingFaculty) {
+      unlockedSittingFaculties.add(p.sittingFaculty);
+      sittingFacsNeedingFacultyId.add(p.sittingFaculty);
+    }
+    if (p.year?.facultyId) {
+      unlockedFacultyIds.add(p.year.facultyId);
+      if (p.year.faculty?.slug && SLUG_TO_SITTING_FACULTY[p.year.faculty.slug]) {
+        unlockedSittingFaculties.add(SLUG_TO_SITTING_FACULTY[p.year.faculty.slug]);
+      }
+    }
+  }
+
+  // Resolve slugs -> facultyIds for sittingFaculty-based packs or all-Résidanat plans.
+  if (!isFullPro && (needsAllResidanatFacs || sittingFacsNeedingFacultyId.size > 0)) {
+    const targetSlugs = [...sittingFacsNeedingFacultyId]
+      .map((sf) => SITTING_FACULTY_TO_SLUG[sf])
+      .filter((s): s is string => Boolean(s));
+    const facs = await client.faculty.findMany({
+      where: needsAllResidanatFacs
+        ? { rolloutStatus: { in: ["beta", "live"] }, slug: { startsWith: "fac-" } }
+        : { slug: { in: targetSlugs } },
+      select: { id: true, slug: true },
+    });
+    for (const f of facs) {
+      unlockedFacultyIds.add(f.id);
+      if (SLUG_TO_SITTING_FACULTY[f.slug]) {
+        unlockedSittingFaculties.add(SLUG_TO_SITTING_FACULTY[f.slug]);
+      }
+    }
+  }
+
+  const dailyQuotaLimit = policy.isUnlimited ? policy.limit : policy.limit + adBonus;
+  const dailyQuotaRemaining = policy.isUnlimited
+    ? dailyQuotaLimit
+    : Math.max(dailyQuotaLimit - usedToday, 0);
+
+  return {
+    isFullPro,
+    unlockedYearIds: [...unlockedYearIds],
+    unlockedModuleIds: [...unlockedModuleIds],
+    unlockedFacultyIds: [...unlockedFacultyIds],
+    unlockedSittingFaculties: isFullPro ? ["*"] : [...unlockedSittingFaculties],
+    dailyQuotaRemaining,
+    dailyQuotaLimit,
+    dailyQuotaUsed: usedToday,
+    canUseAdvancedFilters: isFullPro || activeSubs.length > 0 || activePaidPacks.length > 0,
+  };
+}
+
+export function isFacultyEntitled(
+  entitlements: UserEntitlements,
+  scope: { facultyId?: string | null; sittingFaculty?: string | null }
+): boolean {
+  if (entitlements.isFullPro || entitlements.unlockedSittingFaculties.includes("*")) return true;
+  if (scope.facultyId && entitlements.unlockedFacultyIds.includes(scope.facultyId)) return true;
+  if (scope.sittingFaculty) {
+    const needle = scope.sittingFaculty.trim().toLowerCase();
+    if (entitlements.unlockedSittingFaculties.some((f) => f.toLowerCase() === needle)) return true;
+  }
+  return false;
+}
+
+export function isQuestionEntitled(
+  entitlements: UserEntitlements,
+  q: {
+    yearId?: string | null;
+    moduleId?: string | null;
+    facultyId?: string | null;
+    sittingLabel?: string | null;
+  }
+): boolean {
+  if (entitlements.isFullPro || entitlements.unlockedSittingFaculties.includes("*")) return true;
+  if (q.yearId && entitlements.unlockedYearIds.includes(q.yearId)) return true;
+  if (q.moduleId && entitlements.unlockedModuleIds.includes(q.moduleId)) return true;
+  if (q.facultyId && entitlements.unlockedFacultyIds.includes(q.facultyId)) return true;
+  const prefix = extractSittingFacultyPrefix(q.sittingLabel);
+  if (prefix) {
+    const needle = prefix.toLowerCase();
+    if (entitlements.unlockedSittingFaculties.some((f) => f.toLowerCase() === needle)) return true;
+  }
+  return false;
+}

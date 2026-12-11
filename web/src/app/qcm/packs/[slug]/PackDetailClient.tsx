@@ -298,18 +298,43 @@ export default function PackDetailClient({
   }, [pack]);
   const hasQroc = (typeCountMap.get("QROC") ?? 0) > 0;
 
+  const access = entitlements.data?.access;
   const isUnlimited =
     !entitlements.data ||
+    access?.isFullPro === true ||
     entitlements.data.dailyQuestions.isUnlimited === true ||
     entitlements.data.premium?.unrestricted === true ||
     entitlements.data.premium?.allResidanatFaculties === true ||
-    (entitlements.data.premium?.facultyId != null &&
-      pack?.facultyId != null &&
-      pack.facultyId === entitlements.data.premium.facultyId);
+    (pack?.facultyId != null &&
+      (access?.unlockedFacultyIds.includes(pack.facultyId) ||
+        entitlements.data.premium?.facultyId === pack.facultyId)) ||
+    (pack?.sittingFaculty != null &&
+      access?.unlockedSittingFaculties.some(
+        (u) => u === "*" || u.toLowerCase() === pack.sittingFaculty!.toLowerCase()
+      ));
+
+  const canUseSmartFilters = isUnlimited;
+
+  // Non-Annales faculty-specific packs are strictly locked to their own faculty.
+  const isFacultyLockedPack = Boolean(
+    pack &&
+      !pack.isFree &&
+      (pack.facultyId !== null || (pack.kind === "externat" && Boolean(initialFacultySlug)))
+  );
+  const lockedFacultyDisplayName =
+    pack?.shortFacultyName ?? (isFacultyLockedPack ? myFaculty?.shortName ?? null : null);
+
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    if (!canUseSmartFilters && statusFilter !== "all") {
+      setStatusFilter("all");
+    }
+  }, [canUseSmartFilters, statusFilter]);
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   const maxQuota = isUnlimited
     ? 5000
-    : Math.max(0, entitlements.data?.dailyQuestions.remaining ?? 20);
+    : Math.min(20, Math.max(0, entitlements.data?.dailyQuestions.remaining ?? 20));
 
   const activeExtraFiltersCount =
     sittingFaculties.length +
@@ -380,14 +405,15 @@ export default function PackDetailClient({
 
     const payload: Record<string, unknown> = {
       name: nameParts.join(" · "),
+      packKey: pack.packKey,
       mode: "practice",
       questionTypes,
       size,
       ...(examYears.length > 0 ? { examYears } : {}),
       ...(opts.categories && opts.categories.length > 0 ? { categories: opts.categories } : {}),
       ...(opts.subcategory ? { subcategories: [opts.subcategory] } : {}),
-      ...(useOnlyUnanswered ? { onlyUnanswered: true } : {}),
-      ...(useOnlyIncorrect ? { onlyIncorrect: true } : {}),
+      ...(canUseSmartFilters && useOnlyUnanswered ? { onlyUnanswered: true } : {}),
+      ...(canUseSmartFilters && useOnlyIncorrect ? { onlyIncorrect: true } : {}),
     };
 
     if (pack.kind === "externat") {
@@ -654,8 +680,12 @@ export default function PackDetailClient({
             </div>
           ) : null}
 
-          {/* QUICK "MA FACULTÉ ↔ TOUTES FACULTÉS" TOGGLE */}
-          {myFaculty && pack ? (
+          {/* FACULTY SCOPE: Read-only locked badge on faculty-specific paid packs; switcher ONLY on Free Annales / National */}
+          {pack && isFacultyLockedPack && lockedFacultyDisplayName ? (
+            <div className="mt-3 inline-flex min-h-touch-target items-center gap-2 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-3.5 text-meta font-semibold text-accent-soft">
+              <span>{t("packs.lockedFacultyBadge", { faculty: lockedFacultyDisplayName })}</span>
+            </div>
+          ) : myFaculty && pack && (pack.isFree || !isFacultyLockedPack) ? (
             <div
               role="group"
               aria-label={t("packs.scopeToggleAria")}
@@ -810,9 +840,12 @@ export default function PackDetailClient({
                 >
                   <Pill
                     selected={statusFilter === "unanswered"}
-                    onClick={() => setStatusFilter("unanswered")}
-                    disabled={startingKey !== null}
+                    onClick={() => {
+                      if (canUseSmartFilters) setStatusFilter("unanswered");
+                    }}
+                    disabled={startingKey !== null || !canUseSmartFilters}
                   >
+                    {!canUseSmartFilters ? "🔒 " : ""}
                     {t("packs.filterUnanswered", {
                       count: pack.progress.unanswered.toLocaleString(),
                     })}
@@ -828,14 +861,25 @@ export default function PackDetailClient({
                   </Pill>
                   <Pill
                     selected={statusFilter === "incorrect"}
-                    onClick={() => setStatusFilter("incorrect")}
-                    disabled={startingKey !== null}
+                    onClick={() => {
+                      if (canUseSmartFilters) setStatusFilter("incorrect");
+                    }}
+                    disabled={startingKey !== null || !canUseSmartFilters}
                   >
+                    {!canUseSmartFilters ? "🔒 " : ""}
                     {t("packs.filterIncorrect", {
                       count: pack.progress.incorrect.toLocaleString(),
                     })}
                   </Pill>
                 </div>
+                {!canUseSmartFilters ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-input border border-border bg-surface-2 px-3 py-2 text-caption text-text-secondary">
+                    <span>🔒 {t("packs.smartFiltersLocked")}</span>
+                    <Link href="/offres" className="font-semibold text-accent-soft hover:underline">
+                      {t("packs.upgradeCta")}
+                    </Link>
+                  </div>
+                ) : null}
 
                 {/* Live QCS / QCM / QROC chips with exact counts */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
@@ -936,8 +980,8 @@ export default function PackDetailClient({
 
                 {filtersOpen ? (
                   <div className="flex flex-col gap-4 border-t border-border pt-3">
-                    {/* Sitting faculty chips (Externat, Résidanat Tab 2) */}
-                    {pack.bySittingFaculty.length > 0 ? (
+                    {/* Sitting faculty chips: hidden on faculty-locked packs so other faculties never appear */}
+                    {!isFacultyLockedPack && pack.bySittingFaculty.length > 0 ? (
                       <fieldset>
                         <legend className="mb-2 text-meta font-medium text-text-secondary">
                           {t("rb.sittingFacultyLabel")}

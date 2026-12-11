@@ -8,6 +8,7 @@ import { limitQuestionReads } from "../middleware/rateLimit";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { buildQuestionWhere, UNSPECIFIED_SITTING_FACULTY } from "../lib/question-filters";
+import { getUserEntitlements, isFacultyEntitled, type UserEntitlements } from "../lib/entitlements";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 
 // docs/hamame_api_contract.md — "Question Bank & Sessions" section (question-level
@@ -198,6 +199,8 @@ const countsQuerySchema = z.object({
   examYearFrom: z.coerce.number().int().min(1000).max(9999).optional(),
   examYearTo: z.coerce.number().int().min(1000).max(9999).optional(),
   sittingLabel: z.string().min(1).max(120).optional(),
+  sittingFaculty: z.string().min(1).max(120).optional(),
+  lockedSittingFaculty: z.string().min(1).max(120).optional(),
   sittingFaculties: facetArrayQueryParam,
   yearLabel: z.string().min(1).max(60).optional(),
   // Specialty/topic/paper facets. Singular exact-match + plural
@@ -295,6 +298,8 @@ async function computeQuestionCounts(
     examYearFrom,
     examYearTo,
     sittingLabel,
+    sittingFaculty,
+    lockedSittingFaculty,
     sittingFaculties,
     yearLabel,
     category,
@@ -323,6 +328,14 @@ async function computeQuestionCounts(
   if (yearLabel) baseClauses.push(Prisma.sql`y.label = ${yearLabel}`);
   if (yearId) baseClauses.push(Prisma.sql`y.id = ${yearId}::uuid`);
   if (source) baseClauses.push(Prisma.sql`q.source = ${source}`);
+  const enforcedSittingFac = lockedSittingFaculty ?? sittingFaculty;
+  if (enforcedSittingFac) {
+    baseClauses.push(
+      enforcedSittingFac === UNSPECIFIED_SITTING_FACULTY
+        ? Prisma.sql`(q.sitting_label IS NULL OR btrim(q.sitting_label) = '' OR q.sitting_label = 'Externat' OR q.sitting_label LIKE 'Externat %' OR q.sitting_label = 'Résidanat' OR q.sitting_label LIKE 'Résidanat %')`
+        : Prisma.sql`(q.sitting_label = ${enforcedSittingFac} OR q.sitting_label LIKE ${`${enforcedSittingFac} %`})`
+    );
+  }
 
   const typeClause: Prisma.Sql | null =
     typeList && typeList.length > 0 ? Prisma.sql`type = ANY(${typeList}::text[])` : null;
@@ -541,9 +554,10 @@ async function computeQuestionCounts(
     return (a.sittingLabel ?? "").localeCompare(b.sittingLabel ?? "");
   });
   const bySittingFaculty = [...sittingFacultyCounts.entries()]
+    .filter(([, count]) => count > 0)
     .map(([faculty, count]) => ({ faculty, count }))
     .sort((a, b) => b.count - a.count || a.faculty.localeCompare(b.faculty));
-  if (!isResidanatStage && unspecifiedSittingCount > 0) {
+  if (!isResidanatStage && !enforcedSittingFac && unspecifiedSittingCount > 0) {
     bySittingFaculty.push({ faculty: UNSPECIFIED_SITTING_FACULTY, count: unspecifiedSittingCount });
   }
   byType.sort((a, b) => b.count - a.count || a.type.localeCompare(b.type));
@@ -568,12 +582,44 @@ async function computeQuestionCounts(
   };
 }
 
+type CountsPayload = Awaited<ReturnType<typeof computeQuestionCounts>>;
+
+function attachEntitlementLocks(payload: CountsPayload, entitlements: UserEntitlements | null) {
+  if (!entitlements) return payload;
+  const full = entitlements.isFullPro || entitlements.unlockedSittingFaculties.includes("*");
+  return {
+    ...payload,
+    byFaculty: payload.byFaculty.map((entry) => ({
+      ...entry,
+      locked: !full && !isFacultyEntitled(entitlements, { facultyId: entry.facultyId }),
+    })),
+    bySittingFaculty: payload.bySittingFaculty.map((entry) => ({
+      ...entry,
+      locked:
+        !full &&
+        (entry.faculty === UNSPECIFIED_SITTING_FACULTY
+          ? true
+          : !isFacultyEntitled(entitlements, { sittingFaculty: entry.faculty })),
+    })),
+    byModule: payload.byModule.map((entry) => ({
+      ...entry,
+      locked:
+        !full &&
+        !entitlements.unlockedModuleIds.includes(entry.moduleId) &&
+        entitlements.unlockedYearIds.length === 0,
+    })),
+  };
+}
+
 async function getQuestionCounts(req: Request, res: Response, next: NextFunction) {
   try {
     const parsed = req.query as unknown as z.infer<typeof countsQuerySchema>;
     const typeList = parsed.type ? [parsed.type] : parsed.types;
     // Same scoping as the list endpoint: guests resolve to null = global only.
     const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth?.userId);
+    const entitlements = req.auth?.userId
+      ? await getUserEntitlements(prisma, req.auth.userId)
+      : null;
 
     const cacheKey = JSON.stringify([
       viewerUniversityId ?? null,
@@ -590,6 +636,8 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
       parsed.examYearFrom ?? null,
       parsed.examYearTo ?? null,
       parsed.sittingLabel ?? null,
+      parsed.sittingFaculty ?? null,
+      parsed.lockedSittingFaculty ?? null,
       parsed.sittingFaculties ? [...parsed.sittingFaculties].sort() : null,
       parsed.yearLabel ?? null,
       parsed.category ?? null,
@@ -602,7 +650,7 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
 
     const cached = getCachedCounts(cacheKey);
     if (cached !== undefined) {
-      res.status(200).json(cached.payload);
+      res.status(200).json(attachEntitlementLocks(cached.payload as CountsPayload, entitlements));
       // Stale-While-Revalidate: refresh in the background without blocking the response.
       if (cached.isStale && !countsInFlight.has(cacheKey)) {
         countsInFlight.add(cacheKey);
@@ -618,7 +666,7 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
 
     const payload = await computeQuestionCounts(parsed, viewerUniversityId);
     setCachedCounts(cacheKey, payload);
-    res.status(200).json(payload);
+    res.status(200).json(attachEntitlementLocks(payload, entitlements));
   } catch (err) {
     next(err);
   }
