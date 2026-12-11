@@ -92,6 +92,7 @@ export const ACCOUNT_NAV: NavKeyEntry[] = [
  * entries anywhere. Labels resolve via useLanguage like every other entry.
  */
 export const ADMIN_NAV: NavKeyEntry[] = [
+  { href: "/admin/users", labelKey: "admin.users", icon: "profile" },
   { href: "/admin/wallet", labelKey: "admin.wallet", icon: "wallet" },
   { href: "/admin/codes", labelKey: "admin.codes", icon: "key" },
   { href: "/admin/faculties", labelKey: "admin.faculties", icon: "building" },

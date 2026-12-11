@@ -166,6 +166,91 @@ async function getAdminAnalytics(req: Request, res: Response, next: NextFunction
 
 router.get("/analytics", requireAdmin, getAdminAnalytics);
 
+// GET /api/admin/users — list registered users (newest first) with exact total count.
+// Optional ?search= filters by fullName or email (case-insensitive). Strictly selects
+// safe display fields only — never passwordHash, reset/verification hashes, or tokens.
+const listAdminUsersQuerySchema = z.object({
+  search: z.string().trim().max(120).optional(),
+});
+
+async function listUsersForAdmin(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { search } = req.query as unknown as z.infer<typeof listAdminUsersQuerySchema>;
+    const needle = search && search.length > 0 ? search : undefined;
+
+    const where: Prisma.UserWhereInput = needle
+      ? {
+          OR: [
+            { fullName: { contains: needle, mode: "insensitive" } },
+            { email: { contains: needle, mode: "insensitive" } },
+          ],
+        }
+      : {};
+
+    // Sequential awaits (pooler-safe).
+    const total = await prisma.user.count();
+    const now = new Date();
+    const rows = await prisma.user.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        fullName: true,
+        email: true,
+        phone: true,
+        status: true,
+        emailVerifiedAt: true,
+        lastActiveAt: true,
+        createdAt: true,
+        faculty: { select: { name: true } },
+        year: { select: { label: true } },
+        pointsAccount: { select: { balance: true } },
+        userRoles: {
+          select: { role: { select: { name: true } } },
+          orderBy: { role: { name: "asc" } },
+        },
+        subscriptions: {
+          where: {
+            status: "active",
+            currentPeriodEnd: { gt: now },
+          },
+          orderBy: { currentPeriodEnd: "desc" },
+          take: 1,
+          select: { plan: { select: { name: true } } },
+        },
+      },
+    });
+
+    const users = rows.map((row) => {
+      const roles = row.userRoles.map((ur) => ur.role.name);
+      const role = roles.length > 0 ? roles.join(", ") : "student_free";
+      return {
+        id: row.id,
+        name: row.fullName,
+        fullName: row.fullName,
+        email: row.email,
+        phone: row.phone,
+        status: row.status,
+        role,
+        roles,
+        plan: row.subscriptions[0]?.plan.name ?? null,
+        points: row.pointsAccount?.balance ?? 0,
+        facultyName: row.faculty?.name ?? null,
+        yearLabel: row.year?.label ?? null,
+        emailVerifiedAt: row.emailVerifiedAt,
+        lastActiveAt: row.lastActiveAt,
+        createdAt: row.createdAt,
+      };
+    });
+
+    res.status(200).json({ total, users });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get("/users", requireAdmin, validateQuery(listAdminUsersQuerySchema), listUsersForAdmin);
+
 const rolloutStatusSchema = z.object({
   rolloutStatus: z.enum(["planned", "beta", "live"]),
 });
