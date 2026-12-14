@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
@@ -10,8 +10,9 @@ import { BrandLockup, GoogleSignInButton, LanguageToggle } from "@/components";
 
 export default function RegisterPage() {
   const router = useRouter();
-  const { register } = useAuth();
+  const { user, isHydrated, register } = useAuth();
   const { t } = useLanguage();
+  const didRegisterRef = useRef(false);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -20,15 +21,37 @@ export default function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (isHydrated && user && !didRegisterRef.current) {
+      router.replace("/dashboard");
+    }
+  }, [isHydrated, user, router]);
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
     setIsSubmitting(true);
+    didRegisterRef.current = true;
     try {
       await register({ email, password, fullName });
-      router.push("/dashboard");
+      router.replace("/bienvenue");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : t("auth.genericError"));
+      didRegisterRef.current = false;
+      if (err instanceof ApiError) {
+        if (err.code === "ALREADY_REGISTERED") {
+          setError(t("auth.errAlreadyRegistered"));
+        } else if (err.code === "RATE_LIMITED") {
+          setError(t("auth.errRateLimited"));
+        } else if (err.code === "VALIDATION_ERROR") {
+          setError(t("auth.errValidation"));
+        } else if (err.code === "NETWORK_ERROR" || err.code === "REQUEST_TIMEOUT") {
+          setError(err.message);
+        } else {
+          setError(t("auth.genericError"));
+        }
+      } else {
+        setError(t("auth.genericError"));
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -40,7 +63,7 @@ export default function RegisterPage() {
         <LanguageToggle />
       </div>
       <div className="w-full max-w-sm">
-        <BrandLockup href="/login" size={40} className="mb-6 justify-center" />
+        <BrandLockup href="/" size={40} className="mb-6 justify-center" />
         <h1 className="mb-6 text-center font-display text-h2 font-bold text-text-primary">
           {t("auth.registerTitle")}
         </h1>
@@ -145,7 +168,12 @@ export default function RegisterPage() {
         </form>
 
         <div className="mt-4">
-          <GoogleSignInButton />
+          <GoogleSignInButton disabled={!acceptedLegal} onError={setError} />
+          {!acceptedLegal ? (
+            <p className="mt-1.5 text-center text-caption text-text-tertiary">
+              {t("auth.googleNeedsLegal")}
+            </p>
+          ) : null}
         </div>
 
         <p className="mt-6 text-center text-sm text-text-secondary">

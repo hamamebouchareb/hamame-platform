@@ -80,8 +80,17 @@ export default function FacultyYearsPage() {
 
   const activeTrack: TrackFilter = trackOverride ?? (myTrack && TRACK_ORDER.includes(myTrack as Exclude<TrackFilter, "all">) ? (myTrack as Exclude<TrackFilter, "all">) : "all");
 
-  // Only offer pills for tracks this faculty actually has years for.
-  const presentTracks = useMemo(() => TRACK_ORDER.filter((track) => years.some((year) => year.track === track)), [years]);
+  const trackHasYears = (track: Exclude<TrackFilter, "all">) =>
+    years.some((year) => year.track === track);
+
+  const isSelectedTrackComingSoon =
+    (activeTrack === "dentaire" || activeTrack === "pharmacie") && !trackHasYears(activeTrack);
+  const activeTrackLabel =
+    activeTrack === "dentaire"
+      ? t("onboard.trackDent")
+      : activeTrack === "pharmacie"
+        ? t("onboard.trackPharma")
+        : t("onboard.trackMed");
 
   const normalizedSearch = search.trim().toLocaleLowerCase("fr");
   const visibleYears = useMemo(() => {
@@ -131,8 +140,9 @@ export default function FacultyYearsPage() {
               role="group"
               aria-label={t("years.trackFilter")}
             >
-              {presentTracks.map((track) => {
+              {TRACK_ORDER.map((track) => {
                 const active = activeTrack === track;
+                const soon = !isLoading && !trackHasYears(track);
                 const label =
                   track === "medecine"
                     ? t("onboard.trackMed")
@@ -147,11 +157,16 @@ export default function FacultyYearsPage() {
                     onClick={() => setTrackOverride(track)}
                     className={
                       active
-                        ? "min-h-touch-target rounded-pill border border-accent-library/40 bg-accent-library/15 px-4 text-body font-medium text-accent-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                        : "min-h-touch-target rounded-pill border border-border bg-surface-1 px-4 text-body font-medium text-text-secondary transition hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                        ? "inline-flex min-h-touch-target items-center gap-2 rounded-pill border border-accent-library/40 bg-accent-library/15 px-4 text-body font-medium text-accent-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                        : "inline-flex min-h-touch-target items-center gap-2 rounded-pill border border-border bg-surface-1 px-4 text-body font-medium text-text-secondary transition hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                     }
                   >
-                    {label}
+                    <span>{label}</span>
+                    {soon ? (
+                      <span className="rounded-pill bg-surface-2 px-2 py-0.5 text-caption font-medium text-text-tertiary">
+                        {t("onboard.soonBadge")}
+                      </span>
+                    ) : null}
                   </button>
                 );
               })}
@@ -206,7 +221,21 @@ export default function FacultyYearsPage() {
               </div>
             ) : null}
 
-            {!isLoading && !error && years.length > 0 && visibleYears.length === 0 ? (
+            {!isLoading && !error && years.length > 0 && isSelectedTrackComingSoon ? (
+              <div className="mt-4">
+                <EmptyState
+                  title={t("onboard.comingSoonTitle", { track: activeTrackLabel })}
+                  description={t("onboard.comingSoonDesc", { track: activeTrackLabel })}
+                  action={{
+                    label: t("onboard.switchToMed"),
+                    onClick: () => {
+                      setSearch("");
+                      setTrackOverride("medecine");
+                    },
+                  }}
+                />
+              </div>
+            ) : !isLoading && !error && years.length > 0 && visibleYears.length === 0 ? (
               <div className="mt-4">
                 <EmptyState
                   title={t("years.noMatch")}

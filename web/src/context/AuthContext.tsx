@@ -69,7 +69,7 @@ interface AuthContextValue {
   register: (input: RegisterInput) => Promise<void>;
   /** Adopt an externally-issued access token (Google OAuth callback handoff):
       validates it against GET /users/me before storing anything. */
-  loginWithToken: (accessToken: string) => Promise<void>;
+  loginWithToken: (accessToken: string) => Promise<AuthUser>;
   logout: () => void;
   refreshProfile: () => Promise<void>;
 }
@@ -226,14 +226,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [applyAuthResponse]
   );
 
-  const loginWithToken = useCallback(async (accessToken: string) => {
+  const loginWithToken = useCallback(async (accessToken: string): Promise<AuthUser> => {
     try {
-      const profile = await apiFetch<AuthUser>("/users/me", {
+      const rawProfile = await apiFetch<AuthUser>("/users/me", {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
+      const profile: AuthUser = {
+        ...rawProfile,
+        roles: Array.isArray(rawProfile.roles) ? rawProfile.roles : [],
+        emailVerifiedAt: rawProfile.emailVerifiedAt ?? null,
+        phoneVerifiedAt: rawProfile.phoneVerifiedAt ?? null,
+        profilePhotoUrl: rawProfile.profilePhotoUrl ?? null,
+      };
       setToken(accessToken);
       setUser(profile);
       writeStoredAuth({ token: accessToken, user: profile });
+      return profile;
     } catch {
       clearStoredAuth();
       setToken(null);

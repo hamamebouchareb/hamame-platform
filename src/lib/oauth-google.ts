@@ -133,5 +133,5 @@ export async function exchangeCodeForProfile(code: string): Promise<GoogleProfil
 
 export function frontendLoginRedirect(accessToken: string): string {
   const base = (process.env.FRONTEND_URL ?? "http://localhost:3001").replace(/\/+$/, "");
-  return `${base}/login#google_token=${encodeURIComponent(accessToken)}`;
+  return `${base}/auth/callback#google_token=${encodeURIComponent(accessToken)}`;
 }

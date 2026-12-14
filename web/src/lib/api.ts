@@ -154,7 +154,8 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
       if (
         typeof window !== "undefined" &&
         window.location.pathname !== "/login" &&
-        window.location.pathname !== "/register"
+        window.location.pathname !== "/register" &&
+        window.location.pathname !== "/auth/callback"
       ) {
         window.location.assign("/login?reason=expired");
       }

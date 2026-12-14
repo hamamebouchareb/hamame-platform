@@ -238,8 +238,8 @@ export default function SettingsPage() {
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileErrors, setProfileErrors] = useState<FieldErrors>({});
 
-  const faculties = useApiResource<{ faculties: { id: string; name: string }[] }>(
-    canFetch ? "/faculties" : null
+  const faculties = useApiResource<{ faculties: { id: string; name: string; slug: string }[] }>(
+    canFetch ? "/faculties?selectable=true" : null
   );
   const [facultyId, setFacultyId] = useState(user?.facultyId ?? "");
 
@@ -398,9 +398,11 @@ export default function SettingsPage() {
                 onChange={(e) => { setFacultyId(e.target.value); setYearId(""); }}
               >
                 <option value="">{t("settings.none")}</option>
-                {faculties.data?.faculties.map((f) => (
-                  <option key={f.id} value={f.id}>{f.name}</option>
-                ))}
+                {faculties.data?.faculties
+                  .filter((f) => f.slug.startsWith("fac-"))
+                  .map((f) => (
+                    <option key={f.id} value={f.id}>{f.name}</option>
+                  ))}
               </Select>
 
               {/* Year */}

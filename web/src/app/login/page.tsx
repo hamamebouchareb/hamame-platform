@@ -21,7 +21,7 @@ function suspensionText(
 
 export default function LoginPage() {
   const router = useRouter();
-  const { login, loginWithToken } = useAuth();
+  const { user, isHydrated, login } = useAuth();
   const { lang, t } = useLanguage();
 
   const [email, setEmail] = useState("");
@@ -29,13 +29,20 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [forwardingOAuth, setForwardingOAuth] = useState(false);
 
-  // Google OAuth landing: the backend callback redirects here with
-  // #google_token=<jwt> (success, fragment avoids server/proxy logs; query
-  // fallback kept for compatibility) or ?google_error=<code> (failure).
-  // A suspended session lands here with ?suspended=1[&until=<iso>] via the
-  // apiFetch redirect. window.location (not useSearchParams) keeps this page
-  // Suspense-free.
+  // Redirect already-authenticated visitors away from /login.
+  useEffect(() => {
+    if (isHydrated && user && !forwardingOAuth) {
+      router.replace("/dashboard");
+    }
+  }, [isHydrated, user, forwardingOAuth, router]);
+
+  // Legacy/error query handoff:
+  // - #google_token=<jwt> (back-compat fallback): immediately forward to /auth/callback
+  //   without rendering the login form or calling router.replace("/login").
+  // - ?google_error=<code>, ?suspended=1, ?reason=expired: show localized notice and
+  //   strip URL params with history.replaceState (no double router navigation).
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -43,30 +50,31 @@ export default function LoginPage() {
     const suspended = params.get("suspended");
     if (suspended) {
       setError(suspensionText(t, lang, params.get("until")));
-      router.replace("/login");
+      window.history.replaceState(null, "", "/login");
       return;
     }
     if (params.get("reason") === "expired" || params.get("session") === "expired") {
       setInfo(t("auth.sessionExpired"));
-      router.replace("/login");
+      window.history.replaceState(null, "", "/login");
       return;
     }
     const googleToken = hashParams.get("google_token") ?? params.get("google_token");
-    const googleError = params.get("google_error");
-    if (!googleToken && !googleError) return;
-    window.history.replaceState(null, "", "/login");
-    router.replace("/login");
-    if (googleError) {
-      setError(t("auth.googleFailed"));
+    if (googleToken) {
+      setForwardingOAuth(true);
+      router.replace(`/auth/callback#google_token=${encodeURIComponent(googleToken)}`);
       return;
     }
-    setIsSubmitting(true);
-    loginWithToken(googleToken as string)
-      .then(() => router.push("/dashboard"))
-      .catch(() => {
+    const googleError = params.get("google_error");
+    if (googleError) {
+      window.history.replaceState(null, "", "/login");
+      if (googleError === "account_suspended") {
+        setError(t("auth.suspended"));
+      } else if (googleError === "unverified_email") {
+        setError(t("auth.errUnverifiedEmail"));
+      } else {
         setError(t("auth.googleFailed"));
-        setIsSubmitting(false);
-      });
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   /* eslint-enable react-hooks/set-state-in-effect */
@@ -79,14 +87,40 @@ export default function LoginPage() {
       await login({ email, password });
       router.push("/dashboard");
     } catch (err) {
-      if (err instanceof ApiError && err.code === "ACCOUNT_SUSPENDED") {
-        setError(suspensionText(t, lang, err.details?.suspendedUntil ?? null));
+      if (err instanceof ApiError) {
+        if (err.code === "ACCOUNT_SUSPENDED") {
+          setError(suspensionText(t, lang, err.details?.suspendedUntil ?? null));
+        } else if (err.code === "INVALID_CREDENTIALS") {
+          setError(t("auth.errInvalidCredentials"));
+        } else if (err.code === "RATE_LIMITED") {
+          setError(t("auth.errRateLimited"));
+        } else if (err.code === "VALIDATION_ERROR") {
+          setError(t("auth.errValidation"));
+        } else if (err.code === "NETWORK_ERROR" || err.code === "REQUEST_TIMEOUT") {
+          setError(err.message);
+        } else {
+          setError(t("auth.genericError"));
+        }
       } else {
-        setError(err instanceof ApiError ? err.message : t("auth.genericError"));
+        setError(t("auth.genericError"));
       }
     } finally {
       setIsSubmitting(false);
     }
+  }
+
+  if (forwardingOAuth) {
+    return (
+      <main className="flex min-h-screen flex-col items-center justify-center px-4 py-10">
+        <div className="flex flex-col items-center gap-4 text-center" role="status" aria-live="polite">
+          <span
+            aria-hidden="true"
+            className="h-9 w-9 animate-spin rounded-full border-2 border-border border-t-accent-primary"
+          />
+          <p className="text-body font-medium text-text-secondary">{t("auth.signingIn")}</p>
+        </div>
+      </main>
+    );
   }
 
   return (
@@ -95,7 +129,7 @@ export default function LoginPage() {
         <LanguageToggle />
       </div>
       <div className="w-full max-w-sm">
-        <BrandLockup href="/login" size={40} className="mb-6 justify-center" />
+        <BrandLockup href="/" size={40} className="mb-6 justify-center" />
         <h1 className="mb-6 text-center font-display text-h2 font-bold text-text-primary">
           {t("auth.loginTitle")}
         </h1>
@@ -169,7 +203,7 @@ export default function LoginPage() {
         </form>
 
         <div className="mt-4">
-          <GoogleSignInButton />
+          <GoogleSignInButton onError={setError} />
         </div>
 
         <p className="mt-6 text-center text-sm text-text-secondary">

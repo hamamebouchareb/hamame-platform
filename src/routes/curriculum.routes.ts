@@ -24,14 +24,15 @@ function isVisibleFacultyStatus(rolloutStatus: string): boolean {
 const FACULTY_NOT_FOUND = () =>
   new ApiError(404, "FACULTY_NOT_FOUND", "No faculty exists with this id.");
 
-// GET /api/faculties — rollout_status filter.
+// GET /api/faculties — rollout_status + optional selectable filter.
 const listFacultiesQuerySchema = z.object({
   rolloutStatus: z.enum(["planned", "beta", "live"]).optional(),
+  selectable: z.enum(["true", "false"]).optional(),
 });
 
 async function listFaculties(req: Request, res: Response, next: NextFunction) {
   try {
-    const { rolloutStatus } = req.query as unknown as z.infer<typeof listFacultiesQuerySchema>;
+    const { rolloutStatus, selectable } = req.query as unknown as z.infer<typeof listFacultiesQuerySchema>;
 
     // Intersecting with VISIBLE_ROLLOUT_STATUSES means a request for rolloutStatus=planned
     // resolves to an empty `in` list (i.e. no results) rather than leaking planned faculties.
@@ -40,7 +41,10 @@ async function listFaculties(req: Request, res: Response, next: NextFunction) {
       : VISIBLE_ROLLOUT_STATUSES;
 
     const faculties = await prisma.faculty.findMany({
-      where: { rolloutStatus: { in: [...statusesToReturn] } },
+      where: {
+        rolloutStatus: { in: [...statusesToReturn] },
+        ...(selectable === "true" ? { slug: { startsWith: "fac-" } } : {}),
+      },
       orderBy: { name: "asc" },
     });
 

@@ -42,19 +42,21 @@ export default function BienvenuePage() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const faculties = useApiResource<{ faculties: Faculty[] }>(canFetch ? "/faculties" : null);
+  const faculties = useApiResource<{ faculties: Faculty[] }>(canFetch ? "/faculties?selectable=true" : null);
   const years = useApiResource<{ years: Year[] }>(
     canFetch && facultyId ? `/faculties/${facultyId}/years` : null
   );
 
-  const facultyList = useMemo(() => faculties.data?.faculties ?? [], [faculties.data]);
-  // Years carry Year.track (backend, additive); pre-track rows (null) stay
-  // visible so older faculties never present an empty year step.
+  const facultyList = useMemo(
+    () => (faculties.data?.faculties ?? []).filter((f) => f.slug.startsWith("fac-")),
+    [faculties.data]
+  );
+  // Scope strictly to the selected track — never silently fall back to Medicine's
+  // years if a coming-soon track has no years yet.
   const yearList = useMemo(() => {
     const all = years.data?.years ?? [];
     if (!track) return all;
-    const scoped = all.filter((y) => y.track === track);
-    return scoped.length > 0 ? scoped : all;
+    return all.filter((y) => y.track === track);
   }, [years.data, track]);
 
   // Prefill from the signed-in profile once (names are editable below).
@@ -101,8 +103,22 @@ export default function BienvenuePage() {
     }
   }
 
+  const isComingSoonTrack = track === "dentaire" || track === "pharmacie";
+  const selectedTrackLabel =
+    track === "dentaire"
+      ? t("onboard.trackDent")
+      : track === "pharmacie"
+        ? t("onboard.trackPharma")
+        : t("onboard.trackMed");
+
   const canNext =
-    step === 0 ? track !== null : step === 1 ? facultyId !== "" : step === 2 ? yearId !== "" : fullName.trim() !== "";
+    step === 0
+      ? track === "medecine"
+      : step === 1
+        ? facultyId !== ""
+        : step === 2
+          ? yearId !== ""
+          : fullName.trim() !== "";
 
   const seed = fullName.trim() || "Hamame";
 
@@ -143,6 +159,7 @@ export default function BienvenuePage() {
             <div className="mt-4 grid gap-card-gap sm:grid-cols-3">
               {TRACKS.map((option) => {
                 const active = track === option.id;
+                const soon = option.id !== "medecine";
                 return (
                   <button
                     key={option.id}
@@ -150,17 +167,40 @@ export default function BienvenuePage() {
                     onClick={() => setTrack(option.id)}
                     aria-pressed={active}
                     className={cx(
-                      "flex min-h-touch-target items-center justify-center rounded-card border px-4 py-5 text-center font-display text-h3 font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                      "flex min-h-touch-target flex-col items-center justify-center gap-1.5 rounded-card border px-4 py-5 text-center font-display text-h3 font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                       active
                         ? "border-accent-primary bg-accent-primary/15 text-text-primary shadow-glow-primary"
                         : "border-border bg-surface-1 text-text-primary hover:border-border-strong hover:bg-surface-2"
                     )}
                   >
-                    {t(option.labelKey)}
+                    <span>{t(option.labelKey)}</span>
+                    {soon ? (
+                      <span className="rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 font-sans text-caption font-medium text-text-secondary">
+                        {t("onboard.soonBadge")}
+                      </span>
+                    ) : null}
                   </button>
                 );
               })}
             </div>
+            {isComingSoonTrack ? (
+              <Card className="mt-4 border-accent-primary/30 bg-surface-2">
+                <p className="font-display text-h3 font-semibold text-text-primary">
+                  {t("onboard.comingSoonTitle", { track: selectedTrackLabel })}
+                </p>
+                <p className="mt-1.5 text-body text-text-secondary">
+                  {t("onboard.comingSoonDesc", { track: selectedTrackLabel })}
+                </p>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <Button type="button" onClick={() => setTrack("medecine")}>
+                    {t("onboard.switchToMed")}
+                  </Button>
+                  <Button type="button" variant="outline" onClick={skip}>
+                    {t("onboard.skipForNow")}
+                  </Button>
+                </div>
+              </Card>
+            ) : null}
           </section>
         ) : null}
 

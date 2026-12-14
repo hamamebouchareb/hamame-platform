@@ -20,6 +20,22 @@ interface HistoryResponse {
 }
 
 type QcmTopView = "packs" | "custom";
+type StudyTrack = "medecine" | "dentaire" | "pharmacie";
+
+const STUDY_TRACKS: readonly { id: StudyTrack; labelKey: I18nKey; soon: boolean }[] = [
+  { id: "medecine", labelKey: "onboard.trackMed", soon: false },
+  { id: "dentaire", labelKey: "onboard.trackDent", soon: true },
+  { id: "pharmacie", labelKey: "onboard.trackPharma", soon: true },
+];
+
+function extractYearNumber(label: string | null): number | null {
+  if (!label) return null;
+  const frMatch = /\b([1-6])\s*(?:ère|ere|ème|eme|e)?\s*ann[ée]e\b/i.exec(label);
+  if (frMatch) return Number(frMatch[1]);
+  const enMatch = /\byear\s*([1-6])\b/i.exec(label);
+  if (enMatch) return Number(enMatch[1]);
+  return null;
+}
 
 const EXTERNAT_TITLE_KEYS: Record<number, I18nKey> = {
   1: "packs.externatYear1",
@@ -296,6 +312,7 @@ function PacksCatalog({
   userYearId: string | null;
 }) {
   const { t } = useLanguage();
+  const [selectedTrack, setSelectedTrack] = useState<StudyTrack>("medecine");
   const [selectedFaculty, setSelectedFaculty] = useState<string>("national");
   const profileFacultyApplied = useRef(false);
 
@@ -324,6 +341,7 @@ function PacksCatalog({
     if (!userYearId || !profileYears.data?.years) return null;
     return profileYears.data.years.find((y) => y.id === userYearId)?.label ?? null;
   }, [userYearId, profileYears.data]);
+  const userYearNumber = useMemo(() => extractYearNumber(userYearLabel), [userYearLabel]);
 
   const faculties = packsRes.data?.faculties ?? [];
   const activeFacultyObj = faculties.find((f) => f.slug === selectedFaculty) ?? null;
@@ -355,9 +373,76 @@ function PacksCatalog({
     return <ErrorState className="mt-section-gap" message={packsRes.error} onRetry={packsRes.refetch} />;
   }
 
+  const selectedTrackLabel =
+    selectedTrack === "dentaire"
+      ? t("onboard.trackDent")
+      : selectedTrack === "pharmacie"
+        ? t("onboard.trackPharma")
+        : t("onboard.trackMed");
+
   return (
     <div className="mt-section-gap flex flex-col gap-section-gap">
-      {/* FACULTY SWITCHER BAR */}
+      {/* TRACK SWITCHER BAR */}
+      <section aria-label={t("packs.trackSwitcherAria")}>
+        <div className="-mx-1 flex flex-wrap gap-2 px-1">
+          {STUDY_TRACKS.map((tr) => {
+            const active = selectedTrack === tr.id;
+            return (
+              <button
+                key={tr.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setSelectedTrack(tr.id)}
+                className={cx(
+                  "inline-flex min-h-touch-target shrink-0 items-center gap-2 rounded-pill border px-4 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                  active
+                    ? "border-accent-qcm bg-accent-qcm text-white shadow-glow-qcm"
+                    : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                )}
+              >
+                <span>{t(tr.labelKey)}</span>
+                {tr.soon ? (
+                  <span
+                    className={cx(
+                      "rounded-pill px-2 py-0.5 text-caption font-medium",
+                      active ? "bg-white/20 text-white" : "bg-surface-3 text-text-secondary"
+                    )}
+                  >
+                    {t("onboard.soonBadge")}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {selectedTrack !== "medecine" ? (
+        <Card className="border-accent-qcm/30 bg-surface-1 p-card-padding">
+          <div className="flex flex-col gap-3 sm:max-w-xl">
+            <span className="w-fit rounded-pill border border-border bg-surface-2 px-3 py-1 text-caption font-semibold text-text-secondary">
+              {t("onboard.soonBadge")}
+            </span>
+            <h2 className="font-display text-h2 font-semibold text-text-primary">
+              {t("packs.comingSoonTitle", { track: selectedTrackLabel })}
+            </h2>
+            <p className="text-body text-text-secondary">
+              {t("packs.comingSoonDesc", { track: selectedTrackLabel })}
+            </p>
+            <div className="mt-1">
+              <button
+                type="button"
+                onClick={() => setSelectedTrack("medecine")}
+                className="inline-flex min-h-touch-target items-center justify-center gap-2 rounded-control bg-accent-qcm px-5 text-body font-semibold text-on-accent shadow-glow-qcm transition hover:brightness-110 active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+              >
+                {t("packs.backToMedicine")}
+              </button>
+            </div>
+          </div>
+        </Card>
+      ) : (
+        <>
+          {/* FACULTY SWITCHER BAR */}
       {faculties.length > 0 ? (
         <section aria-label={t("packs.facultySwitcherAria")}>
           <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1.5">
@@ -443,7 +528,9 @@ function PacksCatalog({
         </div>
         <div className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
           {externatPacks.map((pack) => {
-            const isMatch = userYearLabel !== null && userYearLabel === pack.yearLabel;
+            const isMatch =
+              (userYearLabel !== null && userYearLabel === pack.yearLabel) ||
+              (userYearNumber !== null && pack.yearNumber === userYearNumber);
             return (
               <PackCard
                 key={pack.packKey}
@@ -487,6 +574,8 @@ function PacksCatalog({
           </div>
         </section>
       ) : null}
+        </>
+      )}
     </div>
   );
 }

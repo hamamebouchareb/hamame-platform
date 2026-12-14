@@ -85,23 +85,37 @@ async function main() {
     create: { name: "Dentistry", slug: "dentistry", rolloutStatus: "planned" },
   });
 
-  // 2b. The real Résidanat faculties (the ones hb-db holds papers for), each with
-  // its single Résidanat year. Specialty modules and topic units are NOT seeded:
-  // src/scripts/import-content.ts creates them from the hb-db batch.
+  // 2b. The real Algerian faculties (the ones hb-db holds papers for), each with
+  // the full Medicine year ladder (1ère–6ème année, Internat, Résidanat). Specialty
+  // modules and topic units are NOT seeded here: src/scripts/import-content.ts
+  // creates them from the hb-db batch.
   // Name-only update: a manual rollout change survives the next seed run.
+  const MEDICINE_YEAR_LADDER: readonly { label: string; orderIndex: number }[] = [
+    { label: "1ère année", orderIndex: 0 },
+    { label: "2ème année", orderIndex: 1 },
+    { label: "3ème année", orderIndex: 2 },
+    { label: "4ème année", orderIndex: 3 },
+    { label: "5ème année", orderIndex: 4 },
+    { label: "6ème année", orderIndex: 5 },
+    { label: "Internat", orderIndex: 6 },
+    { label: RESIDANAT_YEAR_LABEL, orderIndex: 7 },
+  ];
+
   for (const fac of RESIDANAT_FACULTIES) {
     const faculty = await prisma.faculty.upsert({
       where: { slug: fac.slug },
       update: { name: fac.name },
       create: { name: fac.name, slug: fac.slug, rolloutStatus: "live" },
     });
-    const existing = await prisma.year.findFirst({
-      where: { facultyId: faculty.id, label: RESIDANAT_YEAR_LABEL, track: RESIDANAT_TRACK },
-    });
-    if (!existing) {
-      await prisma.year.create({
-        data: { facultyId: faculty.id, label: RESIDANAT_YEAR_LABEL, track: RESIDANAT_TRACK, orderIndex: 0 },
+    for (const y of MEDICINE_YEAR_LADDER) {
+      const existing = await prisma.year.findFirst({
+        where: { facultyId: faculty.id, label: y.label, track: RESIDANAT_TRACK },
       });
+      if (!existing) {
+        await prisma.year.create({
+          data: { facultyId: faculty.id, label: y.label, track: RESIDANAT_TRACK, orderIndex: y.orderIndex },
+        });
+      }
     }
   }
 
