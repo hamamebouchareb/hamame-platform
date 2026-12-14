@@ -26,6 +26,7 @@ import type { IconName } from "@/components/Icon";
 import type {
   AiCredits,
   ExamReadiness,
+  PackAccess,
   ProgressSummary,
   RecentActivityItem,
   Subscription,
@@ -133,7 +134,9 @@ export default function DashboardPage() {
   const readiness = useApiResource<ExamReadiness>(canFetch ? "/progress/readiness" : null);
   const credits = useApiResource<AiCredits>(canFetch ? "/ai/credits" : null);
   const dueReviews = useApiResource<{ items: { id: string; dueAt: string }[] }>(canFetch ? "/reviews/due" : null);
-  const subscription = useApiResource<{ subscription: Subscription | null }>(canFetch ? "/subscriptions/me" : null);
+  const subscription = useApiResource<{ subscription: Subscription | null; packAccess?: PackAccess | null }>(
+    canFetch ? "/subscriptions/me" : null
+  );
 
   const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
 
@@ -191,6 +194,15 @@ export default function DashboardPage() {
 
   const isStaff = user.roles.some((role) => role === "admin" || role === "super_admin");
   const currentSubscription = subscription.data?.subscription ?? null;
+  const activePackAccess = subscription.data?.packAccess ?? null;
+  const coveredPackLabel = activePackAccess
+    ? activePackAccess.kind === "residanat"
+      ? t("prem.packResidanatShort", { faculty: activePackAccess.sittingFaculty })
+      : t("prem.packExternatShort", {
+          year: activePackAccess.yearNumber ? `${activePackAccess.yearNumber}ème année` : activePackAccess.yearLabel,
+          faculty: activePackAccess.sittingFaculty,
+        })
+    : undefined;
   const subscriptionPrice =
     currentSubscription?.plan.priceDzd != null
       ? `${currentSubscription.plan.priceDzd.toLocaleString(localeFor(lang))} DZD${
@@ -506,7 +518,11 @@ export default function DashboardPage() {
                         ? "cancelled"
                         : "active"
               }
-              planName={isStaff ? t("premium.adminPlan") : currentSubscription?.plan.name}
+              planName={
+                isStaff
+                  ? t("premium.adminPlan")
+                  : coveredPackLabel ?? currentSubscription?.plan.name
+              }
               priceLabel={isStaff ? undefined : subscriptionPrice}
               renewsAt={
                 isStaff || !currentSubscription ? undefined : formatDateShort(currentSubscription.currentPeriodEnd, lang)

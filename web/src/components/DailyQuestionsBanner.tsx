@@ -15,13 +15,19 @@ export function isDailyLimitError(err: unknown): boolean {
 export interface DailyQuestionsBannerProps {
   /** Bump to refetch (e.g. after a session start was refused). */
   refreshKey?: number;
+  /** Optional deep-link to pre-select faculty & year on /subscription. */
+  upgradeHref?: string;
   className?: string;
 }
 
 // Free-plan daily question budget (GET /api/subscriptions/me/entitlements).
 // Premium students see nothing: their year is unlimited, and questions from
 // other years still draw on the same budget, which the server enforces anyway.
-export function DailyQuestionsBanner({ refreshKey = 0, className }: DailyQuestionsBannerProps) {
+export function DailyQuestionsBanner({
+  refreshKey = 0,
+  upgradeHref = "/subscription",
+  className,
+}: DailyQuestionsBannerProps) {
   const { t } = useLanguage();
   const isNative = useIsNativeApp();
   const [entitlements, setEntitlements] = useState<Entitlements | null>(null);
@@ -61,7 +67,7 @@ export function DailyQuestionsBanner({ refreshKey = 0, className }: DailyQuestio
         {exhausted && <p className="mt-0.5 text-caption text-text-secondary">{t("quota.reachedDesc")}</p>}
       </div>
       {!isNative && (
-        <ButtonLink href="/subscription" size="sm" variant={exhausted ? "primary" : "outline"}>
+        <ButtonLink href={upgradeHref} size="sm" variant={exhausted ? "primary" : "outline"}>
           {t("quota.cta")}
         </ButtonLink>
       )}

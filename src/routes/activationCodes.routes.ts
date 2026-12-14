@@ -8,6 +8,7 @@ import { requireAuth } from "../middleware/auth";
 import { requireRole } from "../middleware/requireRole";
 import { limitWalletActions } from "../middleware/rateLimit";
 import { ApiError } from "../lib/errors";
+import { normalizeYearScope } from "../lib/pack-scope";
 import { prisma } from "../lib/prisma";
 import { createNotificationBestEffort } from "./notifications.routes";
 
@@ -76,10 +77,17 @@ async function redeemActivationCode(req: Request, res: Response, next: NextFunct
 
     const activationCode = await prisma.activationCode.findUnique({
       where: { code: normalizeCode(code) },
-      include: { faculty: { select: { name: true } }, year: { select: { label: true } } },
+      include: { faculty: { select: { name: true, slug: true } }, year: { select: { label: true } } },
     });
     if (!activationCode) {
       throw new ApiError(404, "ACTIVATION_CODE_NOT_FOUND", "No activation code exists with this code.");
+    }
+    if (activationCode.faculty.slug === "medicine" || normalizeYearScope(activationCode.year.label) === null) {
+      throw new ApiError(
+        400,
+        "INVALID_YEAR_FOR_PREMIUM",
+        "This activation code targets a faculty or year that cannot unlock a Premium pack."
+      );
     }
     if (activationCode.status === "redeemed") {
       throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "This code has already been redeemed.");

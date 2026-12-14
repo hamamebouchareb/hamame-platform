@@ -214,11 +214,23 @@ function PackCard({
             {t("packs.totalQcm", { count: pack.totalQuestions.toLocaleString() })}
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
-            {pack.isFree ? (
+            {pack.access === "free" || pack.isFree ? (
               <span className="shrink-0 rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success">
-                {t("packs.freeBadge")}
+                {t("packs.accessFreeBadge")}
               </span>
-            ) : null}
+            ) : pack.access === "unlocked" ? (
+              <span className="shrink-0 rounded-pill border border-accent-primary/40 bg-accent-primary/15 px-2.5 py-0.5 text-caption font-semibold text-accent-soft">
+                {t("packs.accessUnlockedBadge")}
+              </span>
+            ) : pack.unlockedFacultyName ? (
+              <span className="shrink-0 rounded-pill border border-accent-primary/30 bg-surface-2 px-2.5 py-0.5 text-caption font-medium text-accent-soft">
+                {t("packs.accessUnlockedFacultyBadge", { faculty: pack.unlockedFacultyName })}
+              </span>
+            ) : (
+              <span className="shrink-0 rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-caption font-medium text-text-secondary">
+                {t("packs.accessLimitedBadge")}
+              </span>
+            )}
             {!pack.isFree && isUserMatch && matchBadgeLabel ? (
               <span className={cxBadge(tone)}>{matchBadgeLabel}</span>
             ) : !pack.isFree && pack.packKey === "residanat-national" ? (

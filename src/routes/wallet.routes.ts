@@ -7,6 +7,7 @@ import { requireAuth } from "../middleware/auth";
 import { requireRole } from "../middleware/requireRole";
 import { limitWalletActions } from "../middleware/rateLimit";
 import { ApiError } from "../lib/errors";
+import { normalizeYearScope } from "../lib/pack-scope";
 import { prisma } from "../lib/prisma";
 import { createNotificationBestEffort } from "./notifications.routes";
 import {
@@ -551,9 +552,16 @@ async function buyPremium(req: Request, res: Response, next: NextFunction) {
     if (!offer) throw new ApiError(404, "OFFER_NOT_FOUND", "This offer does not exist.");
     const year = await prisma.year.findFirst({
       where: { id: body.yearId, faculty: { rolloutStatus: { in: ["beta", "live"] } } },
-      select: { id: true, facultyId: true, label: true, faculty: { select: { name: true } } },
+      select: { id: true, facultyId: true, label: true, faculty: { select: { name: true, slug: true } } },
     });
     if (!year) throw new ApiError(404, "YEAR_NOT_FOUND", "This year does not exist.");
+    if (year.faculty.slug === "medicine" || normalizeYearScope(year.label) === null) {
+      throw new ApiError(
+        400,
+        "INVALID_YEAR_FOR_PREMIUM",
+        "Premium can only be activated for a selectable faculty and Externat (1ère–6ème année) or Résidanat year."
+      );
+    }
     const premiumPlan = await prisma.plan.findFirst({ where: { name: "premium", isActive: true } });
     if (!premiumPlan) throw new ApiError(500, "PREMIUM_PLAN_MISSING", "No active premium plan is configured.");
     const profile = await prisma.user.findUnique({ where: { id: userId }, select: { yearId: true } });

@@ -67,7 +67,7 @@ async function createSubscription(req: Request, res: Response, next: NextFunctio
       throw new ApiError(
         403,
         "PAYMENT_REQUIRED",
-        "Paid plans require an activation code issued after payment. Redeem your code instead of subscribing directly."
+        "Purchase Premium with Jetons on /subscription or redeem an activation code."
       );
     }
 
@@ -143,11 +143,14 @@ async function getCurrentSubscription(req: Request, res: Response, next: NextFun
     });
 
     if (!subscription) {
-      return res.status(200).json({ subscription: null });
+      return res.status(200).json({ subscription: null, packAccess: null });
     }
+
+    const scope = await resolvePremiumScope(prisma, userId);
 
     res.status(200).json({
       subscription: { ...subscription, plan: serializePlan(subscription.plan) },
+      packAccess: scope?.packAccess ?? null,
     });
   } catch (err) {
     next(err);
@@ -171,14 +174,16 @@ async function getEntitlements(req: Request, res: Response, next: NextFunction) 
     const dailyQuestions = await getDailyQuestionsView(prisma, userId);
     const access = await getUserEntitlements(prisma, userId);
     res.status(200).json({
+      freeAnnalesUnlimited: true,
       premium: scope
         ? {
             planName: scope.planName,
             currentPeriodEnd: scope.currentPeriodEnd,
-            facultyId: year?.faculty.id ?? scope.facultyId,
-            faculty: year?.faculty.name ?? null,
+            facultyId: scope.packAccess?.facultyId ?? year?.faculty.id ?? scope.facultyId,
+            faculty: scope.packAccess?.facultyName ?? year?.faculty.name ?? null,
             yearId: scope.yearId,
-            year: year?.label ?? null,
+            year: year?.label ?? scope.packAccess?.yearLabel ?? null,
+            packAccess: scope.packAccess,
             unrestricted: Boolean(scope.unrestricted),
             allResidanatFaculties: Boolean(scope.allResidanatFaculties),
           }

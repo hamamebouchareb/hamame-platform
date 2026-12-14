@@ -1,0 +1,66 @@
+[2026-12-14T14:26:32.942Z] Starting live Entitlements + Packs + Subscription verification...
+[2026-12-14T14:26:33.662Z] PASS: Registered disposable user (201)
+[2026-12-14T14:26:36.973Z] PASS: POST /wallet/premium rejects Internat with 400 INVALID_YEAR_FOR_PREMIUM (got 400 INVALID_YEAR_FOR_PREMIUM)
+[2026-12-14T14:26:38.354Z] PASS: GET /subscriptions/me/entitlements returns freeAnnalesUnlimited: true
+[2026-12-14T14:26:38.354Z] PASS: Free user dailyQuestions.remaining === 0
+[2026-12-14T14:26:41.204Z] PASS: Free user with 0/20 quota launched annales-national session (HTTP 201)
+[2026-12-14T14:26:41.539Z] PASS: Free Annales burned 0 daily quota (used=20)
+[2026-12-14T14:26:45.861Z] PASS: Free user at 20/20 blocked on externat-y5 with 403 DAILY_QUESTION_LIMIT (got 403 DAILY_QUESTION_LIMIT)
+[2026-12-14T14:26:48.985Z] PASS: Entitlements packAccess = externat-y5 / Alger (got {"kind":"externat","packKey":"externat-y5","yearNumber":5,"yearLabel":"Year 5","facultyId":"67e26ce8-28e8-453e-8f62-15befa263997","facultySlug":"fac-alger","facultyName":"Faculté de Médecine d'Alger","sittingFaculty":"Alger"})
+[2026-12-14T14:26:49.855Z] PASS: /packs?faculty=fac-alger annales access="free" (got free)
+[2026-12-14T14:26:49.856Z] PASS: /packs?faculty=fac-alger externat-y5 access="unlocked" (got unlocked)
+[2026-12-14T14:26:49.856Z] PASS: /packs?faculty=fac-alger externat-y6 access="limited" (got limited)
+[2026-12-14T14:26:50.670Z] PASS: /packs?faculty=fac-oran externat-y5 access="limited" + unlockedFacultyName="Faculté de Médecine d'Alger" (got limited / Faculté de Médecine d'Alger)
+[2026-12-14T14:26:54.433Z] PASS: Externat Premium Alger Y5 session created (HTTP 201)
+[2026-12-14T14:26:54.877Z] PASS: Externat Premium Alger Y5 burned 0 quota (used=0)
+[2026-12-14T14:26:57.562Z] PASS: Externat Premium Alger Y5 launching Oran Y5 allowed under quota (HTTP 201)
+[2026-12-14T14:26:57.906Z] PASS: Externat Premium Alger Y5 launching Oran Y5 burned 3 daily quota (used=3)
+[2026-12-14T14:27:03.018Z] PASS: Externat Premium Alger Y5 launching Y6 allowed under quota (HTTP 201)
+[2026-12-14T14:27:03.366Z] PASS: Externat Premium Alger Y5 launching Y6 burned 3 more daily quota (3 -> 6)
+[2026-12-14T14:27:05.977Z] PASS: Entitlements packAccess = residanat-fac-alger (got {"kind":"residanat","packKey":"residanat-fac-alger","yearNumber":null,"yearLabel":"Résidanat","facultyId":"67e26ce8-28e8-453e-8f62-15befa263997","facultySlug":"fac-alger","facultyName":"Faculté de Médecine d'Alger","sittingFaculty":"Alger"})
+[2026-12-14T14:27:10.186Z] PASS: Résidanat Premium Alger Tab 1 created (HTTP 201)
+[2026-12-14T14:27:10.603Z] PASS: Résidanat Premium Alger Tab 1 burned 0 quota (used=0)
+[2026-12-14T14:27:16.649Z] PASS: Résidanat Premium Alger Tab 2 (Alger) created (HTTP 201)
+[2026-12-14T14:27:16.999Z] PASS: Résidanat Premium Alger Tab 2 (Alger) burned 0 quota (used=0)
+[2026-12-14T14:27:19.344Z] PASS: Résidanat Premium Alger launching Oran Tab 2 allowed under quota (HTTP 201)
+[2026-12-14T14:27:19.684Z] PASS: Résidanat Premium Alger launching Oran Tab 2 burned daily quota (used=3)
+[2026-12-14T14:27:25.813Z] PASS: /packs residanat-fac-alger access="unlocked" (got unlocked)
+[2026-12-14T14:27:25.813Z] PASS: /packs residanat-fac-oran access="limited" (got limited)
+[2026-12-14T14:27:25.813Z] ALL BACKEND ENTITLEMENT & PACK SCENARIOS PASSED!
+[2026-12-14T14:27:25.915Z] CLEANUP: DELETE /api/users/me -> HTTP 200
+[2026-12-14T14:27:25.994Z] CLEANUP VERIFY: GET /api/users/me -> HTTP 401
+
+[2026-12-14T14:30:58.592Z] --- Scenario 4: Frontend UI verification (/subscription, /offres, /qcm) ---
+[2026-12-14T14:31:00.110Z] PASS: Registered UI test user (201)
+[2026-12-14T14:31:02.391Z] Chromium launched.
+[2026-12-14T14:31:06.981Z] Visiting /auth/callback...
+[2026-12-14T14:31:15.171Z] Auth hydrated -> /bienvenue
+[2026-12-14T14:31:29.380Z] Loaded /subscription
+[2026-12-14T14:31:58.606Z] UI CLEANUP: DELETE /api/users/me -> HTTP 200
+
+[2026-12-14T14:32:53.819Z] --- Scenario 4: Frontend UI verification (/subscription, /offres, /qcm) ---
+[2026-12-14T14:32:54.907Z] PASS: Registered UI test user (201)
+[2026-12-14T14:32:55.703Z] Chromium launched.
+[2026-12-14T14:32:56.549Z] Visiting /auth/callback...
+[2026-12-14T14:32:57.520Z] Auth hydrated -> /bienvenue
+[2026-12-14T14:32:57.855Z] Loaded /subscription
+[2026-12-14T14:33:45.237Z] UI CLEANUP: DELETE /api/users/me -> HTTP 200
+
+[2026-12-14T14:34:08.076Z] --- Scenario 4: Frontend UI verification (/subscription, /offres, /qcm) ---
+[2026-12-14T14:34:08.797Z] PASS: Registered UI test user (201)
+[2026-12-14T14:34:10.786Z] Chromium launched.
+[2026-12-14T14:34:13.562Z] Visiting /auth/callback...
+[2026-12-14T14:34:14.608Z] Auth hydrated -> /bienvenue
+[2026-12-14T14:34:14.730Z] Loaded http://localhost:3001/subscription?facultyId=67e26ce8-28e8-453e-8f62-15befa263997&yearLabel=Year%204
+[2026-12-14T14:34:18.261Z] PASS: /subscription faculty select lists only 10 selectable Algerian faculties + placeholder (got 11)
+[2026-12-14T14:34:18.286Z] PASS: /subscription pre-selected facultyId from query param
+[2026-12-14T14:34:19.189Z] PASS: /subscription year select excludes Internat (options: —, 1ère année, 2ème année, 3ème année, 4ème année, 5ème année, 6ème année, Résidanat)
+[2026-12-14T14:34:19.189Z] PASS: /subscription year select has placeholder + 6 Externat + Résidanat (got 8)
+[2026-12-14T14:34:19.204Z] PASS: /subscription live preview shows Externat 4ème année Alger (got "PACK DÉBLOQUÉ PAR CET ABONNEMENT Pack Externat · 4ème année (Faculté de Médecine d'Alger) QCM illimités pour cette faculté et cette année + 30 crédits IA/jour.")
+[2026-12-14T14:34:19.399Z] PASS: /subscription live preview updates to Résidanat Alger (got "PACK DÉBLOQUÉ PAR CET ABONNEMENT Pack Résidanat · Faculté de Médecine d'Alger Annales + Programme d'Externat de cette faculté en illimité + 30 crédits IA/jour.")
+[2026-12-14T14:34:19.426Z] PASS: /subscription shows Free Annales unlimited note
+[2026-12-14T14:34:20.840Z] PASS: /offres Free row shows accurate Annales + 20 Q/day copy
+[2026-12-14T14:34:20.840Z] PASS: /offres Premium row shows accurate scoped pack copy
+[2026-12-14T14:34:30.034Z] PASS: /qcm displays 'Gratuit · Illimité' and '20 Q/jour' access badges
+[2026-12-14T14:34:30.034Z] ALL SCENARIO 4 UI CHECKS PASSED!
+[2026-12-14T14:34:33.878Z] UI CLEANUP: DELETE /api/users/me -> HTTP 200

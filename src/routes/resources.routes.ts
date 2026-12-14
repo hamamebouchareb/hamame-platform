@@ -31,7 +31,14 @@ async function viewerPremiumScope(userId: string | undefined): Promise<PremiumSc
 }
 
 function withAccess<
-  T extends { id: string; fileUrl: string; priceJetons: number; facultyId: string | null; yearId: string | null },
+  T extends {
+    id: string;
+    fileUrl: string;
+    priceJetons: number;
+    facultyId: string | null;
+    yearId: string | null;
+    year?: { label: string } | null;
+  },
 >(resource: T, owned: Set<string>, premium: PremiumScope | null) {
   const isOwned = owned.has(resource.id);
   const includedInPremium = resource.priceJetons > 0 && premiumCoversResource(premium, resource);
@@ -82,6 +89,7 @@ async function listResources(req: Request, res: Response, next: NextFunction) {
     const resources = await prisma.resource.findMany({
       where,
       orderBy: { title: "asc" },
+      include: { year: { select: { label: true } } },
     });
     const owned = await ownedResourceIds(
       req.auth?.userId,
@@ -151,7 +159,15 @@ async function purchaseResource(req: Request, res: Response, next: NextFunction)
     const { id } = req.params as { id: string };
     const resource = await prisma.resource.findUnique({
       where: { id },
-      select: { id: true, title: true, priceJetons: true, fileUrl: true, facultyId: true, yearId: true },
+      select: {
+        id: true,
+        title: true,
+        priceJetons: true,
+        fileUrl: true,
+        facultyId: true,
+        yearId: true,
+        year: { select: { label: true } },
+      },
     });
     if (!resource) {
       throw new ApiError(404, "RESOURCE_NOT_FOUND", "No resource exists with this id.");

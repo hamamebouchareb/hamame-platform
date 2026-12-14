@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
@@ -32,6 +32,27 @@ function formatNumber(value: number, lang: UiLanguage): string {
   return new Intl.NumberFormat(localeFor(lang)).format(value);
 }
 
+type YearKind = { kind: "externat"; yearNumber: number } | { kind: "residanat" };
+
+function classifyPackYear(label: string | null | undefined): YearKind | null {
+  if (!label) return null;
+  const trimmed = label.trim();
+  if (/^r[ée]sidanat$/i.test(trimmed)) return { kind: "residanat" };
+  const en = /^year\s*([1-6])$/i.exec(trimmed);
+  if (en) return { kind: "externat", yearNumber: Number(en[1]) };
+  const fr = /^([1-6])\s*(?:ère|ere|ème|eme|e)?\s*ann[ée]e$/i.exec(trimmed);
+  if (fr) return { kind: "externat", yearNumber: Number(fr[1]) };
+  return null;
+}
+
+function yearLabelsMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  const ca = classifyPackYear(a);
+  const cb = classifyPackYear(b);
+  if (!ca || !cb || ca.kind !== cb.kind) return false;
+  if (ca.kind === "residanat") return true;
+  return cb.kind === "externat" && ca.yearNumber === cb.yearNumber;
+}
+
 export default function SubscriptionPage() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { lang, t } = useLanguage();
@@ -54,6 +75,8 @@ export default function SubscriptionPage() {
   const [years, setYears] = useState<Year[]>([]);
   const [facultyId, setFacultyId] = useState("");
   const [yearId, setYearId] = useState("");
+  const [pendingYearLabel, setPendingYearLabel] = useState<string | null>(null);
+  const queryAppliedRef = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [busyOfferId, setBusyOfferId] = useState<string | null>(null);
@@ -71,13 +94,14 @@ export default function SubscriptionPage() {
         facebook?: string | null;
       };
     }>("/wallet");
-    const facultyData = await apiFetch<{ faculties: Faculty[] }>("/faculties");
+    const facultyData = await apiFetch<{ faculties: Faculty[] }>("/faculties?selectable=true");
+    const selectableFaculties = facultyData.faculties.filter((f) => f.slug.startsWith("fac-"));
     setEntitlements(ent);
     setOffers(wallet.premiumOffers);
     setBalance(wallet.balance);
     setContacts(wallet.contacts ?? {});
-    setFaculties(facultyData.faculties);
-    return ent;
+    setFaculties(selectableFaculties);
+    return { ent, selectableFaculties };
   }, []);
 
   useEffect(() => {
@@ -87,10 +111,25 @@ export default function SubscriptionPage() {
       setIsLoading(true);
       setLoadError(null);
       try {
-        const ent = await load();
+        const { ent, selectableFaculties } = await load();
         if (cancelled) return;
-        setFacultyId(ent.premium?.facultyId ?? user?.facultyId ?? "");
-        setYearId(ent.premium?.yearId ?? user?.yearId ?? "");
+        const params =
+          typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+        const qFacultyId = !queryAppliedRef.current ? params?.get("facultyId") ?? null : null;
+        const qYearLabel = !queryAppliedRef.current ? params?.get("yearLabel") ?? null : null;
+        queryAppliedRef.current = true;
+
+        const validQueryFac =
+          qFacultyId && selectableFaculties.some((f) => f.id === qFacultyId) ? qFacultyId : null;
+        const initialFacId = validQueryFac ?? ent.premium?.facultyId ?? user?.facultyId ?? "";
+        const isSelectableInitial = selectableFaculties.some((f) => f.id === initialFacId);
+        setFacultyId(isSelectableInitial ? initialFacId : "");
+        if (qYearLabel) {
+          setPendingYearLabel(qYearLabel);
+          setYearId("");
+        } else {
+          setYearId(ent.premium?.yearId ?? user?.yearId ?? "");
+        }
       } catch (err) {
         if (!cancelled) setLoadError(err instanceof ApiError ? err.message : t("auth.genericError"));
       } finally {
@@ -107,7 +146,16 @@ export default function SubscriptionPage() {
     let cancelled = false;
     apiFetch<{ years: Year[] }>(`/faculties/${facultyId}/years`)
       .then((data) => {
-        if (!cancelled) setYears(data.years);
+        if (cancelled) return;
+        const packYears = data.years.filter(
+          (y) => (y.track === "medecine" || !y.track) && classifyPackYear(y.label) !== null
+        );
+        setYears(packYears);
+        if (pendingYearLabel) {
+          const matched = packYears.find((y) => yearLabelsMatch(y.label, pendingYearLabel));
+          if (matched) setYearId(matched.id);
+          setPendingYearLabel(null);
+        }
       })
       .catch(() => {
         if (!cancelled) setYears([]);
@@ -115,7 +163,7 @@ export default function SubscriptionPage() {
     return () => {
       cancelled = true;
     };
-  }, [facultyId]);
+  }, [facultyId, pendingYearLabel]);
 
   function changeFaculty(id: string) {
     setFacultyId(id);
@@ -135,7 +183,7 @@ export default function SubscriptionPage() {
     setLoadError(null);
     setIsLoading(true);
     try {
-      const ent = await load();
+      const { ent } = await load();
       setFacultyId(ent.premium?.facultyId ?? user?.facultyId ?? "");
       setYearId(ent.premium?.yearId ?? user?.yearId ?? "");
     } catch (err) {
@@ -178,6 +226,18 @@ export default function SubscriptionPage() {
   }
 
   const premium = entitlements?.premium ?? null;
+  const activePackAccess = premium?.packAccess ?? null;
+  const activePackHref = useMemo(() => {
+    if (!activePackAccess) return null;
+    if (activePackAccess.kind === "externat") {
+      return `/qcm/packs/${activePackAccess.packKey}?faculty=${encodeURIComponent(activePackAccess.facultySlug)}`;
+    }
+    return `/qcm/packs/${activePackAccess.packKey}`;
+  }, [activePackAccess]);
+
+  const selectedFacultyObj = faculties.find((f) => f.id === facultyId) ?? null;
+  const selectedYearObj = years.find((y) => y.id === yearId) ?? null;
+  const selectedYearKind = classifyPackYear(selectedYearObj?.label);
   const monthlyOffer = offers.find((offer) => offer.durationDays <= 31);
 
   return (
@@ -203,11 +263,25 @@ export default function SubscriptionPage() {
             ) : premium ? (
               <>
                 <p className="font-display text-h3 font-bold text-text-primary">
-                  {premium.year
-                    ? t("prem.statusPremium", { faculty: premium.faculty ?? "", year: premium.year })
-                    : t("prem.statusPremiumNoYear")}
+                  {activePackAccess
+                    ? activePackAccess.kind === "residanat"
+                      ? t("prem.previewResidanatTitle", { faculty: activePackAccess.facultyName })
+                      : t("prem.previewExternatTitle", {
+                          year: premium.year ?? activePackAccess.yearLabel,
+                          faculty: activePackAccess.facultyName,
+                        })
+                    : premium.year
+                      ? t("prem.statusPremium", { faculty: premium.faculty ?? "", year: premium.year })
+                      : t("prem.statusPremiumNoYear")}
                 </p>
                 <p className="mt-1 text-meta text-text-secondary">{t("prem.until", { date: formatDate(premium.currentPeriodEnd, lang) })}</p>
+                {activePackHref && (
+                  <div className="mt-3">
+                    <ButtonLink href={activePackHref} size="sm">
+                      {t("prem.openPackCta")} →
+                    </ButtonLink>
+                  </div>
+                )}
                 {!premium.yearId && (
                   <p className="mt-1 text-meta text-text-secondary">
                     {t("quota.left", { remaining: entitlements.dailyQuestions.remaining, limit: entitlements.dailyQuestions.limit })}
@@ -261,7 +335,31 @@ export default function SubscriptionPage() {
                   ))}
                 </Select>
               </div>
-              <p className="mt-2 text-caption text-text-tertiary">{t("prem.extendNote")}</p>
+              {selectedFacultyObj && selectedYearObj && selectedYearKind ? (
+                <div
+                  data-unlocked-pack-preview
+                  className="mt-4 rounded-control border border-accent-primary/35 bg-accent-primary/10 px-4 py-3"
+                >
+                  <p className="text-caption font-semibold uppercase tracking-wide text-accent-soft">
+                    {t("prem.previewTitle")}
+                  </p>
+                  <p className="mt-1 font-display text-body font-semibold text-text-primary">
+                    {selectedYearKind.kind === "residanat"
+                      ? t("prem.previewResidanatTitle", { faculty: selectedFacultyObj.name })
+                      : t("prem.previewExternatTitle", {
+                          year: selectedYearObj.label,
+                          faculty: selectedFacultyObj.name,
+                        })}
+                  </p>
+                  <p className="mt-0.5 text-meta text-text-secondary">
+                    {selectedYearKind.kind === "residanat"
+                      ? t("prem.previewResidanatDesc")
+                      : t("prem.previewExternatDesc")}
+                  </p>
+                </div>
+              ) : null}
+              <p className="mt-3 text-caption text-text-secondary">{t("prem.freeAnnalesNote")}</p>
+              <p className="mt-1 text-caption text-text-tertiary">{t("prem.extendNote")}</p>
             </Card>
 
             <p className="mt-4 text-meta font-medium text-text-primary">

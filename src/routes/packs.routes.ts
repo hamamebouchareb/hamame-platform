@@ -10,6 +10,12 @@ import {
   UNSPECIFIED_SITTING_FACULTY,
 } from "../lib/question-filters";
 import { resolveViewerUniversityId } from "../lib/university-scope";
+import { resolveDailyQuestionPolicy, resolvePremiumScope } from "../lib/entitlements";
+import {
+  facultyShortName,
+  SITTING_FACULTY_TO_SLUG,
+  SLUG_TO_SITTING_FACULTY,
+} from "../lib/pack-scope";
 
 const router = Router();
 
@@ -26,24 +32,6 @@ const EXTERNAT_PACKS: readonly {
   { packKey: "externat-y5", yearNumber: 5, yearLabel: "Year 5" },
   { packKey: "externat-y6", yearNumber: 6, yearLabel: "Year 6" },
 ];
-
-// Canonical mapping between Faculty.slug and Externat sitting_label faculty prefix.
-const SLUG_TO_SITTING_FACULTY: Record<string, string> = {
-  "fac-alger": "Alger",
-  "fac-annaba": "Annaba",
-  "fac-batna": "Batna",
-  "fac-blida": "Blida",
-  "fac-constantine": "Constantine",
-  "fac-oran": "Oran",
-  "fac-setif": "Sétif",
-  "fac-sidi-bel-abbes": "Sidi Bel Abbès",
-  "fac-tizi-ouzou": "Tizi Ouzou",
-  "fac-tlemcen": "Tlemcen",
-};
-
-const SITTING_FACULTY_TO_SLUG: Record<string, string> = Object.fromEntries(
-  Object.entries(SLUG_TO_SITTING_FACULTY).map(([slug, name]) => [name, slug])
-);
 
 // Official Algerian Résidanat syllabus pillar mapping over canonical Externat modules
 // (read-time grouping only — zero duplicate DB rows).
@@ -141,10 +129,6 @@ function extractSittingFaculty(label: string | null): string | null {
   if (!cleaned) return null;
   if (/^(externat|r[eé]sidanat)\b/i.test(cleaned)) return null;
   return cleaned;
-}
-
-function facultyShortName(name: string): string {
-  return name.replace(/^Facult[ée] de M[ée]decine\s*(—\s*|d'|de\s+)/i, "").trim() || name;
 }
 
 function combineAnd(clauses: Prisma.Sql[]): Prisma.Sql {
@@ -742,10 +726,43 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
       }
     }
 
+    const premiumScope = userId ? await resolvePremiumScope(prisma, userId) : null;
+    const dailyPolicy = userId ? await resolveDailyQuestionPolicy(prisma, userId) : null;
+    const packAccess = premiumScope?.packAccess ?? null;
+    const isUnlimited = Boolean(premiumScope?.unrestricted || dailyPolicy?.isUnlimited);
+    const selectedFacObj = catalog.selectedFaculty
+      ? catalog.faculties.find((f) => f.slug === catalog.selectedFaculty) ?? null
+      : null;
+
     const packs = catalog.packs.map((base) => {
       const p = progressByKey.get(base.packKey);
+      let access: "free" | "unlocked" | "limited" = "limited";
+      let unlockedFacultyName: string | null = null;
+
+      if (base.kind === "annales") {
+        access = "free";
+      } else if (isUnlimited) {
+        access = "unlocked";
+      } else if (base.kind === "residanat") {
+        if (
+          premiumScope?.allResidanatFaculties ||
+          (packAccess?.kind === "residanat" && base.facultyId !== null && base.facultyId === packAccess.facultyId)
+        ) {
+          access = "unlocked";
+        }
+      } else if (base.kind === "externat") {
+        if (packAccess?.kind === "externat" && base.yearNumber === packAccess.yearNumber) {
+          unlockedFacultyName = packAccess.facultyName;
+          if (!selectedFacObj || selectedFacObj.facultyId === packAccess.facultyId) {
+            access = "unlocked";
+          }
+        }
+      }
+
       return {
         ...base,
+        access,
+        unlockedFacultyName,
         progress: buildProgress(base.totalQuestions, p?.resolved ?? 0, p?.gradable ?? 0, p?.correct ?? 0),
       };
     });

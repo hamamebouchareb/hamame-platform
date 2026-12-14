@@ -212,24 +212,42 @@ export default function PackDetailClient({
     return null;
   }, [catalogMeta.data, initialFacultySlug, packKey, userFacultyId]);
 
-  // Apply initial ?faculty= query filter once on Externat packs, and default faculty-scoped
-  // Pack Résidanat Complet Tab 2 to that faculty's sittingFaculty when opened directly on Tab 2.
+  // Apply initial ?faculty= query filter once on Externat packs, auto-scope to the student's
+  // unlocked packAccess faculty when !initialFacultySlug, and default faculty-scoped Pack
+  // Résidanat Complet Tab 2 to that faculty's sittingFaculty when opened directly on Tab 2.
   const initialSittingApplied = useRef(false);
+  const packAccessForInit = entitlements.data?.premium?.packAccess ?? null;
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    if (initialSittingApplied.current || !myFaculty) return;
-    if (packKey.startsWith("externat-") && initialFacultySlug) {
-      initialSittingApplied.current = true;
-      setSittingFaculties([myFaculty.sittingFaculty]);
+    if (initialSittingApplied.current) return;
+    if (packKey.startsWith("externat-")) {
+      if (initialFacultySlug && myFaculty) {
+        initialSittingApplied.current = true;
+        setSittingFaculties([myFaculty.sittingFaculty]);
+      } else if (
+        !initialFacultySlug &&
+        packAccessForInit?.kind === "externat" &&
+        packAccessForInit.packKey === packKey
+      ) {
+        initialSittingApplied.current = true;
+        setSittingFaculties([packAccessForInit.sittingFaculty]);
+      }
     } else if (
       packKey.startsWith("residanat-fac-") &&
       initialResTab === "externat_program" &&
       !expandedAllFaculties
     ) {
-      initialSittingApplied.current = true;
-      setSittingFaculties([myFaculty.sittingFaculty]);
+      const targetSitting =
+        myFaculty?.sittingFaculty ??
+        (packAccessForInit?.kind === "residanat" && packAccessForInit.packKey === packKey
+          ? packAccessForInit.sittingFaculty
+          : null);
+      if (targetSitting) {
+        initialSittingApplied.current = true;
+        setSittingFaculties([targetSitting]);
+      }
     }
-  }, [myFaculty, packKey, initialFacultySlug, initialResTab, expandedAllFaculties]);
+  }, [myFaculty, packAccessForInit, packKey, initialFacultySlug, initialResTab, expandedAllFaculties]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const isResidanatPack = packKey.startsWith("residanat-");
@@ -302,104 +320,103 @@ export default function PackDetailClient({
   const hasQroc = (typeCountMap.get("QROC") ?? 0) > 0;
 
   const access = entitlements.data?.access;
-  const grants = useMemo(() => access?.grants ?? [], [access]);
+  const packAccess = entitlements.data?.premium?.packAccess ?? null;
   const hasFullPro = Boolean(
-    access?.isFullPro === true || entitlements.data?.premium?.unrestricted === true
+    entitlements.data?.dailyQuestions.isUnlimited === true ||
+      entitlements.data?.premium?.unrestricted === true ||
+      access?.isFullPro === true
   );
   const hasResidanatAll = Boolean(
-    hasFullPro ||
-      entitlements.data?.premium?.allResidanatFaculties === true ||
-      grants.some((g) => g.kind === "residanat_all")
-  );
-  const hasAnyPaidGrants = hasFullPro || grants.length > 0;
-
-  // Strict per-pack ownership check (`ownsCurrentPack`): never conflate owning Pack A
-  // with owning Pack B (e.g., Sétif owner viewing Alger or National, or Y1 viewing Y2..6).
-  const matchingExternatYearGrants = useMemo(
-    () =>
-      pack && pack.kind === "externat"
-        ? grants.filter(
-            (g): g is Extract<(typeof grants)[number], { kind: "externat_year_faculty" }> =>
-              g.kind === "externat_year_faculty" && g.yearLabel === pack.yearLabel
-          )
-        : [],
-    [grants, pack]
+    hasFullPro || entitlements.data?.premium?.allResidanatFaculties === true
   );
 
-  const ownsCurrentPack = useMemo(() => {
-    if (!pack || !entitlements.data) return false;
+  const yearMatchesPremium = Boolean(
+    pack?.kind === "externat" &&
+      packAccess?.kind === "externat" &&
+      pack.yearNumber === packAccess.yearNumber
+  );
+  const packMatchesResidanatPremium = Boolean(
+    pack?.kind === "residanat" &&
+      (hasResidanatAll ||
+        (packAccess?.kind === "residanat" &&
+          pack.facultyId !== null &&
+          pack.facultyId === packAccess.facultyId))
+  );
+
+  const sittingMatchesPackAccess = Boolean(
+    packAccess &&
+      sittingFaculties.length === 1 &&
+      sittingFaculties[0]?.toLowerCase() === packAccess.sittingFaculty.toLowerCase()
+  );
+
+  const isUnlimited = useMemo(() => {
+    if (!entitlements.data) return true;
+    if (pack?.isFree || pack?.kind === "annales") return true;
     if (hasFullPro) return true;
-    if (pack.isFree) {
-      // Annales Gratuit is free for all (20/day); paid unlimited applies only if the user's
-      // Résidanat grant covers the active Annales faculty (or residanat_all for National).
-      if (pack.facultyId) {
-        return (
-          hasResidanatAll ||
-          grants.some((g) => g.kind === "residanat_faculty" && g.facultyId === pack.facultyId)
-        );
-      }
-      return hasResidanatAll;
+    if (pack?.kind === "residanat") {
+      if (resTab === "annales") return packMatchesResidanatPremium;
+      return hasResidanatAll || (packMatchesResidanatPremium && sittingMatchesPackAccess);
     }
-    if (pack.packKey === "residanat-national") {
-      return hasResidanatAll;
-    }
-    if (pack.kind === "residanat" && pack.facultyId) {
-      return (
-        hasResidanatAll ||
-        grants.some((g) => g.kind === "residanat_faculty" && g.facultyId === pack.facultyId)
-      );
-    }
-    if (pack.kind === "externat") {
-      const targetSitting = initialFacultySlug ? myFaculty?.sittingFaculty ?? null : null;
-      if (targetSitting) {
-        return matchingExternatYearGrants.some(
-          (g) => g.sittingFaculty.toLowerCase() === targetSitting.toLowerCase()
-        );
-      }
-      return matchingExternatYearGrants.length > 0;
+    if (pack?.kind === "externat") {
+      return yearMatchesPremium && sittingMatchesPackAccess;
     }
     return false;
-  }, [pack, entitlements.data, hasFullPro, hasResidanatAll, grants, initialFacultySlug, myFaculty, matchingExternatYearGrants]);
+  }, [
+    entitlements.data,
+    pack,
+    hasFullPro,
+    hasResidanatAll,
+    resTab,
+    packMatchesResidanatPremium,
+    yearMatchesPremium,
+    sittingMatchesPackAccess,
+  ]);
 
-  const isUnlimited = !entitlements.data || ownsCurrentPack;
-  const canUseSmartFilters = Boolean(entitlements.data && ownsCurrentPack);
+  const showOtherFacultyQuotaNote = Boolean(
+    !hasFullPro &&
+      packAccess &&
+      ((yearMatchesPremium && !sittingMatchesPackAccess) ||
+        (pack?.kind === "residanat" &&
+          resTab === "externat_program" &&
+          packMatchesResidanatPremium &&
+          !hasResidanatAll &&
+          !sittingMatchesPackAccess))
+  );
 
-  // Free users (0 paid grants) may still practise Externat modules on Tab 1 within their
-  // 20 Qs/day + ad bonus quota; unowned Résidanat packs and cross-year unowned Externat packs
-  // for paid Pack holders are locked with an upgrade card.
-  const canLaunchFreeExternatModules = Boolean(
-    pack && pack.kind === "externat" && entitlements.data && !hasAnyPaidGrants
-  );
-  const isModulesTabLocked = Boolean(
-    pack &&
-      !pack.isFree &&
-      entitlements.data &&
-      !ownsCurrentPack &&
-      !canLaunchFreeExternatModules
-  );
+  const canUseSmartFilters = Boolean(entitlements.data && isUnlimited);
+
+  // Under the 20 Q/day free-tier rules, uncovered packs remain playable on the Modules tab
+  // within the daily quota (never hard-blocked). Custom multi-module builder stays Premium-only
+  // on non-free packs.
+  const isModulesTabLocked = false;
   const isCustomTabLocked = Boolean(
-    pack && !pack.isFree && entitlements.data && !ownsCurrentPack
+    pack && !pack.isFree && entitlements.data && !isUnlimited
   );
 
-  // Resolve locked sitting faculty for owned Externat pack when user owns a single faculty for that year.
+  const upgradeHref = useMemo(() => {
+    const targetFacultyId = pack?.facultyId ?? myFaculty?.facultyId ?? null;
+    const targetYearLabel =
+      pack?.kind === "residanat"
+        ? "Résidanat"
+        : pack?.kind === "externat" && pack.yearLabel
+          ? pack.yearLabel
+          : null;
+    const params = new URLSearchParams();
+    if (targetFacultyId) params.set("facultyId", targetFacultyId);
+    if (targetYearLabel) params.set("yearLabel", targetYearLabel);
+    const qs = params.toString();
+    return qs ? `/subscription?${qs}` : "/subscription";
+  }, [pack, myFaculty]);
+
   const ownedExternatLockedSittingFaculty =
-    pack?.kind === "externat" && !hasFullPro && matchingExternatYearGrants.length === 1
-      ? matchingExternatYearGrants[0]!.sittingFaculty
+    pack?.kind === "externat" && yearMatchesPremium && packAccess
+      ? packAccess.sittingFaculty
       : initialFacultySlug
         ? myFaculty?.sittingFaculty ?? undefined
         : undefined;
 
-  // Non-Annales faculty-specific packs are strictly locked to their own faculty.
-  const isFacultyLockedPack = Boolean(
-    pack &&
-      !pack.isFree &&
-      (pack.facultyId !== null ||
-        (pack.kind === "externat" && (Boolean(initialFacultySlug) || Boolean(ownedExternatLockedSittingFaculty))))
-  );
-  const lockedFacultyDisplayName =
-    pack?.shortFacultyName ??
-    ownedExternatLockedSittingFaculty ??
-    (isFacultyLockedPack ? myFaculty?.shortName ?? null : null);
+  const isFacultyLockedPack = false;
+  const lockedFacultyDisplayName: string | null = null;
 
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
@@ -754,12 +771,25 @@ export default function PackDetailClient({
     >
       {() => (
         <>
-          <DailyQuestionsBanner refreshKey={quotaKey} className="mt-section-gap" />
-          <RewardedQcmAdCard
-            refreshKey={quotaKey}
-            onRewarded={() => setQuotaKey((k) => k + 1)}
-            className="mt-3"
-          />
+          {!isUnlimited && !pack?.isFree ? (
+            <>
+              <DailyQuestionsBanner refreshKey={quotaKey} upgradeHref={upgradeHref} className="mt-section-gap" />
+              <RewardedQcmAdCard
+                refreshKey={quotaKey}
+                onRewarded={() => setQuotaKey((k) => k + 1)}
+                className="mt-3"
+              />
+            </>
+          ) : null}
+
+          {showOtherFacultyQuotaNote && packAccess ? (
+            <div
+              role="status"
+              className="mt-3 rounded-control border border-accent-primary/30 bg-surface-2 px-4 py-3 text-meta text-text-secondary"
+            >
+              {t("packs.otherFacultyQuotaNote", { faculty: packAccess.facultyName })}
+            </div>
+          ) : null}
 
           {/* SUPER RÉSIDANAT 2-TAB SWITCHER */}
           {isResidanatPack ? (
@@ -895,7 +925,7 @@ export default function PackDetailClient({
                     <p className="mt-1.5 text-meta text-text-secondary">{t("packs.lockedPackDesc")}</p>
                     <div className="mt-4 flex flex-wrap gap-2">
                       <Link
-                        href="/offres"
+                        href={upgradeHref}
                         className="inline-flex min-h-touch-target items-center justify-center rounded-pill bg-accent-qcm px-5 text-meta font-semibold text-white transition hover:opacity-95"
                       >
                         {t("packs.upgradeCta")}
@@ -945,7 +975,7 @@ export default function PackDetailClient({
                       <p className="mt-1 text-meta text-text-secondary">{t("packs.lockedPackDesc")}</p>
                     </div>
                     <Link
-                      href="/offres"
+                      href={upgradeHref}
                       className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill bg-accent-qcm px-5 text-meta font-semibold text-white transition hover:opacity-95"
                     >
                       {t("packs.upgradeCta")}

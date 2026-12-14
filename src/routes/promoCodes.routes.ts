@@ -132,7 +132,7 @@ async function redeemPromoCode(req: Request, res: Response, next: NextFunction) 
 
       const profile = await tx.user.findUnique({
         where: { id: userId },
-        select: { facultyId: true, yearId: true },
+        select: { facultyId: true, yearId: true, year: { select: { facultyId: true } } },
       });
 
       const activeSubscription = await tx.subscription.findFirst({
@@ -147,6 +147,7 @@ async function redeemPromoCode(req: Request, res: Response, next: NextFunction) 
       // subscriptions.routes.ts) it still grants a full period instead of a
       // negative-length extension.
       let subscriptionResult;
+      const profileFacultyId = profile?.facultyId ?? profile?.year?.facultyId ?? null;
       if (activeSubscription) {
         // A free-plan row's currentPeriodEnd is ~100 years out; only a running
         // Premium period is extended from.
@@ -154,8 +155,8 @@ async function redeemPromoCode(req: Request, res: Response, next: NextFunction) 
           activeSubscription.planId === premiumPlan.id && activeSubscription.currentPeriodEnd > now;
         const base = isRunningPremium ? activeSubscription.currentPeriodEnd : now;
         const facultyId = isRunningPremium
-          ? (activeSubscription.facultyId ?? profile?.facultyId ?? null)
-          : (profile?.facultyId ?? null);
+          ? (activeSubscription.facultyId ?? profileFacultyId)
+          : profileFacultyId;
         const yearId = isRunningPremium
           ? (activeSubscription.yearId ?? profile?.yearId ?? null)
           : (profile?.yearId ?? null);
@@ -182,7 +183,7 @@ async function redeemPromoCode(req: Request, res: Response, next: NextFunction) 
             status: "active",
             startedAt: now,
             currentPeriodEnd: addDays(now, grantsDays),
-            facultyId: profile?.facultyId ?? null,
+            facultyId: profileFacultyId,
             yearId: profile?.yearId ?? null,
             autoRenew: false,
             cancelledAt: null,

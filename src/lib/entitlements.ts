@@ -1,6 +1,15 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import { utcDateString } from "./admob-ssv";
 import { UNSPECIFIED_SITTING_FACULTY } from "./question-filters";
+import {
+  buildPackAccess,
+  normalizeYearScope,
+  SITTING_FACULTY_TO_SLUG,
+  SLUG_TO_SITTING_FACULTY,
+  type PackAccess,
+} from "./pack-scope";
+
+export { SITTING_FACULTY_TO_SLUG, SLUG_TO_SITTING_FACULTY, type PackAccess };
 
 // Premium = an active, unexpired subscription on a paid plan, or one or more
 // active UserPack grants. Each grant is strictly scoped as a tuple:
@@ -15,29 +24,14 @@ export const FALLBACK_DAILY_QUESTION_LIMIT = 20;
 export const FREE_MAX_SESSION_SIZE = 20;
 export const FREE_MAX_MODULES = 1;
 
-export const SLUG_TO_SITTING_FACULTY: Record<string, string> = {
-  "fac-alger": "Alger",
-  "fac-annaba": "Annaba",
-  "fac-batna": "Batna",
-  "fac-blida": "Blida",
-  "fac-constantine": "Constantine",
-  "fac-oran": "Oran",
-  "fac-setif": "Sétif",
-  "fac-sidi-bel-abbes": "Sidi Bel Abbès",
-  "fac-tizi-ouzou": "Tizi Ouzou",
-  "fac-tlemcen": "Tlemcen",
-};
-
-export const SITTING_FACULTY_TO_SLUG: Record<string, string> = Object.fromEntries(
-  Object.entries(SLUG_TO_SITTING_FACULTY).map(([slug, name]) => [name, slug])
-);
-
 export interface PremiumScope {
   subscriptionId: string;
   planName: string;
   facultyId: string | null;
   yearId: string | null;
   currentPeriodEnd: Date;
+  /** Resolved canonical pack scope (Externat Y1..6 + faculty, or Résidanat + faculty). */
+  packAccess: PackAccess | null;
   /** Admin and super-admin: every question and resource is unlocked. */
   unrestricted?: boolean;
   /** Paid plan flag: Résidanat subscription covers all 10 Résidanat faculties. */
@@ -67,6 +61,7 @@ export async function resolvePremiumScope(client: Client, userId: string): Promi
       facultyId: null,
       yearId: null,
       currentPeriodEnd: new Date("2999-01-01T00:00:00.000Z"),
+      packAccess: null,
       unrestricted: true,
       allResidanatFaculties: true,
     };
@@ -85,7 +80,14 @@ export async function resolvePremiumScope(client: Client, userId: string): Promi
       facultyId: true,
       yearId: true,
       currentPeriodEnd: true,
-      faculty: { select: { slug: true } },
+      faculty: { select: { id: true, slug: true, name: true } },
+      year: {
+        select: {
+          id: true,
+          label: true,
+          faculty: { select: { id: true, slug: true, name: true } },
+        },
+      },
       plan: { select: { name: true, features: true } },
     },
   });
@@ -96,25 +98,42 @@ export async function resolvePremiumScope(client: Client, userId: string): Promi
   const allResidanatFaculties = planFeatures?.residanatAllFaculties === true;
 
   // Never treat the shared `medicine` curriculum container (~87k Externat Qs) as a city faculty.
-  let facultyId =
-    subscription.faculty?.slug === "medicine" ? null : (subscription.facultyId ?? null);
-  let yearId = subscription.yearId ?? null;
+  const subFac =
+    subscription.faculty && subscription.faculty.slug !== "medicine"
+      ? subscription.faculty
+      : subscription.year?.faculty && subscription.year.faculty.slug !== "medicine"
+        ? subscription.year.faculty
+        : null;
 
-  if ((!yearId || !facultyId) && !fullPro && !allResidanatFaculties) {
+  let facultyId = subFac?.id ?? null;
+  let facultySlug = subFac?.slug ?? null;
+  let facultyName = subFac?.name ?? null;
+  let yearId = subscription.yearId ?? null;
+  let yearLabel = subscription.year?.label ?? null;
+
+  if ((!yearId || !facultyId || !yearLabel || !facultySlug || !facultyName) && !fullPro && !allResidanatFaculties) {
     const profile = await client.user.findUnique({
       where: { id: userId },
       select: {
         facultyId: true,
         yearId: true,
-        faculty: { select: { slug: true } },
+        faculty: { select: { id: true, slug: true, name: true } },
+        year: { select: { id: true, label: true } },
       },
     });
-    const profileFacId =
-      profile?.faculty?.slug && profile.faculty.slug !== "medicine" && SLUG_TO_SITTING_FACULTY[profile.faculty.slug]
-        ? profile.facultyId
+    const profileFac =
+      profile?.faculty && profile.faculty.slug !== "medicine" && SLUG_TO_SITTING_FACULTY[profile.faculty.slug]
+        ? profile.faculty
         : null;
-    facultyId = facultyId ?? profileFacId ?? null;
-    yearId = yearId ?? profile?.yearId ?? null;
+    if (!facultyId && profileFac) {
+      facultyId = profileFac.id;
+      facultySlug = profileFac.slug;
+      facultyName = profileFac.name;
+    }
+    if (!yearId && profile?.yearId) {
+      yearId = profile.yearId;
+      yearLabel = profile.year?.label ?? null;
+    }
   }
 
   // Fail closed when a scoped subscription lacks either city faculty or study year.
@@ -122,27 +141,56 @@ export async function resolvePremiumScope(client: Client, userId: string): Promi
     return null;
   }
 
+  const packAccess =
+    facultyId && facultySlug && facultyName && yearLabel
+      ? buildPackAccess({ facultyId, facultySlug, facultyName, yearLabel })
+      : null;
+
   return {
     subscriptionId: subscription.id,
     planName: subscription.plan.name,
     facultyId,
     yearId,
     currentPeriodEnd: subscription.currentPeriodEnd,
+    packAccess,
     ...(fullPro ? { unrestricted: true } : {}),
     allResidanatFaculties,
   };
 }
 
-// Resources: year-scoped ones need the same year; faculty-wide ones the same
-// faculty; global ones are covered by any scoped Premium.
+// Resources: match canonical year scope (so fac-* "4ème année" matches medicine "Year 4")
+// + facultyId when both are specified; global ones are covered by any scoped Premium.
 export function premiumCoversResource(
   scope: PremiumScope | null,
-  resource: { facultyId: string | null; yearId: string | null }
+  resource: {
+    facultyId: string | null;
+    yearId: string | null;
+    yearLabel?: string | null;
+    year?: { label: string } | null;
+  }
 ): boolean {
   if (!scope) return false;
   if (scope.unrestricted) return true;
-  if (!scope.yearId) return false;
-  if (resource.yearId) return resource.yearId === scope.yearId;
+  if (!scope.yearId && !scope.packAccess) return false;
+
+  const resYearLabel = resource.yearLabel ?? resource.year?.label ?? null;
+  const resNorm = normalizeYearScope(resYearLabel);
+
+  if (resource.yearId || resNorm) {
+    const yearMatches =
+      (resource.yearId !== null && scope.yearId !== null && resource.yearId === scope.yearId) ||
+      (resNorm !== null &&
+        scope.packAccess !== null &&
+        resNorm.kind === scope.packAccess.kind &&
+        resNorm.yearLabel === scope.packAccess.yearLabel);
+    if (!yearMatches) return false;
+    if (resource.facultyId && scope.facultyId && resource.facultyId !== scope.facultyId) {
+      // Allow canonical medicine-container resources when year scope matches; block other city faculties.
+      return false;
+    }
+    return true;
+  }
+
   if (resource.facultyId) return resource.facultyId === scope.facultyId;
   return true;
 }
@@ -445,12 +493,14 @@ export async function getUserEntitlements(client: Client, userId: string): Promi
     }
 
     const sittingFac = SLUG_TO_SITTING_FACULTY[citySlug]!;
-    if (effectiveYear.label === "Résidanat") {
+    const normalizedYear = normalizeYearScope(effectiveYear.label);
+    if (!normalizedYear) continue;
+    if (normalizedYear.kind === "residanat") {
       pendingResidanatSlugs.push({ slug: citySlug, sittingFaculty: sittingFac, moduleIds: [] });
     } else {
       pendingExternat.push({
         seedYearId: effectiveYear.id,
-        yearLabel: effectiveYear.label,
+        yearLabel: normalizedYear.yearLabel,
         sittingFaculty: sittingFac,
         moduleIds: [],
       });

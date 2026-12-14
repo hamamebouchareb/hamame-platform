@@ -15,21 +15,20 @@ import { shuffle } from "../lib/shuffle";
 import { awardSessionPoints } from "../lib/points";
 import { batchCreateFlashcardsFromQuestions } from "../lib/flashcard-from-question";
 import {
-  FREE_MAX_MODULES,
   FREE_MAX_SESSION_SIZE,
-  SLUG_TO_SITTING_FACULTY,
-  buildEntitledQuestionPrismaFilter,
-  checkRequestedFacultyAccess,
   getUserEntitlements,
-  hasAnyPaidEntitlement,
   hasFullFacultyAccess,
   isAnnalesFreeScope,
-  isFacultyEntitled,
   isQuestionEntitled,
   nextUtcDay,
   questionsUsedToday,
+  resolvePremiumScope,
   utcDay,
 } from "../lib/entitlements";
+import {
+  isQuestionExemptFromDailyLimit,
+  normalizeYearScope,
+} from "../lib/pack-scope";
 import { checkAndAwardBadges, notifyBadgeEarned } from "../lib/badge-awards";
 import { isAiConfigured } from "../lib/ai/anthropic";
 import {
@@ -430,117 +429,59 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
   });
   const viewerUniversityId = viewerRow?.universityId ?? null;
   const entitlements = enforceDailyLimit ? await getUserEntitlements(prisma, userId) : null;
+  const premiumScope = enforceDailyLimit ? await resolvePremiumScope(prisma, userId) : null;
+  const packAccess = premiumScope?.packAccess ?? null;
 
-  // 1b. Enforce pack faculty lock server-side: any paid / faculty-specific pack
-  // (e.g. residanat-fac-setif or DB Pack with sittingFaculty) rejects queries for another faculty.
-  if (packKey && !packKey.startsWith("annales-")) {
-    let lockedSlug: string | null = null;
-    let lockedSitting: string | null = null;
-    if (packKey.startsWith("residanat-fac-")) {
-      lockedSlug = packKey.slice("residanat-".length);
-      lockedSitting = SLUG_TO_SITTING_FACULTY[lockedSlug] ?? null;
-    } else {
-      const dbPack = await prisma.pack.findUnique({
-        where: { slug: packKey },
-        select: { isFreeAnnales: true, sittingFaculty: true, year: { select: { faculty: { select: { slug: true } } } } },
-      });
-      if (dbPack && !dbPack.isFreeAnnales) {
-        lockedSitting = dbPack.sittingFaculty ?? null;
-        lockedSlug = dbPack.year?.faculty?.slug ?? null;
-      }
-    }
-    if (lockedSitting && sittingFaculties && sittingFaculties.some((f) => f.toLowerCase() !== lockedSitting!.toLowerCase())) {
-      throw new ApiError(
-        403,
-        "PACK_REQUIRED",
-        `Ce pack est strictement limité à la faculté ${lockedSitting}.`
-      );
-    }
-    if (lockedSlug) {
-      const expectedFac = await prisma.faculty.findFirst({
-        where: { slug: lockedSlug },
-        select: { id: true },
-      });
-      const requestedFacIds = facultyId ? [facultyId] : facultyIds ?? [];
-      if (expectedFac && requestedFacIds.length > 0 && requestedFacIds.some((fid) => fid !== expectedFac.id)) {
-        throw new ApiError(
-          403,
-          "PACK_REQUIRED",
-          "Ce pack est strictement limité à sa propre faculté."
-        );
-      }
-    }
-  }
-
-  // 1b-bis. Enforce strict (Faculty AND Year) entitlement rules across ALL sessions
-  // (including standalone Session personnalisée without packKey):
-  // - Free users may practise Annales Gratuit and Free Externat within their 20 Qs/day + ad bonus
-  //   quota (max 1 module, max 20 Qs/session, smart filters locked, explanations locked).
-  // - Scoped Pack holders are strictly restricted to their unlocked (Year + Faculty) / Résidanat tuples.
   let effectiveYearLabel = yearLabel;
-  if (!effectiveYearLabel && yearId && enforceDailyLimit && entitlements && !hasFullFacultyAccess(entitlements)) {
+  if (!effectiveYearLabel && yearId && enforceDailyLimit) {
     const yr = await prisma.year.findUnique({ where: { id: yearId }, select: { label: true } });
     effectiveYearLabel = yr?.label;
   }
 
-  if (enforceDailyLimit && entitlements && !hasFullFacultyAccess(entitlements)) {
-    const deniedMsg = checkRequestedFacultyAccess(entitlements, {
-      facultyId,
-      facultyIds,
-      sittingFaculty,
-      sittingFaculties,
-      sittingLabel,
-      packKey,
-      hasExamYear,
-      yearLabel: effectiveYearLabel,
-      yearLabels,
-      yearId,
-      moduleIds,
-    });
-    if (deniedMsg) {
-      throw new ApiError(403, "PACK_REQUIRED", deniedMsg);
-    }
-  }
-
-  // 1c. Determine whether the requested session scope is covered by the user's active
-  // paid entitlements (Full Pro, or active paid pack/subscription covering this exact tuple).
-  const isUnlimited = !enforceDailyLimit || Boolean(entitlements && hasFullFacultyAccess(entitlements));
+  // 1b. Determine whether the requested session scope is unlimited (admin/fullPro),
+  // Free Annales (always unlimited), or fully covered by the user's active packAccess.
+  // Uncovered packs/faculties/years remain accessible under the 20 Q/day free limit.
+  const isUnlimited =
+    !enforceDailyLimit ||
+    Boolean(entitlements && hasFullFacultyAccess(entitlements)) ||
+    Boolean(premiumScope?.unrestricted);
+  const isFreeAnnalesReq = isAnnalesFreeScope({ packKey, hasExamYear, yearLabel: effectiveYearLabel });
   const requestedFacultyIds = [
     ...(annalesFaculty?.facultyId ? [annalesFaculty.facultyId] : []),
     ...(facultyId ? [facultyId] : facultyIds ?? []),
   ];
-  const requestedModuleIds = moduleIds ?? [];
-  const requestedCategories = category ? [category] : categories ?? [];
 
-  let isRequestedScopeEntitled = isUnlimited;
-  if (!isRequestedScopeEntitled && entitlements && hasAnyPaidEntitlement(entitlements)) {
-    const isFreeAnnalesReq = isAnnalesFreeScope({ packKey, hasExamYear, yearLabel: effectiveYearLabel });
-    if (!isFreeAnnalesReq) {
-      // checkRequestedFacultyAccess above already verified the requested scope is covered by
-      // `entitlements.grants`, and `buildEntitledQuestionPrismaFilter` below constrains the
-      // candidate pool strictly to those unlocked (Faculty AND Year) tuples.
-      isRequestedScopeEntitled = true;
-    } else {
-      // Paid Pack holder browsing Annales Gratuit: entitled only if their Résidanat grant
-      // covers all requested Résidanat faculties (never unlocked by an Externat pack).
-      const hasResAll = entitlements.grants.some((g) => g.kind === "residanat_all");
-      if (hasResAll) {
-        isRequestedScopeEntitled = true;
-      } else if (requestedFacultyIds.length > 0) {
-        isRequestedScopeEntitled = requestedFacultyIds.every((fid) =>
-          isFacultyEntitled(entitlements, { facultyId: fid, yearLabel: "Résidanat" })
-        );
-      } else if (packKey && packKey.startsWith("annales-fac-")) {
-        const slug = packKey.slice("annales-".length);
-        isRequestedScopeEntitled = entitlements.grants.some(
-          (g) => g.kind === "residanat_faculty" && g.facultySlug === slug
-        );
-      }
-    }
-  }
+  const singleSittingFaculty =
+    sittingFaculties && sittingFaculties.length === 1 ? sittingFaculties[0] : null;
+  const normalizedReqYear = normalizeYearScope(effectiveYearLabel);
 
-  // Enforce smart-filter gate (onlyIncorrect / onlyUnanswered / onlyFavorites) server-side.
-  if (enforceDailyLimit && (onlyIncorrect || onlyUnanswered || onlyFavorites) && !isRequestedScopeEntitled) {
+  const isScopeFullyCovered =
+    isUnlimited ||
+    isFreeAnnalesReq ||
+    Boolean(
+      premiumScope?.allResidanatFaculties &&
+        (effectiveYearLabel === "Résidanat" || (packKey && packKey.startsWith("residanat-")))
+    ) ||
+    Boolean(
+      packAccess?.kind === "residanat" &&
+        ((packKey === packAccess.packKey && !singleSittingFaculty) ||
+          (effectiveYearLabel === "Résidanat" &&
+            requestedFacultyIds.length > 0 &&
+            requestedFacultyIds.every((fid) => fid === packAccess.facultyId)) ||
+          (effectiveYearLabel !== "Résidanat" &&
+            singleSittingFaculty !== null &&
+            singleSittingFaculty.toLowerCase() === packAccess.sittingFaculty.toLowerCase()))
+    ) ||
+    Boolean(
+      packAccess?.kind === "externat" &&
+        (packKey === packAccess.packKey || normalizedReqYear?.yearLabel === packAccess.yearLabel) &&
+        singleSittingFaculty !== null &&
+        singleSittingFaculty.toLowerCase() === packAccess.sittingFaculty.toLowerCase()
+    );
+
+  // Enforce smart-filter gate (onlyIncorrect / onlyUnanswered / onlyFavorites) server-side
+  // on non-free-annales uncovered scopes.
+  if (enforceDailyLimit && (onlyIncorrect || onlyUnanswered || onlyFavorites) && !isScopeFullyCovered) {
     throw new ApiError(
       403,
       "PACK_REQUIRED",
@@ -548,27 +489,12 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     );
   }
 
-  // Enforce free-tier multi-module mixing & max 20 questions/session on non-entitled scopes.
-  let effectiveSize = size;
-  if (enforceDailyLimit && !isRequestedScopeEntitled) {
-    if (requestedModuleIds.length > FREE_MAX_MODULES || requestedCategories.length > FREE_MAX_MODULES) {
-      throw new ApiError(
-        403,
-        "PACK_REQUIRED",
-        `Le mode gratuit est limité à ${FREE_MAX_MODULES} module par session. Passez à un pack ou Pro pour combiner plusieurs modules.`
-      );
-    }
-    effectiveSize = Math.min(size, FREE_MAX_SESSION_SIZE);
-  }
+  // Cap session size to 20 on free-quota scopes; Free Annales & covered Premium scopes are uncapped.
+  const effectiveSize = enforceDailyLimit && !isScopeFullyCovered ? Math.min(size, FREE_MAX_SESSION_SIZE) : size;
 
-  const needsDailyLimitCheck = enforceDailyLimit && !isRequestedScopeEntitled;
+  const needsDailyLimitCheck = enforceDailyLimit && !isUnlimited;
   const dailyLimit = entitlements?.dailyQuotaLimit ?? 0;
-  const coveredYearId = entitlements?.unlockedYearIds[0] ?? null;
-
-  // Only load per-candidate scope metadata when a paid Pack holder plays a mixed-faculty
-  // Annales Gratuit session so questions from their own Résidanat faculty don't consume daily quota.
-  const needEntitlementMeta =
-    needsDailyLimitCheck && Boolean(entitlements && hasAnyPaidEntitlement(entitlements));
+  const coveredYearId = premiumScope?.yearId ?? null;
 
   // 2. Pack quick-filters (onlyIncorrect / onlyUnanswered) resolved before candidate fetch
   // so onlyIncorrect pushes its small ID list straight into the indexed WHERE clause.
@@ -632,30 +558,17 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     periods,
     viewerUniversityId,
   });
-  const entitlementFilter =
-    enforceDailyLimit && entitlements
-      ? buildEntitledQuestionPrismaFilter(entitlements, {
-          packKey,
-          hasExamYear,
-          yearLabel: effectiveYearLabel,
-          yearLabels,
-          facultyId,
-          facultyIds,
-        })
-      : null;
-  const where: Prisma.QuestionWhereInput = entitlementFilter
-    ? { AND: [baseWhere, entitlementFilter] }
-    : baseWhere;
+  const where: Prisma.QuestionWhereInput = baseWhere;
 
-  // 3. Fast candidate sampling: fetch ONLY lightweight { id } (plus scope metadata only
-  // when mixed-faculty Annales quota accounting needs per-question entitlement evaluation).
+  // 3. Fast candidate sampling: fetch lightweight { id } for unlimited sessions, or
+  // { id, unitId, examYear, sittingLabel, category } whenever needsDailyLimitCheck is true
+  // so Free Annales and covered Pack questions are evaluated accurately via unitMetaById.
   type CandidateRow = {
     id: string;
+    unitId?: string;
+    examYear?: number | null;
     sittingLabel?: string | null;
-    unit?: {
-      moduleId: string;
-      module: { yearId: string; year: { label: string; facultyId: string } };
-    };
+    category?: string | null;
   };
   let candidates: CandidateRow[];
   const fetchCandidates = (args: {
@@ -663,18 +576,15 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     orderBy?: Prisma.QuestionOrderByWithRelationInput;
     take?: number;
   }): Promise<CandidateRow[]> =>
-    needEntitlementMeta
+    needsDailyLimitCheck
       ? prisma.question.findMany({
           ...args,
           select: {
             id: true,
+            unitId: true,
+            examYear: true,
             sittingLabel: true,
-            unit: {
-              select: {
-                moduleId: true,
-                module: { select: { yearId: true, year: { select: { label: true, facultyId: true } } } },
-              },
-            },
+            category: true,
           },
         })
       : prisma.question.findMany({ ...args, select: { id: true } });
@@ -831,6 +741,26 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
         }
       : null;
   } else {
+    // Batch-fetch unit -> year metadata once before the daily-limit transaction.
+    const distinctUnitIds = [
+      ...new Set(
+        shuffled
+          .map((q) => q.unitId)
+          .filter((uid): uid is string => typeof uid === "string" && uid.length > 0)
+      ),
+    ];
+    const unitMetaRows =
+      distinctUnitIds.length > 0
+        ? await prisma.unit.findMany({
+            where: { id: { in: distinctUnitIds } },
+            select: {
+              id: true,
+              module: { select: { year: { select: { label: true, facultyId: true } } } },
+            },
+          })
+        : [];
+    const unitMetaById = new Map(unitMetaRows.map((u) => [u.id, u]));
+
     const txResult = await prisma.$transaction(async (tx) => {
       // Serializes concurrent session builds for this user so two requests can't
       // both spend the same remaining daily questions.
@@ -841,18 +771,21 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
       let selected: CandidateRow[] = [];
       for (const question of shuffled) {
         if (selected.length >= effectiveSize) break;
-        const isCovered = Boolean(
-          needEntitlementMeta &&
-            entitlements &&
-            question.unit &&
-            isQuestionEntitled(entitlements, {
-              yearId: question.unit.module.yearId,
-              yearLabel: question.unit.module.year.label,
-              moduleId: question.unit.moduleId,
-              facultyId: question.unit.module.year.facultyId,
-              sittingLabel: question.sittingLabel,
-            })
-        );
+        const unitMeta = question.unitId ? unitMetaById.get(question.unitId) : undefined;
+        const yearLabelMeta = unitMeta?.module.year.label ?? null;
+        const facultyIdMeta = unitMeta?.module.year.facultyId ?? null;
+        const isCovered =
+          Boolean(premiumScope?.allResidanatFaculties && yearLabelMeta === "Résidanat") ||
+          isQuestionExemptFromDailyLimit(
+            {
+              yearLabel: yearLabelMeta,
+              facultyId: facultyIdMeta,
+              examYear: question.examYear ?? null,
+              sittingLabel: question.sittingLabel ?? null,
+              category: question.category ?? null,
+            },
+            packAccess
+          );
         if (isCovered) {
           selected.push(question);
         } else if (remaining > 0) {

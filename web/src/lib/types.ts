@@ -106,6 +106,8 @@ export interface PackSummary {
   packKey: string;
   kind: "annales" | "externat" | "residanat";
   isFree: boolean;
+  access?: "free" | "unlocked" | "limited";
+  unlockedFacultyName?: string | null;
   yearLabel: string;
   yearNumber: number | null;
   facultyId: string | null;
@@ -472,7 +474,19 @@ export type EntitlementGrant =
       kind: "residanat_all";
     };
 
+export interface PackAccess {
+  kind: "externat" | "residanat";
+  packKey: string;
+  yearNumber: number | null;
+  yearLabel: string;
+  facultyId: string;
+  facultySlug: string;
+  facultyName: string;
+  sittingFaculty: string;
+}
+
 export interface Entitlements {
+  freeAnnalesUnlimited?: boolean;
   premium: {
     planName: string;
     currentPeriodEnd: string;
@@ -480,6 +494,7 @@ export interface Entitlements {
     faculty: string | null;
     yearId: string | null;
     year: string | null;
+    packAccess?: PackAccess | null;
     unrestricted?: boolean;
     allResidanatFaculties?: boolean;
   } | null;
