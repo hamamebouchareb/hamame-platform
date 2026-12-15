@@ -1,8 +1,11 @@
 import { NextFunction, Request, Response, Router } from "express";
 import { Prisma } from "@prisma/client";
+import { randomUUID } from "crypto";
 import { z } from "zod";
-import { optionalAuth } from "../middleware/auth";
-import { validateQuery } from "../middleware/validate";
+import { optionalAuth, requireAuth } from "../middleware/auth";
+import { validateBody, validateParams, validateQuery } from "../middleware/validate";
+import { limitWalletActions } from "../middleware/rateLimit";
+import { uuidParam } from "../lib/common-schemas";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import {
@@ -14,11 +17,67 @@ import { resolveDailyQuestionPolicy, resolvePremiumScope } from "../lib/entitlem
 import {
   facultyShortName,
   loadPackConfigsMap,
-  resolveEffectiveOfferPrice,
+  normalizeYearScope,
   resolvePackConfig,
   SITTING_FACULTY_TO_SLUG,
   SLUG_TO_SITTING_FACULTY,
 } from "../lib/pack-scope";
+import {
+  buildPackPricing,
+  computePackQuote,
+  ensureUserReferralCode,
+  generateOrderRef,
+  loadPricingSettings,
+  resolvePackTarget,
+  type PackDuration,
+} from "../lib/pack-pricing";
+import { approvePackOrder, grantStrictPackSubscriptionTx } from "../lib/pack-orders";
+import {
+  createChargilyCheckout,
+  getChargilyCheckout,
+  isChargilyConfigured,
+} from "../lib/chargily";
+import {
+  isReceiptStorageConfigured,
+  RECEIPT_MAX_BYTES,
+  sniffReceiptMime,
+  uploadReceipt,
+} from "../lib/receipt-storage";
+import { createNotificationBestEffort } from "./notifications.routes";
+
+function envValue(name: string): string | null {
+  const value = process.env[name]?.trim();
+  return value ? value : null;
+}
+
+function getPackPaymentMethods() {
+  const ccpAccount = envValue("WALLET_CCP_ACCOUNT");
+  const ccpKey = envValue("WALLET_CCP_KEY");
+  const rip = envValue("WALLET_RIP");
+  const beneficiary = envValue("WALLET_BENEFICIARY_NAME");
+  return {
+    online: isChargilyConfigured(),
+    baridimob: {
+      enabled: true,
+      rip: rip ?? "00799999000000000000",
+      beneficiary: beneficiary ?? "Hamame Education",
+      isConfigured: Boolean(rip),
+    },
+    ccp: {
+      enabled: true,
+      account: ccpAccount ?? "00000000",
+      key: ccpKey ?? "00",
+      beneficiary: beneficiary ?? "Hamame Education",
+      isConfigured: Boolean(ccpAccount),
+    },
+    activationCode: { enabled: true },
+    receiptUpload: isReceiptStorageConfigured(),
+  };
+}
+
+function frontendUrl(): string {
+  return (process.env.FRONTEND_URL?.trim() || "http://localhost:3001").replace(/\/+$/, "");
+}
 
 const router = Router();
 
@@ -732,17 +791,14 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
     const premiumScope = userId ? await resolvePremiumScope(prisma, userId) : null;
     const dailyPolicy = userId ? await resolveDailyQuestionPolicy(prisma, userId) : null;
     const configsMap = await loadPackConfigsMap(prisma);
-    const activeOffers = await prisma.premiumOffer.findMany({
-      where: { isActive: true },
-      select: { durationDays: true, priceJetons: true },
-      orderBy: { priceJetons: "asc" },
-    });
+    const pricingSettings = await loadPricingSettings(prisma);
     const packAccess = premiumScope?.packAccess ?? null;
     const isUnrestricted = Boolean(premiumScope?.unrestricted || dailyPolicy?.isUnlimited);
     const selectedFacObj = catalog.selectedFaculty
       ? catalog.faculties.find((f) => f.slug === catalog.selectedFaculty) ?? null
       : null;
 
+    const now = new Date();
     const packs = catalog.packs
       .map((base) => {
         const facSlugForCfg = base.kind === "externat" ? selectedFacObj?.slug ?? null : null;
@@ -779,19 +835,15 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
           }
         }
 
-        let startingPriceJetons: number | null = null;
-        if (access === "locked" && activeOffers.length > 0) {
-          startingPriceJetons = Math.min(
-            ...activeOffers.map((o) => resolveEffectiveOfferPrice(o, cfg).priceJetons)
-          );
-        }
+        const pricing = buildPackPricing(base.packKey, cfg, now);
 
         return {
           ...base,
           isFree,
+          accessMode: cfg.accessMode,
           access,
           unlockedFacultyName,
-          startingPriceJetons,
+          pricing,
           progress: buildProgress(base.totalQuestions, p?.resolved ?? 0, p?.gradable ?? 0, p?.correct ?? 0),
         };
       })
@@ -800,6 +852,7 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
     res.status(200).json({
       faculties: catalog.faculties,
       selectedFaculty: catalog.selectedFaculty,
+      pricingSettings,
       packs,
     });
   } catch (err) {
@@ -1425,12 +1478,17 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
             .filter((p) => p.total > 0)
         : undefined;
 
+    const pricing = buildPackPricing(scope.packKey, resolvedCfg);
+    const pricingSettings = await loadPricingSettings(prisma);
+
     res.status(200).json({
       pack: {
         ...scope,
         isFree,
+        accessMode: resolvedCfg.accessMode,
         access,
         lockedToSittingFaculty,
+        pricing,
         tab: effectiveTab,
         totalQuestions: detailBase.totalQuestions,
         progress: buildProgress(detailBase.totalQuestions, packResolved, packGradable, packCorrect),
@@ -1441,12 +1499,417 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
         modules,
         ...(programPillars ? { programPillars } : {}),
       },
+      pricingSettings,
+      paymentMethods: getPackPaymentMethods(),
     });
   } catch (err) {
     next(err);
   }
 }
 
+// ---------------------------------------------------------------------------
+// Student Pack Orders & Checkout (DA / DZD Single Source of Truth)
+// ---------------------------------------------------------------------------
+
+// GET /api/packs/orders/me — caller's pack orders + personal referralCode + settings
+async function listMyPackOrders(req: Request, res: Response, next: NextFunction) {
+  try {
+    const userId = req.auth!.userId;
+    const referralCode = await ensureUserReferralCode(prisma, userId);
+    const pricingSettings = await loadPricingSettings(prisma);
+
+    const rows = await prisma.packOrder.findMany({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+      take: 30,
+      include: {
+        faculty: { select: { name: true, slug: true } },
+        year: { select: { label: true } },
+        promoCode: { select: { code: true } },
+      },
+    });
+
+    const referralCount = await prisma.packOrder.count({
+      where: { referralUserId: userId, status: "approved", referralRewardedAt: { not: null } },
+    });
+
+    res.status(200).json({
+      referralCode,
+      referralStats: {
+        rewardedCount: referralCount,
+      },
+      pricingSettings,
+      orders: rows.map((o) => ({
+        id: o.id,
+        orderRef: o.orderRef,
+        packSlug: o.packSlug,
+        facultyName: o.faculty?.name ?? null,
+        facultySlug: o.faculty?.slug ?? null,
+        yearLabel: o.year?.label ?? null,
+        duration: o.duration,
+        paymentMethod: o.paymentMethod,
+        originalPriceDzd: o.originalPriceDzd,
+        discountDzd: o.discountDzd,
+        finalPriceDzd: o.finalPriceDzd,
+        discountReason: o.discountReason,
+        promoCode: o.promoCode?.code ?? null,
+        groupMemberEmails: Array.isArray(o.groupMemberEmails) ? o.groupMemberEmails : null,
+        status: o.status,
+        decisionNote: o.decisionNote,
+        createdAt: o.createdAt,
+        approvedAt: o.approvedAt,
+        rejectedAt: o.rejectedAt,
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// POST /api/packs/orders/:orderId/confirm — confirm Chargily online payment on return
+async function confirmPackOrder(req: Request, res: Response, next: NextFunction) {
+  try {
+    const userId = req.auth!.userId;
+    const { orderId } = req.params as { orderId: string };
+    const order = await prisma.packOrder.findUnique({ where: { id: orderId } });
+    if (!order || order.userId !== userId) {
+      throw new ApiError(404, "ORDER_NOT_FOUND", "Commande introuvable.");
+    }
+    if (order.status === "pending" && order.providerCheckoutId && isChargilyConfigured()) {
+      const checkout = await getChargilyCheckout(order.providerCheckoutId);
+      if (checkout.status === "paid") {
+        const result = await approvePackOrder(prisma, {
+          orderId: order.id,
+          deciderId: null,
+          decisionNote: "Paid via Chargily (Edahabia/CIB)",
+        });
+        return res.status(200).json({ order: result.order });
+      }
+    }
+    res.status(200).json({ order });
+  } catch (err) {
+    next(err);
+  }
+}
+
+const packQuoteBodySchema = z.object({
+  duration: z.enum(["1m", "3m", "1y"]),
+  facultySlug: z.string().trim().min(1).max(60).optional(),
+  promoCode: z.string().trim().max(64).optional(),
+  groupMemberEmails: z.array(z.string().trim().email().max(160)).max(25).optional(),
+});
+
+// POST /api/packs/:packKey/quote — single server-side DA pricing calculator
+async function quotePack(req: Request, res: Response, next: NextFunction) {
+  try {
+    const userId = req.auth!.userId;
+    const packKey = String(req.params.packKey ?? "");
+    const scope = await resolvePackScope(packKey);
+    const body = req.body as z.infer<typeof packQuoteBodySchema>;
+
+    const configsMap = await loadPackConfigsMap(prisma);
+    const facSlugForCfg = scope.kind === "externat" ? body.facultySlug ?? null : null;
+    const cfg = resolvePackConfig(configsMap, scope.packKey, facSlugForCfg);
+
+    const quote = await computePackQuote(prisma, {
+      buyerUserId: userId,
+      packSlug: scope.packKey,
+      cfg,
+      duration: body.duration as PackDuration,
+      promoCode: body.promoCode,
+      groupMemberEmails: body.groupMemberEmails,
+    });
+
+    res.status(200).json({ quote });
+  } catch (err) {
+    next(err);
+  }
+}
+
+const createPackOrderBodySchema = z.object({
+  duration: z.enum(["1m", "3m", "1y"]),
+  facultySlug: z.string().trim().min(1).max(60).optional(),
+  paymentMethod: z.enum(["baridimob", "ccp", "edahabia_cib", "activation_code"]),
+  promoCode: z.string().trim().max(64).optional(),
+  groupMemberEmails: z.array(z.string().trim().email().max(160)).max(25).optional(),
+  receiptBase64: z.string().min(16).max(Math.ceil((RECEIPT_MAX_BYTES * 4) / 3) + 64).optional(),
+  activationCode: z.string().trim().min(1).max(64).optional(),
+});
+
+// POST /api/packs/:packKey/orders — create a DA PackOrder (or redeem activation code for instant unlock)
+async function createPackOrder(req: Request, res: Response, next: NextFunction) {
+  try {
+    const userId = req.auth!.userId;
+    const packKey = String(req.params.packKey ?? "");
+    const scope = await resolvePackScope(packKey);
+    const body = req.body as z.infer<typeof createPackOrderBodySchema>;
+
+    const configsMap = await loadPackConfigsMap(prisma);
+    const facSlugForCfg = scope.kind === "externat" ? body.facultySlug ?? null : scope.facultySlug;
+    const cfg = resolvePackConfig(configsMap, scope.packKey, facSlugForCfg);
+
+    if (cfg.accessMode === "free") {
+      throw new ApiError(400, "PACK_ALREADY_FREE", "Ce pack est déjà gratuit et débloqué.");
+    }
+    if (cfg.accessMode === "hidden") {
+      throw new ApiError(404, "PACK_NOT_FOUND", "Ce pack n'est pas disponible.");
+    }
+
+    // Activation Code path: validate, redeem atomically, and record an approved PackOrder for Step 3 confirmation
+    if (body.paymentMethod === "activation_code") {
+      const rawCode = body.activationCode?.trim().toUpperCase();
+      if (!rawCode) {
+        throw new ApiError(400, "ACTIVATION_CODE_REQUIRED", "Veuillez saisir votre code d'activation.");
+      }
+
+      const activationCode = await prisma.activationCode.findUnique({
+        where: { code: rawCode },
+        include: { faculty: { select: { id: true, name: true, slug: true } }, year: { select: { id: true, label: true } } },
+      });
+      if (!activationCode) {
+        throw new ApiError(404, "ACTIVATION_CODE_NOT_FOUND", "Code d'activation introuvable.");
+      }
+      if (activationCode.faculty.slug === "medicine" || normalizeYearScope(activationCode.year.label) === null) {
+        throw new ApiError(400, "INVALID_YEAR_FOR_PREMIUM", "Ce code d'activation ne cible pas un pack valide.");
+      }
+      if (activationCode.status === "redeemed") {
+        throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "Ce code d'activation a déjà été utilisé.");
+      }
+      const now = new Date();
+      if (activationCode.expiresAt && activationCode.expiresAt < now) {
+        throw new ApiError(409, "ACTIVATION_CODE_EXPIRED", "Ce code d'activation a expiré.");
+      }
+      if (activationCode.status === "revoked") {
+        throw new ApiError(409, "ACTIVATION_CODE_REVOKED", "Ce code d'activation a été révoqué.");
+      }
+
+      const premiumPlan = await prisma.plan.findFirst({ where: { name: "premium", isActive: true } });
+      if (!premiumPlan) {
+        throw new ApiError(500, "PREMIUM_PLAN_MISSING", "No active premium plan is configured.");
+      }
+
+      const orderRef = generateOrderRef();
+      const result = await prisma.$transaction(
+        async (tx) => {
+          const claimed = await tx.activationCode.updateMany({
+            where: { id: activationCode.id, status: "active" },
+            data: { status: "redeemed", redeemedBy: userId, redeemedAt: now },
+          });
+          if (claimed.count !== 1) {
+            throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "Ce code d'activation a déjà été utilisé.");
+          }
+
+          const subscription = await grantStrictPackSubscriptionTx(tx, {
+            userId,
+            premiumPlanId: premiumPlan.id,
+            facultyId: activationCode.facultyId,
+            yearId: activationCode.yearId,
+            duration: "1m",
+            amountDzd: 0,
+            method: "activation_code",
+            externalRef: `pack_order:${orderRef}`,
+            now,
+          });
+
+          const order = await tx.packOrder.create({
+            data: {
+              orderRef,
+              userId,
+              packSlug: scope.packKey,
+              facultyId: activationCode.facultyId,
+              yearId: activationCode.yearId,
+              duration: "1m",
+              paymentMethod: "activation_code",
+              originalPriceDzd: 0,
+              discountDzd: 0,
+              finalPriceDzd: 0,
+              discountReason: null,
+              status: "approved",
+              approvedAt: now,
+            },
+          });
+
+          return { order, subscription };
+        },
+        { maxWait: 10000, timeout: 20000 }
+      );
+
+      await createNotificationBestEffort({
+        userId,
+        category: "prix",
+        title: "Pack activé !",
+        body: `Votre pack ${activationCode.faculty.name} — ${activationCode.year.label} est actif jusqu'au ${result.subscription.currentPeriodEnd.toLocaleDateString("fr-FR")}.`,
+      });
+
+      return res.status(201).json({
+        order: {
+          ...result.order,
+          facultyName: activationCode.faculty.name,
+          yearLabel: activationCode.year.label,
+          currentPeriodEnd: result.subscription.currentPeriodEnd,
+        },
+      });
+    }
+
+    // Server-side quote recomputation (never trust client prices)
+    const quote = await computePackQuote(prisma, {
+      buyerUserId: userId,
+      packSlug: scope.packKey,
+      cfg,
+      duration: body.duration as PackDuration,
+      promoCode: body.promoCode,
+      groupMemberEmails: body.groupMemberEmails,
+    });
+
+    // Resolve strict (facultyId, yearId) target for the pack
+    const target = await resolvePackTarget(prisma, scope.packKey, facSlugForCfg);
+
+    const groupMemberIds = quote.group ? quote.group.members.map((m) => m.userId) : undefined;
+    const groupMemberEmails = quote.group
+      ? quote.group.members.map((m) => ({
+          userId: m.userId,
+          email: m.email,
+          fullName: m.fullName,
+          isLeader: m.isLeader,
+        }))
+      : undefined;
+
+    // Edahabia / CIB (Chargily online payment)
+    if (body.paymentMethod === "edahabia_cib") {
+      if (!isChargilyConfigured()) {
+        throw new ApiError(
+          503,
+          "ONLINE_PAYMENT_NOT_CONFIGURED",
+          "Le paiement en ligne Edahabia / CIB n'est pas encore configuré sur cet environnement."
+        );
+      }
+      const orderRef = generateOrderRef();
+      const order = await prisma.packOrder.create({
+        data: {
+          orderRef,
+          userId,
+          packSlug: scope.packKey,
+          facultyId: target.facultyId,
+          yearId: target.yearId,
+          duration: quote.duration,
+          paymentMethod: "edahabia_cib",
+          originalPriceDzd: quote.originalPriceDzd,
+          discountDzd: quote.discountDzd,
+          finalPriceDzd: quote.finalPriceDzd,
+          discountReason: quote.discountReason,
+          promoCodeId: quote.promoCodeId,
+          referralUserId: quote.referralUserId,
+          groupMemberIds: groupMemberIds ?? Prisma.JsonNull,
+          groupMemberEmails: groupMemberEmails ?? Prisma.JsonNull,
+          status: "pending",
+        },
+      });
+
+      const userLang = await prisma.user.findUnique({ where: { id: userId }, select: { uiLanguage: true } });
+      const returnUrl = `${frontendUrl()}/qcm/packs/${encodeURIComponent(scope.packKey)}/acheter?orderId=${order.id}`;
+      try {
+        const checkout = await createChargilyCheckout({
+          amountDzd: quote.finalPriceDzd,
+          successUrl: returnUrl,
+          failureUrl: returnUrl,
+          webhookUrl: envValue("CHARGILY_WEBHOOK_URL"),
+          locale: userLang?.uiLanguage === "en" ? "en" : "fr",
+          description: `Hamame Pack ${scope.packKey} (${quote.duration})`,
+          orderId: order.id,
+        });
+        await prisma.packOrder.update({
+          where: { id: order.id },
+          data: {
+            providerCheckoutId: checkout.id,
+            checkoutUrl: checkout.checkout_url ?? null,
+          },
+        });
+        return res.status(201).json({
+          order: {
+            ...order,
+            checkoutUrl: checkout.checkout_url ?? null,
+            facultyName: target.facultyName,
+            yearLabel: target.yearLabel,
+          },
+          checkoutUrl: checkout.checkout_url ?? null,
+        });
+      } catch (err) {
+        await prisma.packOrder.update({ where: { id: order.id }, data: { status: "rejected", decisionNote: "Provider error" } });
+        throw new ApiError(502, "PAYMENT_PROVIDER_ERROR", "Le prestataire de paiement est temporairement indisponible.");
+      }
+    }
+
+    // BaridiMob / CCP manual transfer with optional/uploaded receipt
+    let receiptUrl: string | null = null;
+    let receiptMime: string | null = null;
+    if (body.receiptBase64) {
+      const base64 = body.receiptBase64.replace(/^data:[^;]+;base64,/, "");
+      const bytes = Buffer.from(base64, "base64");
+      if (bytes.length === 0 || bytes.length > RECEIPT_MAX_BYTES) {
+        throw new ApiError(400, "RECEIPT_INVALID", "Le reçu doit être une image de 10 Mo maximum.");
+      }
+      const mime = sniffReceiptMime(bytes);
+      if (!mime) {
+        throw new ApiError(400, "RECEIPT_INVALID", "Formats acceptés : JPG, PNG ou WebP.");
+      }
+      receiptMime = mime;
+      const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
+      const storagePath = `pack-orders/${userId}/${randomUUID()}.${ext}`;
+      if (isReceiptStorageConfigured()) {
+        try {
+          await uploadReceipt(storagePath, bytes, mime);
+          receiptUrl = storagePath;
+        } catch (err) {
+          console.error("[pack-orders] receipt upload failed:", err instanceof Error ? err.message : err);
+          throw new ApiError(502, "RECEIPT_UPLOAD_FAILED", "Impossible d'enregistrer le reçu. Veuillez réessayer.");
+        }
+      } else {
+        // Local/dev fallback when Supabase Storage service key is unset
+        receiptUrl = `inline-receipt:${storagePath}`;
+      }
+    }
+
+    const orderRef = generateOrderRef();
+    const order = await prisma.packOrder.create({
+      data: {
+        orderRef,
+        userId,
+        packSlug: scope.packKey,
+        facultyId: target.facultyId,
+        yearId: target.yearId,
+        duration: quote.duration,
+        paymentMethod: body.paymentMethod,
+        originalPriceDzd: quote.originalPriceDzd,
+        discountDzd: quote.discountDzd,
+        finalPriceDzd: quote.finalPriceDzd,
+        discountReason: quote.discountReason,
+        promoCodeId: quote.promoCodeId,
+        referralUserId: quote.referralUserId,
+        groupMemberIds: groupMemberIds ?? Prisma.JsonNull,
+        groupMemberEmails: groupMemberEmails ?? Prisma.JsonNull,
+        receiptUrl,
+        receiptMime,
+        status: "pending",
+      },
+    });
+
+    res.status(201).json({
+      order: {
+        ...order,
+        facultyName: target.facultyName,
+        yearLabel: target.yearLabel,
+        appliedLabel: quote.appliedLabel,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get("/orders/me", requireAuth, listMyPackOrders);
+router.post("/orders/:orderId/confirm", requireAuth, validateParams(uuidParam("orderId")), confirmPackOrder);
+router.post("/:packKey/quote", requireAuth, validateBody(packQuoteBodySchema), quotePack);
+router.post("/:packKey/orders", requireAuth, limitWalletActions, validateBody(createPackOrderBodySchema), createPackOrder);
 router.get("/:packKey", optionalAuth, validateQuery(packDetailQuerySchema), getPackDetail);
 
 export default router;

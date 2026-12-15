@@ -356,19 +356,14 @@ export default function PackDetailClient({
   }, [packAccess, entitlements.data, t]);
 
   const upgradeHref = useMemo(() => {
-    const targetFacultyId = pack?.facultyId ?? myFaculty?.facultyId ?? null;
-    const targetYearLabel =
-      pack?.kind === "residanat"
-        ? "Résidanat"
-        : pack?.kind === "externat" && pack.yearLabel
-          ? pack.yearLabel
-          : null;
-    const params = new URLSearchParams();
-    if (targetFacultyId) params.set("facultyId", targetFacultyId);
-    if (targetYearLabel) params.set("yearLabel", targetYearLabel);
-    const qs = params.toString();
-    return qs ? `/subscription?${qs}` : "/subscription";
-  }, [pack, myFaculty]);
+    const slug = pack?.packKey ?? packKey;
+    const facSlug =
+      pack?.kind === "externat"
+        ? (initialFacultySlug ?? myFaculty?.slug ?? null)
+        : null;
+    const qs = facSlug ? `?faculty=${encodeURIComponent(facSlug)}` : "";
+    return `/qcm/packs/${encodeURIComponent(slug)}/acheter${qs}`;
+  }, [pack, packKey, initialFacultySlug, myFaculty]);
 
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
@@ -742,9 +737,10 @@ export default function PackDetailClient({
                 <div className="flex flex-wrap gap-2">
                   <Link
                     href={upgradeHref}
+                    data-pack-detail-buy-cta
                     className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill bg-accent-qcm px-5 text-meta font-semibold text-white transition hover:opacity-95"
                   >
-                    {t("offers.ctaPremium")}
+                    {t("packs.buyPack")}
                   </Link>
                   <Link
                     href="/qcm/packs/annales-national"

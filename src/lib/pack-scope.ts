@@ -8,16 +8,16 @@ export type PackAccessMode = "free" | "premium" | "hidden";
 export interface PackConfigRow {
   configKey: string;
   accessMode: PackAccessMode;
-  priceMonthlyJetons: number | null;
-  priceSemesterJetons: number | null;
-  priceAnnualJetons: number | null;
+  price1MonthDzd: number | null;
+  price3MonthsDzd: number | null;
+  price1YearDzd: number | null;
 }
 
 export interface ResolvedPackConfig {
   accessMode: PackAccessMode;
-  priceMonthlyJetons: number | null;
-  priceSemesterJetons: number | null;
-  priceAnnualJetons: number | null;
+  price1MonthDzd: number | null;
+  price3MonthsDzd: number | null;
+  price1YearDzd: number | null;
   isCustomized: boolean;
 }
 
@@ -196,9 +196,9 @@ export async function loadPackConfigsMap(client: PackConfigClient): Promise<Map<
     select: {
       configKey: true,
       accessMode: true,
-      priceMonthlyJetons: true,
-      priceSemesterJetons: true,
-      priceAnnualJetons: true,
+      price1MonthDzd: true,
+      price3MonthsDzd: true,
+      price1YearDzd: true,
     },
   });
   const map = new Map<string, PackConfigRow>();
@@ -206,9 +206,9 @@ export async function loadPackConfigsMap(client: PackConfigClient): Promise<Map<
     map.set(r.configKey, {
       configKey: r.configKey,
       accessMode: normalizeAccessMode(r.accessMode, defaultAccessModeForPackKey(r.configKey)),
-      priceMonthlyJetons: r.priceMonthlyJetons ?? null,
-      priceSemesterJetons: r.priceSemesterJetons ?? null,
-      priceAnnualJetons: r.priceAnnualJetons ?? null,
+      price1MonthDzd: r.price1MonthDzd ?? null,
+      price3MonthsDzd: r.price3MonthsDzd ?? null,
+      price1YearDzd: r.price1YearDzd ?? null,
     });
   }
   packConfigCache = { expiresAt: now + PACK_CONFIG_CACHE_TTL_MS, map };
@@ -236,9 +236,9 @@ export function resolvePackConfig(
     const packLevel = configsMap.get(packKey);
     return {
       accessMode: specific?.accessMode ?? packLevel?.accessMode ?? defaultMode,
-      priceMonthlyJetons: specific?.priceMonthlyJetons ?? packLevel?.priceMonthlyJetons ?? null,
-      priceSemesterJetons: specific?.priceSemesterJetons ?? packLevel?.priceSemesterJetons ?? null,
-      priceAnnualJetons: specific?.priceAnnualJetons ?? packLevel?.priceAnnualJetons ?? null,
+      price1MonthDzd: specific?.price1MonthDzd ?? packLevel?.price1MonthDzd ?? null,
+      price3MonthsDzd: specific?.price3MonthsDzd ?? packLevel?.price3MonthsDzd ?? null,
+      price1YearDzd: specific?.price1YearDzd ?? packLevel?.price1YearDzd ?? null,
       isCustomized: Boolean(specific || packLevel),
     };
   }
@@ -246,55 +246,11 @@ export function resolvePackConfig(
   const exact = configsMap.get(packKey);
   return {
     accessMode: exact?.accessMode ?? defaultMode,
-    priceMonthlyJetons: exact?.priceMonthlyJetons ?? null,
-    priceSemesterJetons: exact?.priceSemesterJetons ?? null,
-    priceAnnualJetons: exact?.priceAnnualJetons ?? null,
+    price1MonthDzd: exact?.price1MonthDzd ?? null,
+    price3MonthsDzd: exact?.price3MonthsDzd ?? null,
+    price1YearDzd: exact?.price1YearDzd ?? null,
     isCustomized: Boolean(exact),
   };
-}
-
-export type OfferDurationTier = "monthly" | "semester" | "annual";
-
-export function offerTierForDuration(durationDays: number): OfferDurationTier {
-  if (durationDays <= 45) return "monthly";
-  if (durationDays <= 200) return "semester";
-  return "annual";
-}
-
-export function resolveEffectiveOfferPrice(
-  offer: { durationDays: number; priceJetons: number },
-  packConfig: Pick<ResolvedPackConfig, "priceMonthlyJetons" | "priceSemesterJetons" | "priceAnnualJetons"> | null
-): { priceJetons: number; isCustomPrice: boolean } {
-  if (!packConfig) return { priceJetons: offer.priceJetons, isCustomPrice: false };
-  const tier = offerTierForDuration(offer.durationDays);
-  const override =
-    tier === "monthly"
-      ? packConfig.priceMonthlyJetons
-      : tier === "semester"
-        ? packConfig.priceSemesterJetons
-        : packConfig.priceAnnualJetons;
-  if (override !== null && override !== undefined) {
-    return { priceJetons: override, isCustomPrice: true };
-  }
-  return { priceJetons: offer.priceJetons, isCustomPrice: false };
-}
-
-export function resolveEffectiveOfferPrices<
-  T extends { durationDays: number; priceJetons: number }
->(
-  offers: T[],
-  packConfig: Pick<ResolvedPackConfig, "priceMonthlyJetons" | "priceSemesterJetons" | "priceAnnualJetons"> | null,
-  dzdPerJeton: number
-): Array<T & { priceJetons: number; priceDzd: number; isCustomPrice: boolean }> {
-  return offers.map((offer) => {
-    const { priceJetons, isCustomPrice } = resolveEffectiveOfferPrice(offer, packConfig);
-    return {
-      ...offer,
-      priceJetons,
-      priceDzd: priceJetons * dzdPerJeton,
-      isCustomPrice,
-    };
-  });
 }
 
 /**

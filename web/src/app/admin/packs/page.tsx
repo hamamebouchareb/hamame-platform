@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { useApiResource } from "@/lib/useApiResource";
@@ -14,11 +14,14 @@ import {
   Input,
   LoadingSkeleton,
   PageShell,
+  Select,
   useToast,
 } from "@/components";
+import type { PackQuoteMember, PricingSettings } from "@/lib/types";
 
 type PackAccessMode = "free" | "premium" | "hidden";
 type PackGroup = "annales" | "externat" | "residanat";
+type AdminTab = "packs" | "settings" | "promos" | "orders";
 
 interface AdminPackRow {
   configKey: string;
@@ -30,9 +33,12 @@ interface AdminPackRow {
   isFacultyOverride: boolean;
   defaultAccessMode: "free" | "premium";
   accessMode: PackAccessMode;
-  priceMonthlyJetons: number | null;
-  priceSemesterJetons: number | null;
-  priceAnnualJetons: number | null;
+  price1MonthDzd: number | null;
+  price3MonthsDzd: number | null;
+  price1YearDzd: number | null;
+  defaultPrice1MonthDzd: number;
+  defaultPrice3MonthsDzd: number;
+  defaultPrice1YearDzd: number;
   isCustomized: boolean;
   questionCount: number;
   updatedAt: string | null;
@@ -40,19 +46,61 @@ interface AdminPackRow {
 
 interface AdminPacksResponse {
   defaultPrices: {
-    monthly: number | null;
-    semester: number | null;
-    annual: number | null;
-    dzdPerJeton: number;
+    externat: { "1m": number; "3m": number; "1y": number };
+    residanat: { "1m": number; "3m": number; "1y": number };
+    annales: { "1m": number; "3m": number; "1y": number };
   };
+  pricingSettings: PricingSettings;
   packs: AdminPackRow[];
+}
+
+interface AdminPromoRow {
+  id: string;
+  code: string;
+  type: "percent" | "fixed_dzd";
+  value: number;
+  isActive: boolean;
+  expiresAt: string | null;
+  maxUses: number | null;
+  usedCount: number;
+  onePerUser: boolean;
+  allowedPackSlugs: string[] | null;
+  allowedDurations: string[] | null;
+  createdAt: string;
+}
+
+interface AdminOrderRow {
+  id: string;
+  orderRef: string;
+  userId: string;
+  userName: string | null;
+  userEmail: string | null;
+  packSlug: string;
+  facultyName: string | null;
+  yearLabel: string | null;
+  duration: string;
+  paymentMethod: string;
+  originalPriceDzd: number;
+  discountDzd: number;
+  finalPriceDzd: number;
+  discountReason: string | null;
+  promoCode: string | null;
+  referralCode: string | null;
+  referrerName: string | null;
+  groupMemberEmails: PackQuoteMember[] | null;
+  hasReceipt: boolean;
+  status: "pending" | "approved" | "rejected";
+  decisionNote: string | null;
+  decidedBy: string | null;
+  createdAt: string;
+  approvedAt: string | null;
 }
 
 interface DraftRow {
   accessMode: PackAccessMode;
-  monthly: string;
-  semester: string;
-  annual: string;
+  p1m: string;
+  p3m: string;
+  p1y: string;
 }
 
 function isAdminRole(roles: string[] | undefined): boolean {
@@ -60,11 +108,11 @@ function isAdminRole(roles: string[] | undefined): boolean {
   return roles.includes("admin") || roles.includes("super_admin");
 }
 
-function parseOptionalInt(raw: string): number | null | "invalid" {
+function parseOptionalDzd(raw: string): number | null | "invalid" {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const n = Number(trimmed);
-  if (!Number.isInteger(n) || n < 1 || n > 100_000) return "invalid";
+  if (!Number.isInteger(n) || n < 0 || n > 500_000) return "invalid";
   return n;
 }
 
@@ -75,10 +123,12 @@ export default function AdminPacksPage() {
   const canFetch = isHydrated && !!user;
   const allowed = isAdminRole(user?.roles);
 
+  const [tab, setTab] = useState<AdminTab>("packs");
+
+  // 1. Packs & DA Prices
   const { data, error, isLoading, refetch } = useApiResource<AdminPacksResponse>(
     canFetch && allowed ? "/admin/packs" : null
   );
-
   const [search, setSearch] = useState("");
   const [groupFilter, setGroupFilter] = useState<"all" | PackGroup>("all");
   const [showExternatFaculties, setShowExternatFaculties] = useState(false);
@@ -86,19 +136,52 @@ export default function AdminPacksPage() {
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [savedKeys, setSavedKeys] = useState<Record<string, boolean>>({});
 
+  // 2. Group & Referral Settings
+  const [settingsDraft, setSettingsDraft] = useState<PricingSettings>({
+    groupEnabled: true,
+    groupMinSize: 4,
+    groupDiscountPercent: 20,
+    referralEnabled: true,
+    referralDiscountPercent: 10,
+    referralRewardDays: 15,
+    referralRewardAiCredits: 20,
+  });
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // 3. Promos CRUD
+  const promosRes = useApiResource<{ promos: AdminPromoRow[] }>(
+    canFetch && allowed ? "/admin/promos" : null
+  );
+  const [newCode, setNewCode] = useState("");
+  const [newType, setNewType] = useState<"percent" | "fixed_dzd">("percent");
+  const [newValue, setNewValue] = useState("15");
+  const [newMaxUses, setNewMaxUses] = useState("");
+  const [newOnePerUser, setNewOnePerUser] = useState(true);
+  const [promoBusy, setPromoBusy] = useState(false);
+
+  // 4. Orders Approval
+  const [orderStatusFilter, setOrderStatusFilter] = useState<"pending" | "approved" | "rejected">("pending");
+  const ordersRes = useApiResource<{ orders: AdminOrderRow[] }>(
+    canFetch && allowed ? `/admin/orders?status=${orderStatusFilter}` : null
+  );
+  const [decidingOrderId, setDecidingOrderId] = useState<string | null>(null);
+
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    if (!data?.packs) return;
+    if (!data) return;
     const next: Record<string, DraftRow> = {};
     for (const p of data.packs) {
       next[p.configKey] = {
         accessMode: p.accessMode,
-        monthly: p.priceMonthlyJetons !== null ? String(p.priceMonthlyJetons) : "",
-        semester: p.priceSemesterJetons !== null ? String(p.priceSemesterJetons) : "",
-        annual: p.priceAnnualJetons !== null ? String(p.priceAnnualJetons) : "",
+        p1m: p.price1MonthDzd !== null ? String(p.price1MonthDzd) : "",
+        p3m: p.price3MonthsDzd !== null ? String(p.price3MonthsDzd) : "",
+        p1y: p.price1YearDzd !== null ? String(p.price1YearDzd) : "",
       };
     }
     setDrafts(next);
+    if (data.pricingSettings) {
+      setSettingsDraft(data.pricingSettings);
+    }
   }, [data]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
@@ -106,9 +189,9 @@ export default function AdminPacksPage() {
     setDrafts((prev) => {
       const current = prev[configKey] ?? {
         accessMode: "premium" as PackAccessMode,
-        monthly: "",
-        semester: "",
-        annual: "",
+        p1m: "",
+        p3m: "",
+        p1y: "",
       };
       return { ...prev, [configKey]: { ...current, ...patch } };
     });
@@ -123,10 +206,10 @@ export default function AdminPacksPage() {
   async function saveRow(row: AdminPackRow) {
     const draft = drafts[row.configKey];
     if (!draft) return;
-    const monthly = parseOptionalInt(draft.monthly);
-    const semester = parseOptionalInt(draft.semester);
-    const annual = parseOptionalInt(draft.annual);
-    if (monthly === "invalid" || semester === "invalid" || annual === "invalid") {
+    const p1m = parseOptionalDzd(draft.p1m);
+    const p3m = parseOptionalDzd(draft.p3m);
+    const p1y = parseOptionalDzd(draft.p1y);
+    if (p1m === "invalid" || p3m === "invalid" || p1y === "invalid") {
       toast.error({ title: t("adminPacks.invalidPrice") });
       return;
     }
@@ -137,9 +220,9 @@ export default function AdminPacksPage() {
         method: "PUT",
         body: JSON.stringify({
           accessMode: draft.accessMode,
-          priceMonthlyJetons: monthly,
-          priceSemesterJetons: semester,
-          priceAnnualJetons: annual,
+          price1MonthDzd: p1m,
+          price3MonthsDzd: p3m,
+          price1YearDzd: p1y,
         }),
       });
       toast.success({ title: t("adminPacks.saved", { key: row.configKey }) });
@@ -164,6 +247,107 @@ export default function AdminPacksPage() {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
     } finally {
       setSavingKey(null);
+    }
+  }
+
+  async function savePricingSettings(e: FormEvent) {
+    e.preventDefault();
+    setSavingSettings(true);
+    try {
+      await apiFetch("/admin/pricing-settings", {
+        method: "PUT",
+        body: JSON.stringify(settingsDraft),
+      });
+      toast.success({ title: t("wal.adminSaved") });
+      refetch();
+    } catch (err) {
+      toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
+    } finally {
+      setSavingSettings(false);
+    }
+  }
+
+  async function createPromo(e: FormEvent) {
+    e.preventDefault();
+    if (!newCode.trim()) return;
+    setPromoBusy(true);
+    try {
+      await apiFetch("/admin/promos", {
+        method: "POST",
+        body: JSON.stringify({
+          code: newCode.trim().toUpperCase(),
+          type: newType,
+          value: Number(newValue),
+          maxUses: newMaxUses.trim() ? Number(newMaxUses) : null,
+          onePerUser: newOnePerUser,
+          isActive: true,
+        }),
+      });
+      setNewCode("");
+      setNewMaxUses("");
+      toast.success({ title: t("wal.adminSaved") });
+      promosRes.refetch();
+    } catch (err) {
+      toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
+    } finally {
+      setPromoBusy(false);
+    }
+  }
+
+  async function togglePromoActive(promo: AdminPromoRow) {
+    setPromoBusy(true);
+    try {
+      await apiFetch(`/admin/promos/${promo.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ isActive: !promo.isActive }),
+      });
+      promosRes.refetch();
+    } catch (err) {
+      toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
+    } finally {
+      setPromoBusy(false);
+    }
+  }
+
+  async function deletePromo(promo: AdminPromoRow) {
+    setPromoBusy(true);
+    try {
+      await apiFetch(`/admin/promos/${promo.id}`, { method: "DELETE" });
+      toast.success({ title: t("wal.adminDone") });
+      promosRes.refetch();
+    } catch (err) {
+      toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
+    } finally {
+      setPromoBusy(false);
+    }
+  }
+
+  async function decideOrder(order: AdminOrderRow, action: "approve" | "reject") {
+    setDecidingOrderId(order.id);
+    try {
+      await apiFetch(`/admin/orders/${order.id}/${action}`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      toast.success({ title: t("wal.adminDone") });
+      ordersRes.refetch();
+    } catch (err) {
+      toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
+    } finally {
+      setDecidingOrderId(null);
+    }
+  }
+
+  async function viewOrderReceipt(orderId: string) {
+    try {
+      const res = await apiFetch<{ url: string | null; note?: string }>(`/admin/orders/${orderId}/receipt`);
+      if (res.url) {
+        window.open(res.url, "_blank", "noopener,noreferrer");
+      } else {
+        toast.info({ title: res.note ?? "Reçu enregistré (mode local)." });
+      }
+    } catch (err) {
+      toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
     }
   }
 
@@ -224,265 +408,635 @@ export default function AdminPacksPage() {
         />
       ) : (
         <div className="mt-section-gap flex flex-col gap-section-gap" data-admin-packs>
-          {/* Search & Group Filter Toolbar */}
-          <Card className="flex flex-col gap-4">
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <Input
-                id="admin-packs-search"
-                label={t("adminPacks.searchLabel")}
-                placeholder={t("adminPacks.searchPh")}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-              <div className="flex flex-col justify-end gap-2">
-                <span className="text-meta font-medium text-text-secondary">
-                  {t("adminPacks.groupLabel")}
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {(["all", "annales", "externat", "residanat"] as const).map((g) => {
-                    const active = groupFilter === g;
-                    const labelKey =
-                      g === "all"
-                        ? "adminPacks.filterAll"
-                        : g === "annales"
-                          ? "adminPacks.groupAnnales"
-                          : g === "externat"
-                            ? "adminPacks.groupExternat"
-                            : "adminPacks.groupResidanat";
-                    return (
-                      <button
-                        key={g}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => setGroupFilter(g)}
-                        className={cx(
-                          "min-h-touch-target rounded-pill border px-3.5 text-meta font-semibold transition",
-                          active
-                            ? "border-accent-primary bg-accent-primary text-white"
-                            : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
-                        )}
-                      >
-                        {t(labelKey)}
-                      </button>
-                    );
-                  })}
+          {/* Top 4-Tab Bar */}
+          <div role="tablist" className="flex flex-wrap gap-2">
+            {(
+              [
+                { id: "packs", label: t("adminPacks.tabPacks") },
+                { id: "settings", label: t("adminPacks.tabGroupReferral") },
+                { id: "promos", label: t("adminPacks.tabPromos") },
+                { id: "orders", label: t("adminPacks.tabOrders") },
+              ] as const
+            ).map((item) => {
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  data-admin-tab={item.id}
+                  aria-selected={active}
+                  onClick={() => setTab(item.id)}
+                  className={cx(
+                    "min-h-touch-target rounded-pill border px-4 text-meta font-semibold transition",
+                    active
+                      ? "border-accent-primary bg-accent-primary text-on-accent"
+                      : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                  )}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* TAB 1: PACKS & TARIFS (DA) */}
+          {tab === "packs" ? (
+            <>
+              <Card className="flex flex-col gap-4">
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <Input
+                    id="admin-packs-search"
+                    label={t("adminPacks.searchLabel")}
+                    placeholder={t("adminPacks.searchPh")}
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                  <div className="flex flex-col justify-end gap-2">
+                    <span className="text-meta font-medium text-text-secondary">
+                      {t("adminPacks.groupLabel")}
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {(["all", "annales", "externat", "residanat"] as const).map((g) => {
+                        const active = groupFilter === g;
+                        const labelKey =
+                          g === "all"
+                            ? "adminPacks.filterAll"
+                            : g === "annales"
+                              ? "adminPacks.groupAnnales"
+                              : g === "externat"
+                                ? "adminPacks.groupExternat"
+                                : "adminPacks.groupResidanat";
+                        return (
+                          <button
+                            key={g}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setGroupFilter(g)}
+                            className={cx(
+                              "min-h-touch-target rounded-pill border px-3.5 text-meta font-semibold transition",
+                              active
+                                ? "border-accent-primary bg-accent-primary text-white"
+                                : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                            )}
+                          >
+                            {t(labelKey)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3 text-meta text-text-secondary">
-              <label className="inline-flex cursor-pointer items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={showExternatFaculties}
-                  onChange={(e) => setShowExternatFaculties(e.target.checked)}
-                  className="size-4 accent-accent-primary"
-                />
-                <span>{t("adminPacks.showExternatFaculties")}</span>
-              </label>
-              {defaults ? (
-                <span className="text-caption tabular-nums text-text-tertiary">
-                  {t("adminPacks.globalDefaultsSummary", {
-                    m: defaults.monthly ?? "—",
-                    s: defaults.semester ?? "—",
-                    a: defaults.annual ?? "—",
-                  })}
-                </span>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3 text-meta text-text-secondary">
+                  <label className="inline-flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={showExternatFaculties}
+                      onChange={(e) => setShowExternatFaculties(e.target.checked)}
+                      className="size-4 accent-accent-primary"
+                    />
+                    <span>{t("adminPacks.showExternatFaculties")}</span>
+                  </label>
+                  {defaults ? (
+                    <span className="text-caption tabular-nums text-text-tertiary">
+                      {t("adminPacks.globalDefaultsSummary", {
+                        em: defaults.externat["1m"],
+                        e3: defaults.externat["3m"],
+                        ey: defaults.externat["1y"],
+                        rm: defaults.residanat["1m"],
+                        r3: defaults.residanat["3m"],
+                        ry: defaults.residanat["1y"],
+                      })}
+                    </span>
+                  ) : null}
+                </div>
+              </Card>
+
+              {isLoading && !data ? (
+                <LoadingSkeleton className="h-40 w-full rounded-card" />
               ) : null}
-            </div>
-          </Card>
+              {error ? <ErrorState message={error} onRetry={refetch} /> : null}
 
-          {isLoading && !data ? (
-            <div className="flex flex-col gap-3" aria-busy="true">
-              <LoadingSkeleton className="h-32 w-full rounded-card" />
-              <LoadingSkeleton className="h-32 w-full rounded-card" />
-            </div>
+              {grouped.map((group) => (
+                <section key={group.key} className="flex flex-col gap-3">
+                  <h2 className="font-display text-h3 font-semibold text-text-primary">
+                    {group.title} ({group.rows.length})
+                  </h2>
+                  <Card className="overflow-x-auto p-0">
+                    <table className="w-full min-w-[58rem] text-left text-meta">
+                      <thead>
+                        <tr className="border-b border-border bg-surface-2/60 text-caption font-semibold uppercase tracking-wide text-text-secondary">
+                          <th scope="col" className="px-4 py-3">{t("adminPacks.colPack")}</th>
+                          <th scope="col" className="px-4 py-3">{t("adminPacks.colAccess")}</th>
+                          <th scope="col" className="px-4 py-3">{t("adminPacks.colMonthly")}</th>
+                          <th scope="col" className="px-4 py-3">{t("adminPacks.colSemester")}</th>
+                          <th scope="col" className="px-4 py-3">{t("adminPacks.colAnnual")}</th>
+                          <th scope="col" className="px-4 py-3 text-right">{t("adminPacks.colActions")}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {group.rows.map((row) => {
+                          const draft = drafts[row.configKey] ?? {
+                            accessMode: row.accessMode,
+                            p1m: row.price1MonthDzd !== null ? String(row.price1MonthDzd) : "",
+                            p3m: row.price3MonthsDzd !== null ? String(row.price3MonthsDzd) : "",
+                            p1y: row.price1YearDzd !== null ? String(row.price1YearDzd) : "",
+                          };
+                          const isBusy = savingKey === row.configKey;
+                          const isSaved = Boolean(savedKeys[row.configKey]);
+                          const preview1m = Number(draft.p1m) || row.defaultPrice1MonthDzd;
+
+                          return (
+                            <tr key={row.configKey} data-pack-row={row.configKey} className="align-middle">
+                              <td className="px-4 py-3">
+                                <div className="flex flex-col gap-0.5">
+                                  <span className="font-semibold text-text-primary">{row.label}</span>
+                                  <div className="flex flex-wrap items-center gap-2 text-caption text-text-tertiary">
+                                    <code className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-text-secondary">
+                                      {row.configKey}
+                                    </code>
+                                    <span className="tabular-nums">{row.questionCount.toLocaleString()} QCM</span>
+                                    {row.isCustomized ? (
+                                      <span className="rounded-pill border border-accent-primary/40 bg-accent-primary/10 px-2 py-0.5 font-semibold text-accent-soft">
+                                        {t("adminPacks.customizedBadge")}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  {draft.accessMode === "free" ? (
+                                    <span className="mt-1 text-caption font-medium text-success">
+                                      {t("adminPacks.freePreviewLabel", { price: preview1m })}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="inline-flex rounded-pill border border-border bg-surface-2 p-0.5">
+                                  {(["free", "premium", "hidden"] as const).map((mode) => {
+                                    const selected = draft.accessMode === mode;
+                                    const modeLabel =
+                                      mode === "free"
+                                        ? t("adminPacks.modeFree")
+                                        : mode === "premium"
+                                          ? t("adminPacks.modePremium")
+                                          : t("adminPacks.modeHidden");
+                                    return (
+                                      <button
+                                        key={mode}
+                                        type="button"
+                                        aria-pressed={selected}
+                                        disabled={isBusy}
+                                        onClick={() => updateDraft(row.configKey, { accessMode: mode })}
+                                        className={cx(
+                                          "rounded-pill px-2.5 py-1 text-caption font-semibold transition",
+                                          selected
+                                            ? mode === "free"
+                                              ? "bg-success text-white"
+                                              : mode === "hidden"
+                                                ? "bg-danger text-white"
+                                                : "bg-accent-primary text-white"
+                                            : "text-text-secondary hover:text-text-primary"
+                                        )}
+                                      >
+                                        {modeLabel}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={500000}
+                                  aria-label={`${row.configKey} 1m`}
+                                  placeholder={t("adminPacks.defaultPh", { n: row.defaultPrice1MonthDzd })}
+                                  value={draft.p1m}
+                                  disabled={isBusy}
+                                  onChange={(e) => updateDraft(row.configKey, { p1m: e.target.value })}
+                                  className="w-28 rounded-input border border-border bg-surface-1 px-2.5 py-1.5 text-meta tabular-nums text-text-primary focus:border-accent-primary focus:outline-none"
+                                />
+                              </td>
+                              <td className="px-4 py-3">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={500000}
+                                  aria-label={`${row.configKey} 3m`}
+                                  placeholder={t("adminPacks.defaultPh", { n: row.defaultPrice3MonthsDzd })}
+                                  value={draft.p3m}
+                                  disabled={isBusy}
+                                  onChange={(e) => updateDraft(row.configKey, { p3m: e.target.value })}
+                                  className="w-28 rounded-input border border-border bg-surface-1 px-2.5 py-1.5 text-meta tabular-nums text-text-primary focus:border-accent-primary focus:outline-none"
+                                />
+                              </td>
+                              <td className="px-4 py-3">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={500000}
+                                  aria-label={`${row.configKey} 1y`}
+                                  placeholder={t("adminPacks.defaultPh", { n: row.defaultPrice1YearDzd })}
+                                  value={draft.p1y}
+                                  disabled={isBusy}
+                                  onChange={(e) => updateDraft(row.configKey, { p1y: e.target.value })}
+                                  className="w-28 rounded-input border border-border bg-surface-1 px-2.5 py-1.5 text-meta tabular-nums text-text-primary focus:border-accent-primary focus:outline-none"
+                                />
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                <div className="inline-flex items-center justify-end gap-2">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    data-save-pack-btn={row.configKey}
+                                    disabled={isBusy}
+                                    onClick={() => void saveRow(row)}
+                                  >
+                                    {isBusy
+                                      ? t("adminPacks.saving")
+                                      : isSaved
+                                        ? t("adminPacks.savedShort")
+                                        : t("adminPacks.save")}
+                                  </Button>
+                                  {row.isCustomized ? (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={isBusy}
+                                      onClick={() => void resetRow(row)}
+                                    >
+                                      {t("adminPacks.reset")}
+                                    </Button>
+                                  ) : null}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </Card>
+                </section>
+              ))}
+            </>
           ) : null}
 
-          {error ? <ErrorState message={error} onRetry={refetch} /> : null}
+          {/* TAB 2: GROUPE & PARRAINAGE SETTINGS */}
+          {tab === "settings" ? (
+            <Card data-admin-pricing-settings>
+              <form onSubmit={(e) => void savePricingSettings(e)} className="flex flex-col gap-6">
+                <div className="flex flex-col gap-3">
+                  <h2 className="font-display text-h3 font-bold text-text-primary">Offre Groupe</h2>
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-meta font-medium text-text-primary">
+                    <input
+                      type="checkbox"
+                      checked={settingsDraft.groupEnabled}
+                      onChange={(e) =>
+                        setSettingsDraft((s) => ({ ...s, groupEnabled: e.target.checked }))
+                      }
+                      className="size-4 accent-accent-primary"
+                    />
+                    <span>Activer la remise groupe</span>
+                  </label>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Input
+                      id="settings-group-min"
+                      type="number"
+                      min={2}
+                      max={50}
+                      label="Nombre minimum d'étudiants"
+                      value={String(settingsDraft.groupMinSize)}
+                      onChange={(e) =>
+                        setSettingsDraft((s) => ({ ...s, groupMinSize: Number(e.target.value) || 4 }))
+                      }
+                    />
+                    <Input
+                      id="settings-group-pct"
+                      type="number"
+                      min={1}
+                      max={90}
+                      label="Remise groupe (%)"
+                      value={String(settingsDraft.groupDiscountPercent)}
+                      onChange={(e) =>
+                        setSettingsDraft((s) => ({
+                          ...s,
+                          groupDiscountPercent: Number(e.target.value) || 20,
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
 
-          {data && grouped.length === 0 ? (
-            <EmptyState
-              title={t("adminPacks.empty")}
-              description={t("adminPacks.emptyDesc")}
-              action={{
-                label: t("adminPacks.reset"),
-                onClick: () => {
-                  setSearch("");
-                  setGroupFilter("all");
-                },
-              }}
-            />
+                <div className="flex flex-col gap-3 border-t border-border pt-4">
+                  <h2 className="font-display text-h3 font-bold text-text-primary">Parrainage étudiant</h2>
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-meta font-medium text-text-primary">
+                    <input
+                      type="checkbox"
+                      checked={settingsDraft.referralEnabled}
+                      onChange={(e) =>
+                        setSettingsDraft((s) => ({ ...s, referralEnabled: e.target.checked }))
+                      }
+                      className="size-4 accent-accent-primary"
+                    />
+                    <span>Activer le programme de parrainage</span>
+                  </label>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <Input
+                      id="settings-ref-pct"
+                      type="number"
+                      min={1}
+                      max={90}
+                      label="Remise filleul (%)"
+                      value={String(settingsDraft.referralDiscountPercent)}
+                      onChange={(e) =>
+                        setSettingsDraft((s) => ({
+                          ...s,
+                          referralDiscountPercent: Number(e.target.value) || 10,
+                        }))
+                      }
+                    />
+                    <Input
+                      id="settings-ref-days"
+                      type="number"
+                      min={0}
+                      max={365}
+                      label="Bonus parrain (jours)"
+                      value={String(settingsDraft.referralRewardDays)}
+                      onChange={(e) =>
+                        setSettingsDraft((s) => ({
+                          ...s,
+                          referralRewardDays: Number(e.target.value) || 0,
+                        }))
+                      }
+                    />
+                    <Input
+                      id="settings-ref-ai"
+                      type="number"
+                      min={0}
+                      max={1000}
+                      label="Bonus parrain (Crédits IA)"
+                      value={String(settingsDraft.referralRewardAiCredits)}
+                      onChange={(e) =>
+                        setSettingsDraft((s) => ({
+                          ...s,
+                          referralRewardAiCredits: Number(e.target.value) || 0,
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <Button type="submit" data-save-settings-btn disabled={savingSettings}>
+                    {savingSettings ? t("adminPacks.saving") : t("adminPacks.save")}
+                  </Button>
+                </div>
+              </form>
+            </Card>
           ) : null}
 
-          {grouped.map((group) => (
-            <section key={group.key} className="flex flex-col gap-3">
-              <h2 className="font-display text-h3 font-semibold text-text-primary">
-                {group.title} ({group.rows.length})
-              </h2>
+          {/* TAB 3: PROMO CODES CRUD */}
+          {tab === "promos" ? (
+            <div className="flex flex-col gap-card-gap" data-admin-promos>
+              <Card>
+                <h2 className="font-display text-h3 font-bold text-text-primary">Nouveau code promo</h2>
+                <form
+                  onSubmit={(e) => void createPromo(e)}
+                  className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-5 sm:items-end"
+                >
+                  <Input
+                    id="new-promo-code"
+                    label="Code"
+                    placeholder="RAMADAN20"
+                    value={newCode}
+                    onChange={(e) => setNewCode(e.target.value.toUpperCase())}
+                    required
+                  />
+                  <Select
+                    id="new-promo-type"
+                    label="Type"
+                    value={newType}
+                    onChange={(e) => setNewType(e.target.value as "percent" | "fixed_dzd")}
+                  >
+                    <option value="percent">Pourcentage (%)</option>
+                    <option value="fixed_dzd">Montant fixe (DA)</option>
+                  </Select>
+                  <Input
+                    id="new-promo-value"
+                    type="number"
+                    min={1}
+                    max={500000}
+                    label={newType === "percent" ? "Valeur (%)" : "Valeur (DA)"}
+                    value={newValue}
+                    onChange={(e) => setNewValue(e.target.value)}
+                    required
+                  />
+                  <Input
+                    id="new-promo-max"
+                    type="number"
+                    min={1}
+                    label="Max utilisations"
+                    placeholder="Illimité"
+                    value={newMaxUses}
+                    onChange={(e) => setNewMaxUses(e.target.value)}
+                  />
+                  <Button type="submit" data-create-promo-btn disabled={promoBusy}>
+                    Créer
+                  </Button>
+                </form>
+                <label className="mt-3 inline-flex cursor-pointer items-center gap-2 text-caption text-text-secondary">
+                  <input
+                    type="checkbox"
+                    checked={newOnePerUser}
+                    onChange={(e) => setNewOnePerUser(e.target.checked)}
+                    className="size-4 accent-accent-primary"
+                  />
+                  <span>1 utilisation max par étudiant</span>
+                </label>
+              </Card>
+
               <Card className="overflow-x-auto p-0">
-                <table className="w-full min-w-[54rem] text-left text-meta">
+                <table className="w-full min-w-[44rem] text-left text-meta">
                   <thead>
                     <tr className="border-b border-border bg-surface-2/60 text-caption font-semibold uppercase tracking-wide text-text-secondary">
-                      <th scope="col" className="px-4 py-3">{t("adminPacks.colPack")}</th>
-                      <th scope="col" className="px-4 py-3">{t("adminPacks.colAccess")}</th>
-                      <th scope="col" className="px-4 py-3">{t("adminPacks.colMonthly")}</th>
-                      <th scope="col" className="px-4 py-3">{t("adminPacks.colSemester")}</th>
-                      <th scope="col" className="px-4 py-3">{t("adminPacks.colAnnual")}</th>
-                      <th scope="col" className="px-4 py-3 text-right">{t("adminPacks.colActions")}</th>
+                      <th className="px-4 py-3">Code</th>
+                      <th className="px-4 py-3">Remise</th>
+                      <th className="px-4 py-3">Utilisations</th>
+                      <th className="px-4 py-3">Statut</th>
+                      <th className="px-4 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {group.rows.map((row) => {
-                      const draft = drafts[row.configKey] ?? {
-                        accessMode: row.accessMode,
-                        monthly: row.priceMonthlyJetons !== null ? String(row.priceMonthlyJetons) : "",
-                        semester: row.priceSemesterJetons !== null ? String(row.priceSemesterJetons) : "",
-                        annual: row.priceAnnualJetons !== null ? String(row.priceAnnualJetons) : "",
-                      };
-                      const isBusy = savingKey === row.configKey;
-                      const isSaved = Boolean(savedKeys[row.configKey]);
-
-                      return (
-                        <tr key={row.configKey} data-pack-row={row.configKey} className="align-middle">
-                          <td className="px-4 py-3">
-                            <div className="flex flex-col gap-0.5">
-                              <span className="font-semibold text-text-primary">{row.label}</span>
-                              <div className="flex flex-wrap items-center gap-2 text-caption text-text-tertiary">
-                                <code className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-text-secondary">
-                                  {row.configKey}
-                                </code>
-                                <span className="tabular-nums">
-                                  {row.questionCount.toLocaleString()} QCM
-                                </span>
-                                {row.isCustomized ? (
-                                  <span className="rounded-pill border border-accent-primary/40 bg-accent-primary/10 px-2 py-0.5 font-semibold text-accent-soft">
-                                    {t("adminPacks.customizedBadge")}
-                                  </span>
-                                ) : null}
-                              </div>
-                            </div>
-                          </td>
-                          <td className="px-4 py-3">
-                            <div className="inline-flex rounded-pill border border-border bg-surface-2 p-0.5">
-                              {(["free", "premium", "hidden"] as const).map((mode) => {
-                                const selected = draft.accessMode === mode;
-                                const modeLabel =
-                                  mode === "free"
-                                    ? t("adminPacks.modeFree")
-                                    : mode === "premium"
-                                      ? t("adminPacks.modePremium")
-                                      : t("adminPacks.modeHidden");
-                                return (
-                                  <button
-                                    key={mode}
-                                    type="button"
-                                    aria-pressed={selected}
-                                    disabled={isBusy}
-                                    onClick={() => updateDraft(row.configKey, { accessMode: mode })}
-                                    className={cx(
-                                      "rounded-pill px-2.5 py-1 text-caption font-semibold transition",
-                                      selected
-                                        ? mode === "free"
-                                          ? "bg-success text-white"
-                                          : mode === "hidden"
-                                            ? "bg-danger text-white"
-                                            : "bg-accent-primary text-white"
-                                        : "text-text-secondary hover:text-text-primary"
-                                    )}
-                                  >
-                                    {modeLabel}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3">
-                            <input
-                              type="number"
-                              min={1}
-                              max={100000}
-                              aria-label={`${row.configKey} ${t("adminPacks.colMonthly")}`}
-                              placeholder={
-                                defaults?.monthly != null
-                                  ? t("adminPacks.defaultPh", { n: defaults.monthly })
-                                  : "—"
-                              }
-                              value={draft.monthly}
-                              disabled={isBusy}
-                              onChange={(e) => updateDraft(row.configKey, { monthly: e.target.value })}
-                              className="w-28 rounded-input border border-border bg-surface-1 px-2.5 py-1.5 text-meta tabular-nums text-text-primary focus:border-accent-primary focus:outline-none"
-                            />
-                          </td>
-                          <td className="px-4 py-3">
-                            <input
-                              type="number"
-                              min={1}
-                              max={100000}
-                              aria-label={`${row.configKey} ${t("adminPacks.colSemester")}`}
-                              placeholder={
-                                defaults?.semester != null
-                                  ? t("adminPacks.defaultPh", { n: defaults.semester })
-                                  : "—"
-                              }
-                              value={draft.semester}
-                              disabled={isBusy}
-                              onChange={(e) => updateDraft(row.configKey, { semester: e.target.value })}
-                              className="w-28 rounded-input border border-border bg-surface-1 px-2.5 py-1.5 text-meta tabular-nums text-text-primary focus:border-accent-primary focus:outline-none"
-                            />
-                          </td>
-                          <td className="px-4 py-3">
-                            <input
-                              type="number"
-                              min={1}
-                              max={100000}
-                              aria-label={`${row.configKey} ${t("adminPacks.colAnnual")}`}
-                              placeholder={
-                                defaults?.annual != null
-                                  ? t("adminPacks.defaultPh", { n: defaults.annual })
-                                  : "—"
-                              }
-                              value={draft.annual}
-                              disabled={isBusy}
-                              onChange={(e) => updateDraft(row.configKey, { annual: e.target.value })}
-                              className="w-28 rounded-input border border-border bg-surface-1 px-2.5 py-1.5 text-meta tabular-nums text-text-primary focus:border-accent-primary focus:outline-none"
-                            />
-                          </td>
-                          <td className="px-4 py-3 text-right">
-                            <div className="inline-flex items-center justify-end gap-2">
-                              <Button
-                                type="button"
-                                size="sm"
-                                disabled={isBusy}
-                                onClick={() => void saveRow(row)}
-                              >
-                                {isBusy
-                                  ? t("adminPacks.saving")
-                                  : isSaved
-                                    ? t("adminPacks.savedShort")
-                                    : t("adminPacks.save")}
-                              </Button>
-                              {row.isCustomized ? (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={isBusy}
-                                  onClick={() => void resetRow(row)}
-                                >
-                                  {t("adminPacks.reset")}
-                                </Button>
-                              ) : null}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {(promosRes.data?.promos ?? []).map((promo) => (
+                      <tr key={promo.id} data-promo-row={promo.code}>
+                        <td className="px-4 py-3 font-mono font-bold text-text-primary">{promo.code}</td>
+                        <td className="px-4 py-3 font-semibold text-text-primary">
+                          {promo.type === "percent" ? `-${promo.value}%` : `-${promo.value} DA`}
+                        </td>
+                        <td className="px-4 py-3 tabular-nums text-text-secondary">
+                          {promo.usedCount} / {promo.maxUses ?? "∞"}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={cx(
+                              "rounded-pill px-2.5 py-0.5 text-caption font-semibold",
+                              promo.isActive
+                                ? "bg-success/15 text-success"
+                                : "bg-surface-3 text-text-tertiary"
+                            )}
+                          >
+                            {promo.isActive ? "Actif" : "Inactif"}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={promoBusy}
+                              onClick={() => void togglePromoActive(promo)}
+                            >
+                              {promo.isActive ? "Désactiver" : "Activer"}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={promoBusy}
+                              onClick={() => void deletePromo(promo)}
+                            >
+                              Supprimer
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </Card>
-            </section>
-          ))}
+            </div>
+          ) : null}
+
+          {/* TAB 4: PAYMENT ORDERS APPROVAL */}
+          {tab === "orders" ? (
+            <div className="flex flex-col gap-card-gap" data-admin-orders>
+              <div className="flex flex-wrap gap-2">
+                {(["pending", "approved", "rejected"] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    aria-pressed={orderStatusFilter === st}
+                    onClick={() => setOrderStatusFilter(st)}
+                    className={cx(
+                      "min-h-touch-target rounded-pill border px-4 text-meta font-semibold transition",
+                      orderStatusFilter === st
+                        ? "border-accent-primary bg-accent-primary text-on-accent"
+                        : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                    )}
+                  >
+                    {st === "pending"
+                      ? t("sub.statusPending")
+                      : st === "approved"
+                        ? t("sub.statusApproved")
+                        : t("sub.statusRejected")}
+                  </button>
+                ))}
+              </div>
+
+              {(ordersRes.data?.orders ?? []).length === 0 ? (
+                <Card>
+                  <p className="text-meta text-text-secondary">Aucune commande dans cette catégorie.</p>
+                </Card>
+              ) : (
+                <ul className="flex flex-col gap-3">
+                  {(ordersRes.data?.orders ?? []).map((order) => (
+                    <Card as="li" key={order.id} data-admin-order={order.orderRef} className="flex flex-col gap-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <code className="rounded bg-surface-2 px-2 py-0.5 font-mono text-caption font-bold text-text-primary">
+                            {order.orderRef}
+                          </code>
+                          <span className="font-semibold text-text-primary">
+                            {order.userName ?? order.userEmail ?? order.userId}
+                          </span>
+                          <span className="text-caption text-text-tertiary">({order.userEmail})</span>
+                        </div>
+                        <span className="font-display text-h3 font-bold text-accent-primary tabular-nums">
+                          {order.finalPriceDzd.toLocaleString()} DA
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-meta text-text-secondary">
+                        <span>
+                          Pack : <strong className="text-text-primary">{order.packSlug}</strong>
+                          {order.facultyName ? ` · ${order.facultyName}` : ""}
+                          {order.yearLabel ? ` (${order.yearLabel})` : ""}
+                        </span>
+                        <span>Durée : {order.duration}</span>
+                        <span>Méthode : {order.paymentMethod}</span>
+                        {order.discountDzd > 0 ? (
+                          <span className="text-success">
+                            Remise : -{order.discountDzd} DA ({order.discountReason}
+                            {order.promoCode ? ` · ${order.promoCode}` : ""}
+                            {order.referralCode ? ` · ${order.referralCode}` : ""})
+                          </span>
+                        ) : null}
+                      </div>
+
+                      {order.groupMemberEmails && order.groupMemberEmails.length > 0 ? (
+                        <div className="rounded-control border border-border bg-surface-2/60 p-2.5 text-caption">
+                          <p className="font-semibold text-text-primary">
+                            Commande Groupe ({order.groupMemberEmails.length} étudiants) :
+                          </p>
+                          <p className="mt-0.5 text-text-secondary">
+                            {order.groupMemberEmails.map((m) => m.email).join(", ")}
+                          </p>
+                        </div>
+                      ) : null}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {order.hasReceipt ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void viewOrderReceipt(order.id)}
+                          >
+                            {t("wal.adminViewReceipt")}
+                          </Button>
+                        ) : null}
+                        {order.status === "pending" ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              data-approve-order-btn={order.orderRef}
+                              disabled={decidingOrderId !== null}
+                              onClick={() => void decideOrder(order, "approve")}
+                            >
+                              {t("wal.adminApprove")}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              data-reject-order-btn={order.orderRef}
+                              disabled={decidingOrderId !== null}
+                              onClick={() => void decideOrder(order, "reject")}
+                            >
+                              {t("wal.adminReject")}
+                            </Button>
+                          </>
+                        ) : null}
+                      </div>
+                    </Card>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : null}
         </div>
       )}
     </PageShell>

@@ -8,6 +8,7 @@ import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { uuidParam } from "../lib/common-schemas";
 import { profilePhotoUrlSchema } from "../lib/avatar";
+import { ensureUserReferralCode } from "../lib/pack-pricing";
 import { buildProgressSummary } from "./progress.routes";
 
 // docs/hamame_api_contract.md — "Auth & Account" section (profile-related endpoints).
@@ -32,6 +33,8 @@ const safeUserSelect = {
   status: true,
   emailVerifiedAt: true,
   phoneVerifiedAt: true,
+  referralCode: true,
+  referredById: true,
   createdAt: true,
 } as const;
 
@@ -54,9 +57,11 @@ async function getCurrentProfile(req: Request, res: Response, next: NextFunction
       throw new ApiError(404, "USER_NOT_FOUND", "User not found.");
     }
 
+    const referralCode = user.referralCode ?? (await ensureUserReferralCode(prisma, userId));
     const { userRoles, ...profile } = user;
     res.status(200).json({
       ...profile,
+      referralCode,
       roles: userRoles.map((ur) => ur.role.name),
     });
   } catch (err) {

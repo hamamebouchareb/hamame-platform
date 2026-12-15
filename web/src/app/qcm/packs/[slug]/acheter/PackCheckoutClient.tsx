@@ -1,0 +1,1021 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useAuthedPage } from "@/lib/useAuthedPage";
+import { useLanguage } from "@/context/LanguageContext";
+import { localeFor, type UiLanguage } from "@/lib/i18n";
+import { useApiResource } from "@/lib/useApiResource";
+import { apiFetch, ApiError } from "@/lib/api";
+import { cx } from "@/lib/cx";
+import {
+  Button,
+  ButtonLink,
+  Card,
+  ErrorState,
+  Input,
+  LoadingSkeleton,
+  PageShell,
+  Select,
+} from "@/components";
+import type {
+  PackDetail,
+  PackDuration,
+  PackOrderSummary,
+  PackPaymentMethods,
+  PackQuote,
+  PacksCatalogResponse,
+  PricingSettings,
+} from "@/lib/types";
+
+interface PackDetailWithCheckoutResponse {
+  pack: PackDetail;
+  pricingSettings?: PricingSettings;
+  paymentMethods?: PackPaymentMethods;
+}
+
+type CheckoutStep = 1 | 2 | 3;
+type PaymentTab = "transfer" | "online" | "code";
+type TransferChannel = "baridimob" | "ccp";
+
+const RECEIPT_MAX_BYTES = 10 * 1024 * 1024;
+const RECEIPT_TYPES = ["image/jpeg", "image/png", "image/webp"];
+
+function fmtDzd(value: number, lang: UiLanguage): string {
+  return `${new Intl.NumberFormat(localeFor(lang)).format(value)} DA`;
+}
+
+function fmtDate(iso: string, lang: UiLanguage): string {
+  return new Date(iso).toLocaleDateString(localeFor(lang), { dateStyle: "medium" });
+}
+
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+function parseEmailLines(raw: string): string[] {
+  return raw
+    .split(/[\n,;]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length > 0);
+}
+
+export default function PackCheckoutClient({
+  packSlug,
+  initialFacultySlug,
+  returnOrderId,
+}: {
+  packSlug: string;
+  initialFacultySlug: string | null;
+  returnOrderId: string | null;
+}) {
+  const { user, isHydrated, handleLogout } = useAuthedPage();
+  const { lang, t } = useLanguage();
+  const canFetch = isHydrated && !!user;
+
+  const packRes = useApiResource<PackDetailWithCheckoutResponse>(
+    canFetch ? `/packs/${encodeURIComponent(packSlug)}` : null
+  );
+  const catalogRes = useApiResource<PacksCatalogResponse>(canFetch ? "/packs" : null);
+
+  const [step, setStep] = useState<CheckoutStep>(1);
+  const [selectedFacultySlug, setSelectedFacultySlug] = useState<string>(initialFacultySlug ?? "");
+  const [duration, setDuration] = useState<PackDuration>("1y");
+
+  // Promo / Referral state
+  const [promoInput, setPromoInput] = useState("");
+  const [appliedPromoCode, setAppliedPromoCode] = useState<string | null>(null);
+
+  // Group offer state
+  const [groupEnabledUI, setGroupEnabledUI] = useState(false);
+  const [groupEmailsText, setGroupEmailsText] = useState("");
+  const [validatedGroupEmails, setValidatedGroupEmails] = useState<string[] | null>(null);
+
+  // Server quote state
+  const [quote, setQuote] = useState<PackQuote | null>(null);
+  const [quoteBusy, setQuoteBusy] = useState(false);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+
+  // Step 2 payment state
+  const [paymentTab, setPaymentTab] = useState<PaymentTab>("transfer");
+  const [transferChannel, setTransferChannel] = useState<TransferChannel>("baridimob");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [receiptName, setReceiptName] = useState<string | null>(null);
+  const [receiptBase64, setReceiptBase64] = useState<string | null>(null);
+  const [activationCode, setActivationCode] = useState("");
+  const [submitBusy, setSubmitBusy] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  // Step 3 confirmation state
+  const [confirmedOrder, setConfirmedOrder] = useState<PackOrderSummary | null>(null);
+
+  const pack = packRes.data?.pack ?? null;
+  const settings = packRes.data?.pricingSettings ?? catalogRes.data?.pricingSettings;
+  const paymentMethods = packRes.data?.paymentMethods;
+  const faculties = useMemo(() => catalogRes.data?.faculties ?? [], [catalogRes.data]);
+
+  // Default Externat faculty to user's profile faculty if not specified in URL
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    if (!pack || pack.kind !== "externat" || selectedFacultySlug) return;
+    if (!user?.facultyId || faculties.length === 0) return;
+    const match = faculties.find((f) => f.facultyId === user.facultyId);
+    if (match) setSelectedFacultySlug(match.slug);
+  }, [pack, selectedFacultySlug, user?.facultyId, faculties]);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  // Handle return from Chargily hosted checkout (?orderId=...)
+  useEffect(() => {
+    if (!canFetch || !returnOrderId) return;
+    let cancelled = false;
+    apiFetch<{ order: PackOrderSummary }>(`/packs/orders/${encodeURIComponent(returnOrderId)}/confirm`, {
+      method: "POST",
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setConfirmedOrder(res.order);
+        setStep(3);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [canFetch, returnOrderId]);
+
+  const effectiveFacultySlug =
+    pack?.kind === "externat" ? selectedFacultySlug || null : pack?.facultySlug ?? null;
+
+  async function fetchQuote(opts?: {
+    nextDuration?: PackDuration;
+    nextPromo?: string | null;
+    nextGroupEmails?: string[] | null;
+  }) {
+    const dur = opts?.nextDuration ?? duration;
+    const promo = opts?.nextPromo !== undefined ? opts.nextPromo : appliedPromoCode;
+    const grp = opts?.nextGroupEmails !== undefined ? opts.nextGroupEmails : validatedGroupEmails;
+
+    setQuoteBusy(true);
+    setQuoteError(null);
+    try {
+      const payload: Record<string, unknown> = { duration: dur };
+      if (effectiveFacultySlug) payload.facultySlug = effectiveFacultySlug;
+      if (promo) payload.promoCode = promo;
+      if (grp && grp.length > 0) payload.groupMemberEmails = grp;
+
+      const res = await apiFetch<{ quote: PackQuote }>(
+        `/packs/${encodeURIComponent(packSlug)}/quote`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        }
+      );
+      setQuote(res.quote);
+      return res.quote;
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : t("auth.genericError");
+      setQuoteError(msg);
+      return null;
+    } finally {
+      setQuoteBusy(false);
+    }
+  }
+
+  function handleSelectDuration(nextDur: PackDuration) {
+    setDuration(nextDur);
+    if (canFetch && pack && pack.accessMode !== "free" && (appliedPromoCode || validatedGroupEmails)) {
+      void fetchQuote({ nextDuration: nextDur });
+    }
+  }
+
+  async function handleApplyPromo() {
+    const code = promoInput.trim().toUpperCase();
+    if (!code) return;
+    setGroupEnabledUI(false);
+    setValidatedGroupEmails(null);
+    const q = await fetchQuote({ nextPromo: code, nextGroupEmails: null });
+    if (q) {
+      setAppliedPromoCode(code);
+    }
+  }
+
+  function handleClearPromo() {
+    setPromoInput("");
+    setAppliedPromoCode(null);
+    setQuote(null);
+    setQuoteError(null);
+  }
+
+  async function handleValidateGroup() {
+    const emails = parseEmailLines(groupEmailsText);
+    if (emails.length === 0) {
+      setQuoteError(
+        t("checkout.groupDesc", {
+          others: Math.max(1, (settings?.groupMinSize ?? 4) - 1),
+          pct: settings?.groupDiscountPercent ?? 20,
+        })
+      );
+      return;
+    }
+    setAppliedPromoCode(null);
+    const q = await fetchQuote({ nextGroupEmails: emails, nextPromo: null });
+    if (q) {
+      setValidatedGroupEmails(emails);
+    }
+  }
+
+  function handleToggleGroup(checked: boolean) {
+    setGroupEnabledUI(checked);
+    setQuoteError(null);
+    if (!checked) {
+      setValidatedGroupEmails(null);
+      setQuote(null);
+    } else {
+      setAppliedPromoCode(null);
+      setPromoInput("");
+    }
+  }
+
+  function copyValue(key: string, value: string) {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(value).catch(() => {});
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
+    }
+  }
+
+  async function handleReceiptChange(file: File | null) {
+    setSubmitError(null);
+    if (!file) {
+      setReceiptName(null);
+      setReceiptBase64(null);
+      return;
+    }
+    if (!RECEIPT_TYPES.includes(file.type)) {
+      setSubmitError(t("wal.receiptBadType"));
+      return;
+    }
+    if (file.size > RECEIPT_MAX_BYTES) {
+      setSubmitError(t("wal.receiptTooBig"));
+      return;
+    }
+    const dataUrl = await readAsDataUrl(file);
+    setReceiptName(file.name);
+    setReceiptBase64(dataUrl);
+  }
+
+  function proceedToStep2() {
+    setSubmitError(null);
+    if (pack?.kind === "externat" && !effectiveFacultySlug) {
+      setQuoteError(t("checkout.selectFacultyHint"));
+      return;
+    }
+    if (groupEnabledUI && !validatedGroupEmails) {
+      setQuoteError(
+        t("checkout.groupDesc", {
+          others: Math.max(1, (settings?.groupMinSize ?? 4) - 1),
+          pct: settings?.groupDiscountPercent ?? 20,
+        })
+      );
+      return;
+    }
+    setStep(2);
+  }
+
+  async function submitOrder(method: "baridimob" | "ccp" | "edahabia_cib" | "activation_code") {
+    setSubmitBusy(true);
+    setSubmitError(null);
+    try {
+      const payload: Record<string, unknown> = {
+        duration,
+        paymentMethod: method,
+      };
+      if (effectiveFacultySlug) payload.facultySlug = effectiveFacultySlug;
+      if (appliedPromoCode) payload.promoCode = appliedPromoCode;
+      if (validatedGroupEmails && validatedGroupEmails.length > 0) {
+        payload.groupMemberEmails = validatedGroupEmails;
+      }
+      if ((method === "baridimob" || method === "ccp") && receiptBase64) {
+        payload.receiptBase64 = receiptBase64;
+      }
+      if (method === "activation_code") {
+        if (!activationCode.trim()) {
+          setSubmitError(t("wal.codeLabel"));
+          setSubmitBusy(false);
+          return;
+        }
+        payload.activationCode = activationCode.trim();
+      }
+
+      const res = await apiFetch<{ order: PackOrderSummary; checkoutUrl?: string | null }>(
+        `/packs/${encodeURIComponent(packSlug)}/orders`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        }
+      );
+
+      if (method === "edahabia_cib" && res.checkoutUrl) {
+        window.location.assign(res.checkoutUrl);
+        return;
+      }
+
+      setConfirmedOrder(res.order);
+      setStep(3);
+    } catch (err) {
+      setSubmitError(err instanceof ApiError ? err.message : t("auth.genericError"));
+    } finally {
+      setSubmitBusy(false);
+    }
+  }
+
+  const pricing = pack?.pricing;
+  const selectedDurPricing = pricing?.durations[duration];
+  const displayOriginalDzd = quote?.originalPriceDzd ?? selectedDurPricing?.originalDzd ?? 0;
+  const displayFinalDzd = quote?.finalPriceDzd ?? selectedDurPricing?.finalDzd ?? 0;
+  const displayDiscountDzd = quote?.discountDzd ?? Math.max(0, displayOriginalDzd - displayFinalDzd);
+
+  const packTitle = pack
+    ? pack.kind === "residanat"
+      ? pack.shortFacultyName
+        ? t("packs.residanatFaculty", { faculty: pack.shortFacultyName })
+        : t("packs.residanatNational")
+      : `${pack.yearLabel}${effectiveFacultySlug ? ` · ${faculties.find((f) => f.slug === effectiveFacultySlug)?.shortName ?? effectiveFacultySlug}` : ""}`
+    : packSlug;
+
+  const detailHref =
+    pack?.kind === "externat" && effectiveFacultySlug
+      ? `/qcm/packs/${encodeURIComponent(packSlug)}?faculty=${encodeURIComponent(effectiveFacultySlug)}`
+      : `/qcm/packs/${encodeURIComponent(packSlug)}`;
+
+  return (
+    <PageShell
+      user={user}
+      isHydrated={isHydrated}
+      onLogout={handleLogout}
+      width="content"
+      title={t("checkout.title")}
+      description={packTitle}
+      loadingLabel={t("common.loading")}
+    >
+      {/* 3-Step Stepper Header */}
+      <nav aria-label="Checkout steps" className="mt-section-gap" data-checkout-stepper>
+        <ol className="grid grid-cols-3 gap-2 rounded-card border border-border bg-surface-1 p-2">
+          {([1, 2, 3] as const).map((s) => {
+            const active = step === s;
+            const done = step > s;
+            const label =
+              s === 1 ? t("checkout.step1") : s === 2 ? t("checkout.step2") : t("checkout.step3");
+            return (
+              <li
+                key={s}
+                data-step-indicator={s}
+                aria-current={active ? "step" : undefined}
+                className={cx(
+                  "flex min-h-touch-target items-center justify-center rounded-pill px-3 text-center text-meta font-semibold transition",
+                  active
+                    ? "bg-accent-primary text-on-accent shadow-sm"
+                    : done
+                      ? "bg-success/15 text-success"
+                      : "text-text-tertiary"
+                )}
+              >
+                {label}
+              </li>
+            );
+          })}
+        </ol>
+      </nav>
+
+      {packRes.isLoading && !pack ? (
+        <LoadingSkeleton className="mt-section-gap h-64 w-full rounded-card" />
+      ) : null}
+      {packRes.error ? (
+        <ErrorState message={packRes.error} onRetry={packRes.refetch} className="mt-section-gap" />
+      ) : null}
+
+      {pack && (pack.accessMode === "free" || pack.isFree) && step !== 3 ? (
+        <Card className="mt-section-gap border-success/50 bg-success/10" data-checkout-free-pack>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-body text-text-tertiary line-through tabular-nums">
+              {fmtDzd(pricing?.startingPriceDzd ?? 500, lang)}
+            </span>
+            <span className="font-display text-h2 font-bold text-success">0 DA</span>
+            <span className="rounded-pill bg-success/20 px-2.5 py-0.5 text-caption font-semibold text-success">
+              {t("packs.freeOfferTag")}
+            </span>
+          </div>
+          <p className="mt-2 font-display text-body font-semibold text-text-primary">
+            {t("prem.packAlreadyFreeTitle")}
+          </p>
+          <p className="mt-1 text-meta text-text-secondary">{t("prem.packAlreadyFreeDesc")}</p>
+          <div className="mt-4">
+            <ButtonLink href={detailHref}>{t("packs.accessPack")} →</ButtonLink>
+          </div>
+        </Card>
+      ) : null}
+
+      {/* STEP 1: DÉTAILS */}
+      {pack && !(pack.accessMode === "free" || pack.isFree) && step === 1 ? (
+        <div className="mt-section-gap flex flex-col gap-section-gap" data-checkout-step="1">
+          {/* Pack Summary Card */}
+          <Card className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-h3 font-bold text-text-primary">{packTitle}</h2>
+                <p className="mt-1 text-meta text-text-secondary">
+                  {pack.totalQuestions.toLocaleString()} QCM · {pack.modules.length}{" "}
+                  {pack.kind === "residanat" ? "spécialités" : "modules"}
+                </p>
+              </div>
+              <Link href={detailHref} className="text-meta font-semibold text-accent-primary hover:underline">
+                {t("packs.viewDetails")} →
+              </Link>
+            </div>
+
+            {pack.kind === "externat" ? (
+              <div className="border-t border-border pt-3">
+                <Select
+                  id="checkout-faculty"
+                  label={t("checkout.selectFaculty")}
+                  value={selectedFacultySlug}
+                  onChange={(e) => setSelectedFacultySlug(e.target.value)}
+                >
+                  <option value="">—</option>
+                  {faculties.map((f) => (
+                    <option key={f.slug} value={f.slug}>
+                      {f.name}
+                    </option>
+                  ))}
+                </Select>
+                <p className="mt-1 text-caption text-text-tertiary">{t("checkout.selectFacultyHint")}</p>
+              </div>
+            ) : null}
+          </Card>
+
+          {/* Duration Selector Cards (1 an / 3 mois / 1 mois) */}
+          {pricing ? (
+            <section aria-labelledby="duration-heading">
+              <h2 id="duration-heading" className="font-display text-h3 font-bold text-text-primary">
+                {t("checkout.chooseDuration")}
+              </h2>
+              <div className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-3">
+                {(["1y", "3m", "1m"] as const).map((dur) => {
+                  const info = pricing.durations[dur];
+                  const selected = duration === dur;
+                  const isBest = dur === "1y";
+                  const durLabel =
+                    dur === "1y"
+                      ? t("checkout.dur1y")
+                      : dur === "3m"
+                        ? t("checkout.dur3m")
+                        : t("checkout.dur1m");
+
+                  return (
+                    <button
+                      key={dur}
+                      type="button"
+                      data-duration-card={dur}
+                      aria-pressed={selected}
+                      onClick={() => handleSelectDuration(dur)}
+                      className={cx(
+                        "relative flex flex-col items-start gap-1.5 rounded-card-lg border p-card-padding text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                        selected
+                          ? "border-accent-primary bg-accent-primary/10 ring-2 ring-accent-primary/30"
+                          : "border-border bg-surface-1 hover:border-border-strong hover:bg-surface-2"
+                      )}
+                    >
+                      {isBest ? (
+                        <span className="rounded-pill bg-accent-primary px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-on-accent">
+                          {t("checkout.bestValue")}
+                        </span>
+                      ) : null}
+                      <span className="font-display text-h3 font-bold text-text-primary">{durLabel}</span>
+                      <span className="font-display text-h2 font-bold text-accent-primary tabular-nums">
+                        {fmtDzd(info.originalDzd, lang)}
+                      </span>
+                      {dur !== "1m" ? (
+                        <span className="text-meta font-medium text-text-secondary tabular-nums">
+                          {t("checkout.perMonthDzd", {
+                            price: new Intl.NumberFormat(localeFor(lang)).format(info.perMonthDzd),
+                          })}
+                        </span>
+                      ) : null}
+                      <span className="mt-1 text-caption text-text-tertiary">
+                        {t("checkout.validUntil", { date: fmtDate(info.endDate, lang) })}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
+          {/* Promo or Referral Code Box */}
+          <Card className="flex flex-col gap-3">
+            <h3 className="font-display text-body font-semibold text-text-primary">
+              {t("checkout.promoTitle")}
+            </h3>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+              <div className="flex-1">
+                <Input
+                  id="checkout-promo-input"
+                  label=""
+                  placeholder={t("checkout.promoPh")}
+                  value={promoInput}
+                  onChange={(e) => setPromoInput(e.target.value)}
+                  disabled={quoteBusy || groupEnabledUI}
+                />
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  data-promo-apply-btn
+                  disabled={quoteBusy || !promoInput.trim() || groupEnabledUI}
+                  onClick={() => void handleApplyPromo()}
+                >
+                  {quoteBusy ? t("checkout.promoApplying") : t("checkout.promoApply")}
+                </Button>
+                {appliedPromoCode ? (
+                  <Button type="button" variant="outline" onClick={handleClearPromo}>
+                    {t("checkout.promoClear")}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          </Card>
+
+          {/* Group Offer Toggle (4+ students) */}
+          {settings?.groupEnabled !== false ? (
+            <Card className="flex flex-col gap-3">
+              <label className="flex cursor-pointer items-center justify-between gap-3">
+                <div>
+                  <span className="font-display text-body font-semibold text-text-primary">
+                    {t("checkout.groupTitle", {
+                      min: settings?.groupMinSize ?? 4,
+                      pct: settings?.groupDiscountPercent ?? 20,
+                    })}
+                  </span>
+                  <p className="mt-0.5 text-meta text-text-secondary">
+                    {t("checkout.groupDesc", {
+                      others: Math.max(1, (settings?.groupMinSize ?? 4) - 1),
+                      pct: settings?.groupDiscountPercent ?? 20,
+                    })}
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  data-group-toggle
+                  checked={groupEnabledUI}
+                  onChange={(e) => handleToggleGroup(e.target.checked)}
+                  className="size-5 shrink-0 accent-accent-primary"
+                />
+              </label>
+
+              {groupEnabledUI ? (
+                <div className="flex flex-col gap-3 border-t border-border pt-3">
+                  <label htmlFor="group-emails-textarea" className="text-meta font-medium text-text-secondary">
+                    {t("checkout.groupEmailsLabel")}
+                  </label>
+                  <textarea
+                    id="group-emails-textarea"
+                    data-group-emails-input
+                    rows={4}
+                    placeholder={t("checkout.groupEmailsPh")}
+                    value={groupEmailsText}
+                    onChange={(e) => {
+                      setGroupEmailsText(e.target.value);
+                      setValidatedGroupEmails(null);
+                    }}
+                    className="w-full rounded-input border border-border bg-surface-1 px-3 py-2 text-body text-text-primary focus:border-accent-primary focus:outline-none"
+                  />
+                  <div>
+                    <Button
+                      type="button"
+                      data-group-validate-btn
+                      variant="outline"
+                      disabled={quoteBusy}
+                      onClick={() => void handleValidateGroup()}
+                    >
+                      {quoteBusy ? t("checkout.promoApplying") : t("checkout.groupValidate")}
+                    </Button>
+                  </div>
+                  {quote?.group ? (
+                    <div
+                      data-group-quote-summary
+                      className="rounded-control border border-success/40 bg-success/10 p-3 text-meta"
+                    >
+                      <p className="font-semibold text-success">
+                        {t("checkout.groupTotal", {
+                          count: quote.group.memberCount,
+                          total: new Intl.NumberFormat(localeFor(lang)).format(quote.group.totalFinalDzd),
+                        })}
+                      </p>
+                      <p className="text-text-secondary">
+                        {t("checkout.groupPerStudent", {
+                          price: new Intl.NumberFormat(localeFor(lang)).format(quote.group.perStudentDzd),
+                        })}
+                      </p>
+                      <ul className="mt-2 flex flex-wrap gap-1.5">
+                        {quote.group.members.map((m) => (
+                          <li
+                            key={m.userId}
+                            className="rounded-pill border border-border bg-surface-1 px-2.5 py-0.5 text-caption text-text-primary"
+                          >
+                            {m.fullName ? `${m.fullName} (${m.email})` : m.email}
+                            {m.isLeader ? " ★" : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </Card>
+          ) : null}
+
+          {quoteError ? (
+            <div
+              role="alert"
+              data-quote-error
+              className="rounded-control border border-danger bg-danger/10 px-4 py-3 text-meta font-medium text-danger"
+            >
+              {quoteError}
+            </div>
+          ) : null}
+
+          {quote?.stackingNotice ? (
+            <p className="text-caption text-text-secondary">{quote.stackingNotice}</p>
+          ) : null}
+
+          {/* Final Price Summary & Primary CTA */}
+          <Card className="flex flex-col gap-4 border-accent-primary/40 bg-surface-1" data-checkout-summary>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                {quote?.appliedLabel ? (
+                  <span
+                    data-applied-discount-badge
+                    className="inline-block rounded-pill bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success"
+                  >
+                    {quote.appliedLabel}
+                  </span>
+                ) : null}
+                <div className="mt-1 flex flex-wrap items-baseline gap-2.5">
+                  {displayDiscountDzd > 0 ? (
+                    <span
+                      data-crossed-price
+                      className="text-body text-text-tertiary line-through tabular-nums"
+                    >
+                      {fmtDzd(displayOriginalDzd, lang)}
+                    </span>
+                  ) : null}
+                  <span
+                    data-final-price
+                    className="font-display text-h1 font-bold text-text-primary tabular-nums"
+                  >
+                    {fmtDzd(displayFinalDzd, lang)}
+                  </span>
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="lg"
+                data-proceed-step2-btn
+                onClick={proceedToStep2}
+                disabled={quoteBusy}
+              >
+                {t("checkout.ctaBuy")}
+              </Button>
+            </div>
+          </Card>
+        </div>
+      ) : null}
+
+      {/* STEP 2: PAIEMENT */}
+      {pack && step === 2 ? (
+        <div className="mt-section-gap flex flex-col gap-section-gap" data-checkout-step="2">
+          <Card className="border-accent-primary/40 bg-accent-primary/5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-caption font-semibold uppercase tracking-wide text-text-secondary">
+                  {t("checkout.step2Amount")}
+                </p>
+                <p className="font-display text-h1 font-bold text-text-primary tabular-nums">
+                  {fmtDzd(displayFinalDzd, lang)}
+                </p>
+                {quote?.appliedLabel ? (
+                  <p className="text-meta font-medium text-success">{quote.appliedLabel}</p>
+                ) : null}
+              </div>
+              <Button type="button" variant="outline" size="sm" onClick={() => setStep(1)}>
+                {t("checkout.backToStep1")}
+              </Button>
+            </div>
+            <p className="mt-3 rounded-control border border-border bg-surface-1 px-3 py-2 text-meta text-text-secondary">
+              {t("checkout.step2DelayNotice")}
+            </p>
+          </Card>
+
+          {/* Payment Method Tabs (No Espèces!) */}
+          <div role="tablist" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {(
+              [
+                { id: "transfer", label: t("checkout.tabTransfer") },
+                { id: "online", label: t("checkout.tabOnline") },
+                { id: "code", label: t("checkout.tabCode") },
+              ] as const
+            ).map((tab) => {
+              const active = paymentTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  data-payment-tab={tab.id}
+                  aria-selected={active}
+                  onClick={() => {
+                    setPaymentTab(tab.id);
+                    setSubmitError(null);
+                  }}
+                  className={cx(
+                    "min-h-touch-target rounded-pill border px-4 text-meta font-semibold transition",
+                    active
+                      ? "border-accent-primary bg-accent-primary text-on-accent"
+                      : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                  )}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {submitError ? (
+            <div role="alert" className="rounded-control border border-danger bg-danger/10 px-4 py-3 text-meta text-danger">
+              {submitError}
+            </div>
+          ) : null}
+
+          {/* Tab 1: BaridiMob & CCP */}
+          {paymentTab === "transfer" ? (
+            <div className="flex flex-col gap-card-gap">
+              <div className="grid grid-cols-1 gap-card-gap sm:grid-cols-2">
+                {/* BaridiMob Card */}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  data-channel-card="baridimob"
+                  onClick={() => setTransferChannel("baridimob")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") setTransferChannel("baridimob");
+                  }}
+                  className={cx(
+                    "flex cursor-pointer flex-col gap-2 rounded-card-lg border p-card-padding transition",
+                    transferChannel === "baridimob"
+                      ? "border-accent-primary bg-accent-primary/10"
+                      : "border-border bg-surface-1 hover:border-border-strong"
+                  )}
+                >
+                  <p className="font-display text-body font-bold text-text-primary">
+                    {t("checkout.baridimobTitle")}
+                  </p>
+                  <p className="font-mono text-meta text-text-primary">
+                    {paymentMethods?.baridimob.rip ?? "00799999000000000000"}
+                  </p>
+                  <p className="text-caption text-text-secondary">
+                    {t("wal.beneficiary", {
+                      name: paymentMethods?.baridimob.beneficiary ?? "Hamame Education",
+                    })}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-copy-rip-btn
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      copyValue("rip", paymentMethods?.baridimob.rip ?? "00799999000000000000");
+                    }}
+                  >
+                    {copiedKey === "rip" ? t("wal.copied") : t("wal.copy")}
+                  </Button>
+                </div>
+
+                {/* CCP Card */}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  data-channel-card="ccp"
+                  onClick={() => setTransferChannel("ccp")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") setTransferChannel("ccp");
+                  }}
+                  className={cx(
+                    "flex cursor-pointer flex-col gap-2 rounded-card-lg border p-card-padding transition",
+                    transferChannel === "ccp"
+                      ? "border-accent-primary bg-accent-primary/10"
+                      : "border-border bg-surface-1 hover:border-border-strong"
+                  )}
+                >
+                  <p className="font-display text-body font-bold text-text-primary">
+                    {t("checkout.ccpTitle")}
+                  </p>
+                  <p className="font-mono text-meta text-text-primary">
+                    {paymentMethods?.ccp.account ?? "00000000"} ·{" "}
+                    {t("wal.ccpKey", { key: paymentMethods?.ccp.key ?? "00" })}
+                  </p>
+                  <p className="text-caption text-text-secondary">
+                    {t("wal.beneficiary", {
+                      name: paymentMethods?.ccp.beneficiary ?? "Hamame Education",
+                    })}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-copy-ccp-btn
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      copyValue(
+                        "ccp",
+                        `${paymentMethods?.ccp.account ?? "00000000"} ${paymentMethods?.ccp.key ?? "00"}`
+                      );
+                    }}
+                  >
+                    {copiedKey === "ccp" ? t("wal.copied") : t("wal.copy")}
+                  </Button>
+                </div>
+              </div>
+
+              {/* Receipt Screenshot Upload */}
+              <Card className="flex flex-col gap-3">
+                <label htmlFor="checkout-receipt-file" className="text-meta font-semibold text-text-primary">
+                  {t("checkout.receiptUploadLabel")}
+                </label>
+                <input
+                  id="checkout-receipt-file"
+                  data-receipt-input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => void handleReceiptChange(e.target.files?.[0] ?? null)}
+                  className="text-meta text-text-secondary file:mr-3 file:rounded-pill file:border-0 file:bg-surface-2 file:px-4 file:py-2 file:text-meta file:font-semibold file:text-text-primary hover:file:bg-surface-3"
+                />
+                {receiptName ? (
+                  <p className="text-caption font-medium text-success">✓ {receiptName}</p>
+                ) : (
+                  <p className="text-caption text-text-tertiary">{t("checkout.receiptOptionalHint")}</p>
+                )}
+                <div className="pt-2">
+                  <Button
+                    type="button"
+                    size="lg"
+                    data-confirm-transfer-btn
+                    disabled={submitBusy}
+                    onClick={() => void submitOrder(transferChannel)}
+                  >
+                    {submitBusy ? t("wal.submitting") : t("checkout.confirmTransfer")}
+                  </Button>
+                </div>
+              </Card>
+            </div>
+          ) : null}
+
+          {/* Tab 2: Edahabia / CIB (Chargily) */}
+          {paymentTab === "online" ? (
+            <Card className="flex flex-col gap-3">
+              {paymentMethods?.online ? (
+                <>
+                  <p className="text-meta text-text-secondary">{t("wal.onlineNote")}</p>
+                  <div>
+                    <Button
+                      type="button"
+                      size="lg"
+                      disabled={submitBusy}
+                      onClick={() => void submitOrder("edahabia_cib")}
+                    >
+                      {submitBusy ? t("wal.paying") : t("checkout.payOnline")}
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <p className="text-meta text-text-secondary">{t("checkout.onlineUnavailable")}</p>
+              )}
+            </Card>
+          ) : null}
+
+          {/* Tab 3: Activation Code */}
+          {paymentTab === "code" ? (
+            <Card className="flex flex-col gap-3">
+              <Input
+                id="checkout-activation-code"
+                label={t("wal.codeLabel")}
+                placeholder="AC-XXXXXXXXXXXXXXXXXXXX"
+                value={activationCode}
+                onChange={(e) => setActivationCode(e.target.value)}
+                disabled={submitBusy}
+              />
+              <div>
+                <Button
+                  type="button"
+                  size="lg"
+                  data-redeem-activation-btn
+                  disabled={submitBusy || !activationCode.trim()}
+                  onClick={() => void submitOrder("activation_code")}
+                >
+                  {submitBusy ? t("prem.buying") : t("checkout.redeemCodeCta")}
+                </Button>
+              </div>
+            </Card>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* STEP 3: CONFIRMATION */}
+      {step === 3 && confirmedOrder ? (
+        <Card className="mt-section-gap flex flex-col gap-4 border-success/50" data-checkout-step="3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-h2 font-bold text-text-primary">
+              {confirmedOrder.status === "approved"
+                ? t("checkout.confirmApprovedTitle")
+                : t("checkout.confirmPendingTitle")}
+            </h2>
+            <span
+              data-order-status-badge
+              className={cx(
+                "rounded-pill px-3 py-1 text-caption font-semibold",
+                confirmedOrder.status === "approved"
+                  ? "bg-success/15 text-success"
+                  : "bg-accent-primary/15 text-accent-primary"
+              )}
+            >
+              {confirmedOrder.status === "approved"
+                ? t("checkout.confirmApprovedBadge")
+                : t("checkout.confirmPendingBadge")}
+            </span>
+          </div>
+
+          <dl className="grid grid-cols-1 gap-3 rounded-control border border-border bg-surface-2/60 p-4 text-meta sm:grid-cols-2">
+            <div>
+              <dt className="text-caption text-text-tertiary">{t("checkout.orderRefLabel")}</dt>
+              <dd className="font-mono font-bold text-text-primary" data-order-ref>
+                {confirmedOrder.orderRef}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-caption text-text-tertiary">Pack</dt>
+              <dd className="font-semibold text-text-primary">
+                {confirmedOrder.packSlug}
+                {confirmedOrder.facultyName ? ` · ${confirmedOrder.facultyName}` : ""}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-caption text-text-tertiary">Durée</dt>
+              <dd className="font-semibold text-text-primary">
+                {confirmedOrder.duration === "1y"
+                  ? t("checkout.dur1y")
+                  : confirmedOrder.duration === "3m"
+                    ? t("checkout.dur3m")
+                    : t("checkout.dur1m")}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-caption text-text-tertiary">Montant</dt>
+              <dd className="font-bold text-text-primary tabular-nums">
+                {fmtDzd(confirmedOrder.finalPriceDzd, lang)}
+              </dd>
+            </div>
+          </dl>
+
+          {confirmedOrder.groupMemberEmails && confirmedOrder.groupMemberEmails.length > 0 ? (
+            <div>
+              <p className="text-caption font-semibold uppercase tracking-wide text-text-secondary">
+                Membres du groupe ({confirmedOrder.groupMemberEmails.length})
+              </p>
+              <ul className="mt-2 flex flex-wrap gap-1.5">
+                {confirmedOrder.groupMemberEmails.map((m) => (
+                  <li
+                    key={m.userId}
+                    className="rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-caption text-text-primary"
+                  >
+                    {m.fullName ? `${m.fullName} (${m.email})` : m.email}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap gap-3 pt-2">
+            <ButtonLink href={detailHref}>{t("checkout.goToPack")}</ButtonLink>
+            <ButtonLink href="/subscription" variant="outline">
+              {t("checkout.goToSub")}
+            </ButtonLink>
+          </div>
+        </Card>
+      ) : null}
+    </PageShell>
+  );
+}

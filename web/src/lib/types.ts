@@ -101,14 +101,111 @@ export interface PackFacultyOption {
   residanatCount: number;
 }
 
+export type PackDuration = "1m" | "3m" | "1y";
+
+export interface DurationPriceBreakdown {
+  originalDzd: number;
+  finalDzd: number;
+  perMonthDzd: number;
+  endDate: string;
+}
+
+export interface PackPricingPayload {
+  currency: "DZD";
+  startingPriceDzd: number;
+  isTotalDiscount: boolean;
+  discountPercent: number;
+  durations: Record<PackDuration, DurationPriceBreakdown>;
+}
+
+export interface PricingSettings {
+  groupEnabled: boolean;
+  groupMinSize: number;
+  groupDiscountPercent: number;
+  referralEnabled: boolean;
+  referralDiscountPercent: number;
+  referralRewardDays: number;
+  referralRewardAiCredits: number;
+}
+
+export interface PackPaymentMethods {
+  online: boolean;
+  baridimob: { enabled: boolean; rip: string; beneficiary: string; isConfigured: boolean };
+  ccp: { enabled: boolean; account: string; key: string; beneficiary: string; isConfigured: boolean };
+  activationCode: { enabled: boolean };
+  receiptUpload: boolean;
+}
+
+export interface PackQuoteMember {
+  userId: string;
+  email: string;
+  fullName: string | null;
+  isLeader: boolean;
+}
+
+export interface PackQuote {
+  packSlug: string;
+  duration: PackDuration;
+  endDate: string;
+  isFree: boolean;
+  isTotalDiscount: boolean;
+  unitPriceDzd: number;
+  originalPriceDzd: number;
+  discountDzd: number;
+  finalPriceDzd: number;
+  discountPercent: number;
+  discountReason: "free" | "group" | "promo" | "referral" | null;
+  appliedLabel: string | null;
+  stackingNotice: string | null;
+  promoCodeId: string | null;
+  promoCode: string | null;
+  referralUserId: string | null;
+  referralCode: string | null;
+  group: {
+    memberCount: number;
+    minSize: number;
+    discountPercent: number;
+    perStudentDzd: number;
+    totalOriginalDzd: number;
+    totalDiscountDzd: number;
+    totalFinalDzd: number;
+    members: PackQuoteMember[];
+  } | null;
+}
+
+export interface PackOrderSummary {
+  id: string;
+  orderRef: string;
+  packSlug: string;
+  facultyName: string | null;
+  facultySlug: string | null;
+  yearLabel: string | null;
+  duration: PackDuration;
+  paymentMethod: "baridimob" | "ccp" | "edahabia_cib" | "activation_code";
+  originalPriceDzd: number;
+  discountDzd: number;
+  finalPriceDzd: number;
+  discountReason: string | null;
+  promoCode?: string | null;
+  groupMemberEmails?: PackQuoteMember[] | null;
+  status: "pending" | "approved" | "rejected";
+  decisionNote?: string | null;
+  createdAt: string;
+  approvedAt?: string | null;
+  rejectedAt?: string | null;
+  currentPeriodEnd?: string | null;
+  appliedLabel?: string | null;
+}
+
 /** GET /api/packs — single catalog card entry. */
 export interface PackSummary {
   packKey: string;
   kind: "annales" | "externat" | "residanat";
   isFree: boolean;
+  accessMode?: "free" | "premium" | "hidden";
   access?: "free" | "unlocked" | "locked";
   unlockedFacultyName?: string | null;
-  startingPriceJetons?: number | null;
+  pricing?: PackPricingPayload;
   yearLabel: string;
   yearNumber: number | null;
   facultyId: string | null;
@@ -129,6 +226,7 @@ export interface PackSummary {
 export interface PacksCatalogResponse {
   faculties: PackFacultyOption[];
   selectedFaculty: string | null;
+  pricingSettings?: PricingSettings;
   packs: PackSummary[];
 }
 
@@ -159,8 +257,10 @@ export interface PackDetail {
   packKey: string;
   kind: "annales" | "externat" | "residanat";
   isFree: boolean;
+  accessMode?: "free" | "premium" | "hidden";
   access?: "free" | "unlocked" | "locked";
   lockedToSittingFaculty?: string | null;
+  pricing?: PackPricingPayload;
   tab?: "annales" | "externat_program";
   yearLabel: string;
   yearNumber: number | null;

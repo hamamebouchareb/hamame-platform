@@ -1,0 +1,59 @@
+=== HAMAME DA PACK PRICING, CHECKOUT, PROMO/REFERRAL/GROUP & CREDITS IA VERIFICATION ===
+Timestamp: 2026-12-15T20:36:07.046Z
+[HEALTH] status=200 body={"status":"ok","uptime":82,"database":"ok"}
+[SNAPSHOT] externat-y1=null
+[SNAPSHOT] residanat-fac-alger=null
+[SNAPSHOT] pricingSettings={"id":"default","groupEnabled":true,"groupMinSize":4,"groupDiscountPercent":20,"referralEnabled":true,"referralDiscountPercent":10,"referralRewardDays":15,"referralRewardAiCredits":20,"updatedBy":null,"updatedAt":"2026-12-15T20:34:24.220Z"}
+
+--- TEST 1: Free pack (isTotalDiscount: true, originalDzd > 0, finalDzd: 0, 201 session) ---
+[PUT /api/admin/packs/externat-y1] status=200
+[GET /api/packs?faculty=fac-alger externat-y1] {"currency":"DZD","startingPriceDzd":550,"isTotalDiscount":true,"discountPercent":100,"durations":{"1m":{"originalDzd":550,"finalDzd":0,"perMonthDzd":0,"endDate":"2027-01-15T20:36:20.231Z"},"3m":{"originalDzd":1350,"finalDzd":0,"perMonthDzd":0,"endDate":"2027-03-15T20:36:20.231Z"},"1y":{"originalDzd":2700,"finalDzd":0,"perMonthDzd":0,"endDate":"2027-12-15T20:36:20.231Z"}}} accessMode=free access=free
+[POST /api/packs/externat-y1/quote] status=200 body={"packSlug":"externat-y1","duration":"1m","endDate":"2027-01-15T20:36:20.243Z","isFree":true,"isTotalDiscount":true,"unitPriceDzd":550,"originalPriceDzd":550,"discountDzd":550,"finalPriceDzd":0,"discountPercent":100,"discountReason":"free","appliedLabel":"Offre gratuite (-100%)","stackingNotice":null,"promoCodeId":null,"promoCode":null,"referralUserId":null,"referralCode":null,"group":null}
+[POST /api/sessions Year 1 free] status=201 id=6b099d91-29f5-4a54-a2aa-14ca1dd6f05a
+
+--- TEST 2: Quote calculator (1m/3m/1y, Promo, Referral, Self-Referral, Group 4+) ---
+[POST /api/admin/promos] status=201 body={"promo":{"id":"1c908ce1-bba5-4091-8f28-1d1216062287","code":"VERIFY-P20-D9C3","type":"percent","value":20,"isActive":true,"expiresAt":null,"maxUses":5,"usedCount":0,"onePerUser":true,"allowedPackSlugs":null,"allowedDurations":null,"createdAt":"2026-12-15T20:36:22.897Z"}}
+[QUOTE residanat-fac-alger 1m] status=200 final=700
+[QUOTE residanat-fac-alger 3m] status=200 final=1700
+[QUOTE residanat-fac-alger 1y] status=200 final=3500
+[QUOTE promo VERIFY-P20-D9C3] status=200 body={"packSlug":"residanat-fac-alger","duration":"1y","endDate":"2027-12-15T20:36:23.400Z","isFree":false,"isTotalDiscount":false,"unitPriceDzd":3500,"originalPriceDzd":3500,"discountDzd":700,"finalPriceDzd":2800,"discountPercent":20,"discountReason":"promo","appliedLabel":"Code promo VERIFY-P20-D9C3 (-20%)","stackingNotice":null,"promoCodeId":"1c908ce1-bba5-4091-8f28-1d1216062287","promoCode":"VERIFY-P20-D9C3","referralUserId":null,"referralCode":null,"group":null}
+[GET /api/users/me referrer] referralCode=HAM-7JESWH
+[QUOTE self-referral] status=400 code=SELF_REFERRAL_FORBIDDEN
+[QUOTE friend-referral] status=200 body={"packSlug":"residanat-fac-alger","duration":"1m","endDate":"2027-01-15T20:36:26.141Z","isFree":false,"isTotalDiscount":false,"unitPriceDzd":700,"originalPriceDzd":700,"discountDzd":70,"finalPriceDzd":630,"discountPercent":10,"discountReason":"referral","appliedLabel":"Parrainage HAM-7JESWH (-10%)","stackingNotice":null,"promoCodeId":null,"promoCode":null,"referralUserId":"37775c35-5d54-41db-84d3-d20b8ad74f4d","referralCode":"HAM-7JESWH","group":null}
+[QUOTE group <4] status=400 code=GROUP_MIN_SIZE_NOT_MET
+[QUOTE group unregistered] status=400 code=GROUP_MEMBER_NOT_FOUND
+[QUOTE group 4+ valid] status=200 group={"memberCount":4,"minSize":4,"discountPercent":20,"perStudentDzd":2800,"totalOriginalDzd":14000,"totalDiscountDzd":2800,"totalFinalDzd":11200,"members":[{"userId":"fcba618e-8a95-4e61-a14b-d42c6e43a9ac","email":"verify-leader-608e00da@hamame.invalid","fullName":"VERIFY leader","isLeader":true},{"userId":"9873179b-89e9-4ac7-9dc4-5f0b66a8463c","email":"verify-m2-efb2062a@hamame.invalid","fullName":"VERIFY m2","isLeader":false},{"userId":"0388cab3-247a-4637-b28a-5bd3e382a093","email":"verify-m3-6386a467@hamame.invalid","fullName":"VERIFY m3","isLeader":false},{"userId":"23f5565c-4431-49c7-a851-1106066d22b2","email":"verify-m4-775bf750@hamame.invalid","fullName":"VERIFY m4","isLeader":false}]}
+
+--- TEST 3: Atomic Admin Approval of 4+ Group Order ---
+[POST /api/packs/residanat-fac-alger/orders group] status=201 ref=HM-20261215-0976D8 final=11200
+[POST /api/admin/orders/:id/approve group] status=200 grantedCount=4
+[MEMBER verify-leader-608e00da@hamame.invalid] alger=unlocked (locked=Alger), oran=locked
+[MEMBER verify-m2-efb2062a@hamame.invalid] alger=unlocked (locked=Alger), oran=locked
+[MEMBER verify-m3-6386a467@hamame.invalid] alger=unlocked (locked=Alger), oran=locked
+[MEMBER verify-m4-775bf750@hamame.invalid] alger=unlocked (locked=Alger), oran=locked
+
+--- TEST 4: Referral Order Approval & Single-Reward Guard + Promo usedCount ---
+[APPROVE referral order] status=200 referrerRewarded=true
+[REFERRER AiCreditBalance] purchasedCredits=20
+[QUOTE duplicate referral] status=409 code=REFERRAL_ALREADY_USED
+[PROMO usedCount after approval] usedCount=1
+
+--- TEST 5: Crédits IA (Wallet & AdMob) Isolation ---
+[GET /api/wallet] status=200 balance=0 aiPacks=3 hasPremiumOffers=false
+[POST /api/wallet/premium] status=410 code=PACK_PURCHASE_DA_ONLY
+[GET /api/ads/reward-status] status=200 body={"todayAdsWatched":0,"maxAdsPerDay":4,"bonusQuestionsPerAd":15,"bonusQuestionsToday":0}
+
+--- TEST 6: Playwright UI Verification on http://localhost:3001 ---
+[UI /qcm annales-national] 26,384 QCM Gratuit · -100% Pack Annales Officielles — National 60 modules · Annales 2000–2027 500 DA 0 DA -100% Offre gratuite 0 / 26,384 résolus 0 % Voir les détails Accéder au pack →
+[UI /qcm residanat-fac-alger] 10,446 QCM Résidanat — Alger 51 spécialités · Annales 2002–2026 À partir de 700 DA · valable 1 mois 0 / 10,446 résolus 0 % Voir les détails Acheter ce pack
+[UI Checkout Step 1 Promo] crossed=3 500 DA final=2 800 DA
+[UI Checkout Step 1 Group] Total groupe (4 étudiants) : 11 200 DA 2 800 DA / étudiant VERIFY uistudent (verify-uistudent-434dc635@hamame.invalid) ★ VERIFY m2 (verify-m2-efb2062a@hamame.invalid) VERIFY m3 (verify-m3-6386a467@hamame.invalid) VERIFY m4 (verify-m4-775bf750@hamame.invalid)
+[UI Checkout Step 3] orderRef=HM-20261215-78FECE badge=En attente de validation — sous 24h max
+[UI /subscription] referralCode=HAM-UNRBDH hasOrderRef=true
+[UI /admin/packs persistence] residanat-fac-alger 1m after reload=750
+[UI /admin/packs promos] created VERIFY-UI-2F29
+[UI /admin/packs orders] pending order HM-20261215-78FECE visible
+[UI ERRORS] pageErrors=0 consoleErrors=0
+
+=== ALL TESTS PASSED! PROCEEDING TO CLEANUP & RESTORE ===
+[CLEANUP PROOF] remainingTestOrders=0 remainingTestPromos=0 restoredExtY1=null restoredResAlger=null

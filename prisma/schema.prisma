@@ -118,6 +118,9 @@ model User {
   dailyQuestionLimitOverride  Int?      @map("daily_question_limit_override")
   unlimitedQuestionsOverride  Boolean   @default(false) @map("unlimited_questions_override")
   aiDailyAllowanceOverride    Int?      @map("ai_daily_allowance_override")
+  // Student referral (Parrainage): unique code e.g. HAM-XXXXXX, and optional referrer link.
+  referralCode                String?   @unique @map("referral_code")
+  referredById                String?   @map("referred_by_id") @db.Uuid
   createdAt                   DateTime  @default(now()) @map("created_at") @db.Timestamptz
   updatedAt                   DateTime  @updatedAt @map("updated_at") @db.Timestamptz
 
@@ -126,6 +129,8 @@ model User {
   // Named universityRef, not university, because the vestigial free-text `university`
   // column above still owns that name.
   universityRef University? @relation(fields: [universityId], references: [id])
+  referredBy    User?       @relation("UserReferrals", fields: [referredById], references: [id], onDelete: SetNull)
+  referrals     User[]      @relation("UserReferrals")
 
   userRoles                      UserRole[]
   notificationPreferences        NotificationPreference[]
@@ -188,6 +193,9 @@ model User {
   dailyQuestionUsage             DailyQuestionUsage[]
   adQcmRewards                   AdQcmReward[]
   userPacks                      UserPack[]
+  packOrders                     PackOrder[]              @relation("PackOrderBuyer")
+  referredPackOrders             PackOrder[]              @relation("PackOrderReferrer")
+  decidedPackOrders              PackOrder[]              @relation("PackOrderDecider")
 
   @@map("users")
 }
@@ -387,6 +395,7 @@ model Faculty {
   simulations          Simulation[]
   studyGroups          StudyGroup[]
   subscriptions        Subscription[]
+  packOrders           PackOrder[]
 
   @@map("faculties")
 }
@@ -411,6 +420,7 @@ model Year {
   studyGroups          StudyGroup[]
   subscriptions        Subscription[]
   packs                Pack[]
+  packOrders           PackOrder[]
 
   @@index([label, facultyId])
   @@map("years")
@@ -1082,16 +1092,26 @@ model ActivationCode {
   @@map("activation_codes")
 }
 
-// V2
+// Unified PromoCode model: supports checkout DZD/percent discounts as well as
+// legacy grantsDays redemptions.
 model PromoCode {
   id                String    @id @default(uuid()) @db.Uuid
   code              String    @unique
-  type              String // 'referral' | 'discount'
-  value             Json      @db.JsonB
+  type              String // 'percent' | 'fixed_dzd' | 'referral' | 'discount'
+  value             Json      @default("{}") @db.JsonB
+  discountValue     Int?      @map("discount_value")
+  isActive          Boolean   @default(true) @map("is_active")
+  maxUses           Int?      @map("max_uses")
+  usedCount         Int       @default(0) @map("used_count")
+  onePerUser        Boolean   @default(true) @map("one_per_user")
   maxUsesPerAccount Int       @default(1) @map("max_uses_per_account") // BR-16 abuse cap
+  allowedPackSlugs  Json?     @map("allowed_pack_slugs") @db.JsonB
+  allowedDurations  Json?     @map("allowed_durations") @db.JsonB
   expiresAt         DateTime? @map("expires_at") @db.Timestamptz
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
 
   redemptions PromoCodeRedemption[]
+  packOrders  PackOrder[]
 
   @@map("promo_codes")
 }
@@ -1682,20 +1702,83 @@ model AdQcmReward {
   @@map("ad_qcm_rewards")
 }
 
-// Per-pack accessibility ("free" | "premium" | "hidden") and optional Jetons
-// price overrides per duration tier (monthly / semester / annual).
-// Managed by admins via /api/admin/packs; missing rows fall back to defaults
-// (annales-* = "free", externat-y1..y6 & residanat-* = "premium", prices = global PremiumOffer).
+// Per-pack accessibility ("free" | "premium" | "hidden") and direct DA (DZD)
+// prices for 1 month / 3 months / 1 year.
+// Managed by admins via /api/admin/packs; null prices fall back to pack-type defaults
+// (Externat: 500/1200/2500 DA, Résidanat: 700/1700/3500 DA).
+// When accessMode === "free", stored DA prices remain intact so UI renders crossed-out -> 0 DA (-100%).
 model PackConfig {
-  id                  String   @id @default(uuid()) @db.Uuid
-  configKey           String   @unique @map("config_key")
-  accessMode          String   @default("premium") @map("access_mode")
-  priceMonthlyJetons  Int?     @map("price_monthly_jetons")
-  priceSemesterJetons Int?     @map("price_semester_jetons")
-  priceAnnualJetons   Int?     @map("price_annual_jetons")
-  updatedBy           String?  @map("updated_by") @db.Uuid
-  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt           DateTime @updatedAt @map("updated_at") @db.Timestamptz
+  id              String   @id @default(uuid()) @db.Uuid
+  configKey       String   @unique @map("config_key")
+  accessMode      String   @default("premium") @map("access_mode")
+  price1MonthDzd  Int?     @map("price_1m_dzd")
+  price3MonthsDzd Int?     @map("price_3m_dzd")
+  price1YearDzd   Int?     @map("price_1y_dzd")
+  updatedBy       String?  @map("updated_by") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
   @@map("pack_configs")
+}
+
+// Singleton global pricing settings for Group Discounts and Student Referrals.
+model PricingSettings {
+  id                      String   @id @default("default")
+  groupEnabled            Boolean  @default(true) @map("group_enabled")
+  groupMinSize            Int      @default(4) @map("group_min_size")
+  groupDiscountPercent    Int      @default(20) @map("group_discount_percent")
+  referralEnabled         Boolean  @default(true) @map("referral_enabled")
+  referralDiscountPercent Int      @default(10) @map("referral_discount_percent")
+  referralRewardDays      Int      @default(15) @map("referral_reward_days")
+  referralRewardAiCredits Int      @default(20) @map("referral_reward_ai_credits")
+  updatedBy               String?  @map("updated_by") @db.Uuid
+  updatedAt               DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("pricing_settings")
+}
+
+// Direct DA (DZD) Pack Purchase Orders (BaridiMob, CCP, Edahabia/CIB Chargily, Activation Code).
+// Admin approval unlocks the strict-locked Subscription for the buyer (or ALL verified groupMemberIds)
+// atomically in one prisma.$transaction, increments PromoCode.usedCount, and rewards referrers once.
+model PackOrder {
+  id                 String    @id @default(uuid()) @db.Uuid
+  orderRef           String    @unique @map("order_ref")
+  userId             String    @map("user_id") @db.Uuid
+  packSlug           String    @map("pack_slug")
+  facultyId          String?   @map("faculty_id") @db.Uuid
+  yearId             String?   @map("year_id") @db.Uuid
+  duration           String // '1m' | '3m' | '1y'
+  paymentMethod      String    @map("payment_method") // 'baridimob' | 'ccp' | 'edahabia_cib' | 'activation_code'
+  originalPriceDzd   Int       @map("original_price_dzd")
+  discountDzd        Int       @default(0) @map("discount_dzd")
+  finalPriceDzd      Int       @map("final_price_dzd")
+  discountReason     String?   @map("discount_reason") // 'promo' | 'referral' | 'group' | 'free' | null
+  promoCodeId        String?   @map("promo_code_id") @db.Uuid
+  referralUserId     String?   @map("referral_user_id") @db.Uuid
+  referralRewardedAt DateTime? @map("referral_rewarded_at") @db.Timestamptz
+  groupMemberIds     Json?     @map("group_member_ids") @db.JsonB
+  groupMemberEmails  Json?     @map("group_member_emails") @db.JsonB
+  receiptUrl         String?   @map("receipt_url")
+  receiptMime        String?   @map("receipt_mime")
+  providerCheckoutId String?   @unique @map("provider_checkout_id")
+  checkoutUrl        String?   @map("checkout_url")
+  status             String    @default("pending") // 'pending' | 'approved' | 'rejected'
+  decisionNote       String?   @map("decision_note")
+  decidedBy          String?   @map("decided_by") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  approvedAt         DateTime? @map("approved_at") @db.Timestamptz
+  rejectedAt         DateTime? @map("rejected_at") @db.Timestamptz
+
+  user         User       @relation("PackOrderBuyer", fields: [userId], references: [id], onDelete: Cascade)
+  promoCode    PromoCode? @relation(fields: [promoCodeId], references: [id], onDelete: SetNull)
+  referralUser User?      @relation("PackOrderReferrer", fields: [referralUserId], references: [id], onDelete: SetNull)
+  decider      User?      @relation("PackOrderDecider", fields: [decidedBy], references: [id], onDelete: SetNull)
+  faculty      Faculty?   @relation(fields: [facultyId], references: [id], onDelete: SetNull)
+  year         Year?      @relation(fields: [yearId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@index([promoCodeId])
+  @@index([referralUserId])
+  @@map("pack_orders")
 }

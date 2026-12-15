@@ -15,18 +15,25 @@ import { sendDailyPushReminders } from "../jobs/sendDailyPushReminders";
 import { awardBadgeIdempotent, notifyBadgeEarned } from "../lib/badge-awards";
 import { getDailyQuestionsView, parsePlanFeatures } from "../lib/entitlements";
 import { resolveAiCreditAllowances } from "../lib/ai/credits";
-import { DZD_PER_JETON } from "../lib/wallet";
 import { EXCLUDED_RESIDANAT_EXTERNAT_MODULES } from "../lib/question-filters";
 import {
   defaultAccessModeForPackKey,
   extractSittingFacultyFromLabel,
   facultyShortName,
   invalidatePackConfigCache,
-  offerTierForDuration,
   SITTING_FACULTY_TO_SLUG,
   SLUG_TO_SITTING_FACULTY,
   type PackAccessMode,
 } from "../lib/pack-scope";
+import {
+  DEFAULT_PACK_PRICES_DZD,
+  defaultPricesForPackSlug,
+  invalidatePricingSettingsCache,
+  loadPricingSettings,
+} from "../lib/pack-pricing";
+import { approvePackOrder } from "../lib/pack-orders";
+import { signedReceiptUrl } from "../lib/receipt-storage";
+import { createNotificationBestEffort } from "./notifications.routes";
 
 // ============================================================================
 // SECURITY GAP CLOSED — role enforcement is now in place on this router.
@@ -1376,7 +1383,7 @@ router.patch("/associations/:id", requireAdmin, validateParams(uuidParam("id")),
 // ---------------------------------------------------------------------------
 // Admin Pack Control (/api/admin/packs)
 // Controls per-pack accessibility ("free" | "premium" | "hidden") and
-// optional Jetons price overrides (monthly / semester / annual).
+// direct DA (DZD) prices for 1m / 3m / 1y.
 // ---------------------------------------------------------------------------
 
 const packConfigKeyParamSchema = z.object({
@@ -1393,9 +1400,9 @@ const packConfigKeyParamSchema = z.object({
 
 const upsertPackConfigSchema = z.object({
   accessMode: z.enum(["free", "premium", "hidden"]),
-  priceMonthlyJetons: z.number().int().min(1).max(100_000).nullable().optional(),
-  priceSemesterJetons: z.number().int().min(1).max(100_000).nullable().optional(),
-  priceAnnualJetons: z.number().int().min(1).max(100_000).nullable().optional(),
+  price1MonthDzd: z.number().int().min(0).max(500_000).nullable().optional(),
+  price3MonthsDzd: z.number().int().min(0).max(500_000).nullable().optional(),
+  price1YearDzd: z.number().int().min(0).max(500_000).nullable().optional(),
 });
 
 const ADMIN_EXTERNAT_YEARS = [
@@ -1416,29 +1423,7 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
     });
     const configRows = await prisma.packConfig.findMany();
     const configByKey = new Map(configRows.map((c) => [c.configKey, c]));
-
-    const activeOffers = await prisma.premiumOffer.findMany({
-      where: { isActive: true },
-      orderBy: { durationDays: "asc" },
-      select: { durationDays: true, priceJetons: true },
-    });
-    const defaultPrices: {
-      monthly: number | null;
-      semester: number | null;
-      annual: number | null;
-      dzdPerJeton: number;
-    } = {
-      monthly: null,
-      semester: null,
-      annual: null,
-      dzdPerJeton: DZD_PER_JETON,
-    };
-    for (const offer of activeOffers) {
-      const tier = offerTierForDuration(offer.durationDays);
-      if (defaultPrices[tier] === null) {
-        defaultPrices[tier] = offer.priceJetons;
-      }
-    }
+    const pricingSettings = await loadPricingSettings(prisma);
 
     // Single SQL pass to compute question counts for every configurable pack.
     const excludedCategories = [...EXCLUDED_RESIDANAT_EXTERNAT_MODULES];
@@ -1548,6 +1533,7 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
         stored?.accessMode === "free" || stored?.accessMode === "premium" || stored?.accessMode === "hidden"
           ? stored.accessMode
           : defaultMode;
+      const defaults = defaultPricesForPackSlug(opts.configKey);
       return {
         configKey: opts.configKey,
         group: opts.group,
@@ -1558,9 +1544,12 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
         isFacultyOverride: Boolean(opts.isFacultyOverride),
         defaultAccessMode: defaultMode,
         accessMode: effectiveMode,
-        priceMonthlyJetons: stored?.priceMonthlyJetons ?? null,
-        priceSemesterJetons: stored?.priceSemesterJetons ?? null,
-        priceAnnualJetons: stored?.priceAnnualJetons ?? null,
+        price1MonthDzd: stored?.price1MonthDzd ?? null,
+        price3MonthsDzd: stored?.price3MonthsDzd ?? null,
+        price1YearDzd: stored?.price1YearDzd ?? null,
+        defaultPrice1MonthDzd: defaults["1m"],
+        defaultPrice3MonthsDzd: defaults["3m"],
+        defaultPrice1YearDzd: defaults["1y"],
         isCustomized: Boolean(stored),
         questionCount: countByKey.get(opts.configKey) ?? 0,
         updatedAt: stored?.updatedAt.toISOString() ?? null,
@@ -1634,7 +1623,7 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
       );
     }
 
-    res.status(200).json({ defaultPrices, packs });
+    res.status(200).json({ defaultPrices: DEFAULT_PACK_PRICES_DZD, pricingSettings, packs });
   } catch (err) {
     next(err);
   }
@@ -1649,16 +1638,16 @@ async function upsertAdminPackConfig(req: Request, res: Response, next: NextFunc
       create: {
         configKey,
         accessMode: body.accessMode,
-        priceMonthlyJetons: body.priceMonthlyJetons ?? null,
-        priceSemesterJetons: body.priceSemesterJetons ?? null,
-        priceAnnualJetons: body.priceAnnualJetons ?? null,
+        price1MonthDzd: body.price1MonthDzd ?? null,
+        price3MonthsDzd: body.price3MonthsDzd ?? null,
+        price1YearDzd: body.price1YearDzd ?? null,
         updatedBy: req.auth!.userId,
       },
       update: {
         accessMode: body.accessMode,
-        ...(body.priceMonthlyJetons !== undefined ? { priceMonthlyJetons: body.priceMonthlyJetons } : {}),
-        ...(body.priceSemesterJetons !== undefined ? { priceSemesterJetons: body.priceSemesterJetons } : {}),
-        ...(body.priceAnnualJetons !== undefined ? { priceAnnualJetons: body.priceAnnualJetons } : {}),
+        ...(body.price1MonthDzd !== undefined ? { price1MonthDzd: body.price1MonthDzd } : {}),
+        ...(body.price3MonthsDzd !== undefined ? { price3MonthsDzd: body.price3MonthsDzd } : {}),
+        ...(body.price1YearDzd !== undefined ? { price1YearDzd: body.price1YearDzd } : {}),
         updatedBy: req.auth!.userId,
       },
     });
@@ -1694,5 +1683,397 @@ router.delete(
   validateParams(packConfigKeyParamSchema),
   deleteAdminPackConfig
 );
+
+// ---------------------------------------------------------------------------
+// Admin Global Pricing Settings (/api/admin/pricing-settings)
+// Controls Group Discount (enabled, minSize, discountPercent) & Student Referral.
+// ---------------------------------------------------------------------------
+
+const updatePricingSettingsSchema = z.object({
+  groupEnabled: z.boolean().optional(),
+  groupMinSize: z.number().int().min(2).max(50).optional(),
+  groupDiscountPercent: z.number().int().min(1).max(90).optional(),
+  referralEnabled: z.boolean().optional(),
+  referralDiscountPercent: z.number().int().min(1).max(90).optional(),
+  referralRewardDays: z.number().int().min(0).max(365).optional(),
+  referralRewardAiCredits: z.number().int().min(0).max(1000).optional(),
+});
+
+async function getAdminPricingSettings(_req: Request, res: Response, next: NextFunction) {
+  try {
+    const settings = await loadPricingSettings(prisma);
+    res.status(200).json({ settings });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function updateAdminPricingSettings(req: Request, res: Response, next: NextFunction) {
+  try {
+    const body = req.body as z.infer<typeof updatePricingSettingsSchema>;
+    const row = await prisma.pricingSettings.upsert({
+      where: { id: "default" },
+      create: {
+        id: "default",
+        groupEnabled: body.groupEnabled ?? true,
+        groupMinSize: body.groupMinSize ?? 4,
+        groupDiscountPercent: body.groupDiscountPercent ?? 20,
+        referralEnabled: body.referralEnabled ?? true,
+        referralDiscountPercent: body.referralDiscountPercent ?? 10,
+        referralRewardDays: body.referralRewardDays ?? 15,
+        referralRewardAiCredits: body.referralRewardAiCredits ?? 20,
+        updatedBy: req.auth!.userId,
+      },
+      update: {
+        ...(body.groupEnabled !== undefined ? { groupEnabled: body.groupEnabled } : {}),
+        ...(body.groupMinSize !== undefined ? { groupMinSize: body.groupMinSize } : {}),
+        ...(body.groupDiscountPercent !== undefined ? { groupDiscountPercent: body.groupDiscountPercent } : {}),
+        ...(body.referralEnabled !== undefined ? { referralEnabled: body.referralEnabled } : {}),
+        ...(body.referralDiscountPercent !== undefined ? { referralDiscountPercent: body.referralDiscountPercent } : {}),
+        ...(body.referralRewardDays !== undefined ? { referralRewardDays: body.referralRewardDays } : {}),
+        ...(body.referralRewardAiCredits !== undefined ? { referralRewardAiCredits: body.referralRewardAiCredits } : {}),
+        updatedBy: req.auth!.userId,
+      },
+    });
+    invalidatePricingSettingsCache();
+    res.status(200).json({ settings: row });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get("/pricing-settings", requireAdmin, getAdminPricingSettings);
+router.put(
+  "/pricing-settings",
+  requireAdmin,
+  validateBody(updatePricingSettingsSchema),
+  updateAdminPricingSettings
+);
+
+// ---------------------------------------------------------------------------
+// Admin Unified Promo Codes CRUD (/api/admin/promos)
+// Supports percent & fixed_dzd checkout discounts with maxUses, onePerUser,
+// allowedPackSlugs, allowedDurations, and isActive toggle.
+// ---------------------------------------------------------------------------
+
+const createCheckoutPromoSchema = z.object({
+  code: z.string().trim().min(2).max(40),
+  type: z.enum(["percent", "fixed_dzd"]),
+  value: z.number().int().min(1).max(500_000),
+  isActive: z.boolean().optional().default(true),
+  expiresAt: z.string().datetime().nullable().optional(),
+  maxUses: z.number().int().min(1).max(1_000_000).nullable().optional(),
+  onePerUser: z.boolean().optional().default(true),
+  allowedPackSlugs: z.array(z.string().trim().min(1).max(80)).nullable().optional(),
+  allowedDurations: z.array(z.enum(["1m", "3m", "1y"])).nullable().optional(),
+});
+
+const updateCheckoutPromoSchema = createCheckoutPromoSchema.omit({ code: true }).partial();
+
+async function listCheckoutPromos(_req: Request, res: Response, next: NextFunction) {
+  try {
+    const rows = await prisma.promoCode.findMany({
+      where: { type: { in: ["percent", "fixed_dzd"] } },
+      orderBy: { createdAt: "desc" },
+    });
+    res.status(200).json({
+      promos: rows.map((p) => ({
+        id: p.id,
+        code: p.code,
+        type: p.type,
+        value: p.discountValue ?? 0,
+        isActive: p.isActive,
+        expiresAt: p.expiresAt,
+        maxUses: p.maxUses,
+        usedCount: p.usedCount,
+        onePerUser: p.onePerUser,
+        allowedPackSlugs: Array.isArray(p.allowedPackSlugs) ? p.allowedPackSlugs : null,
+        allowedDurations: Array.isArray(p.allowedDurations) ? p.allowedDurations : null,
+        createdAt: p.createdAt,
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createCheckoutPromo(req: Request, res: Response, next: NextFunction) {
+  try {
+    const body = req.body as z.infer<typeof createCheckoutPromoSchema>;
+    if (body.type === "percent" && body.value > 100) {
+      throw new ApiError(400, "INVALID_PERCENT", "Le pourcentage de réduction doit être entre 1 et 100.");
+    }
+    const normalized = body.code.trim().toUpperCase();
+    const existing = await prisma.promoCode.findUnique({ where: { code: normalized } });
+    if (existing) {
+      throw new ApiError(409, "PROMO_CODE_ALREADY_EXISTS", "Un code promo avec ce nom existe déjà.");
+    }
+    const created = await prisma.promoCode.create({
+      data: {
+        code: normalized,
+        type: body.type,
+        discountValue: body.value,
+        value: { [body.type]: body.value },
+        isActive: body.isActive,
+        expiresAt: body.expiresAt ? new Date(body.expiresAt) : null,
+        maxUses: body.maxUses ?? null,
+        onePerUser: body.onePerUser,
+        maxUsesPerAccount: body.onePerUser ? 1 : 999,
+        allowedPackSlugs:
+          body.allowedPackSlugs && body.allowedPackSlugs.length > 0
+            ? body.allowedPackSlugs
+            : Prisma.JsonNull,
+        allowedDurations:
+          body.allowedDurations && body.allowedDurations.length > 0
+            ? body.allowedDurations
+            : Prisma.JsonNull,
+      },
+    });
+    res.status(201).json({
+      promo: {
+        id: created.id,
+        code: created.code,
+        type: created.type,
+        value: created.discountValue ?? 0,
+        isActive: created.isActive,
+        expiresAt: created.expiresAt,
+        maxUses: created.maxUses,
+        usedCount: created.usedCount,
+        onePerUser: created.onePerUser,
+        allowedPackSlugs: Array.isArray(created.allowedPackSlugs) ? created.allowedPackSlugs : null,
+        allowedDurations: Array.isArray(created.allowedDurations) ? created.allowedDurations : null,
+        createdAt: created.createdAt,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function updateCheckoutPromo(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params as { id: string };
+    const body = req.body as z.infer<typeof updateCheckoutPromoSchema>;
+    const existing = await prisma.promoCode.findUnique({ where: { id } });
+    if (!existing) {
+      throw new ApiError(404, "PROMO_CODE_NOT_FOUND", "Code promo introuvable.");
+    }
+    const effectiveType = body.type ?? existing.type;
+    if (effectiveType === "percent" && body.value !== undefined && body.value > 100) {
+      throw new ApiError(400, "INVALID_PERCENT", "Le pourcentage de réduction doit être entre 1 et 100.");
+    }
+    const updated = await prisma.promoCode.update({
+      where: { id },
+      data: {
+        ...(body.type !== undefined ? { type: body.type } : {}),
+        ...(body.value !== undefined ? { discountValue: body.value, value: { [effectiveType]: body.value } } : {}),
+        ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
+        ...(body.expiresAt !== undefined ? { expiresAt: body.expiresAt ? new Date(body.expiresAt) : null } : {}),
+        ...(body.maxUses !== undefined ? { maxUses: body.maxUses } : {}),
+        ...(body.onePerUser !== undefined ? { onePerUser: body.onePerUser, maxUsesPerAccount: body.onePerUser ? 1 : 999 } : {}),
+        ...(body.allowedPackSlugs !== undefined
+          ? {
+              allowedPackSlugs:
+                body.allowedPackSlugs && body.allowedPackSlugs.length > 0
+                  ? body.allowedPackSlugs
+                  : Prisma.JsonNull,
+            }
+          : {}),
+        ...(body.allowedDurations !== undefined
+          ? {
+              allowedDurations:
+                body.allowedDurations && body.allowedDurations.length > 0
+                  ? body.allowedDurations
+                  : Prisma.JsonNull,
+            }
+          : {}),
+      },
+    });
+    res.status(200).json({
+      promo: {
+        id: updated.id,
+        code: updated.code,
+        type: updated.type,
+        value: updated.discountValue ?? 0,
+        isActive: updated.isActive,
+        expiresAt: updated.expiresAt,
+        maxUses: updated.maxUses,
+        usedCount: updated.usedCount,
+        onePerUser: updated.onePerUser,
+        allowedPackSlugs: Array.isArray(updated.allowedPackSlugs) ? updated.allowedPackSlugs : null,
+        allowedDurations: Array.isArray(updated.allowedDurations) ? updated.allowedDurations : null,
+        createdAt: updated.createdAt,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deleteCheckoutPromo(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params as { id: string };
+    const existing = await prisma.promoCode.findUnique({ where: { id }, select: { id: true } });
+    if (!existing) {
+      throw new ApiError(404, "PROMO_CODE_NOT_FOUND", "Code promo introuvable.");
+    }
+    await prisma.promoCode.delete({ where: { id } });
+    res.status(200).json({ deleted: true, id });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get("/promos", requireAdmin, listCheckoutPromos);
+router.post("/promos", requireAdmin, validateBody(createCheckoutPromoSchema), createCheckoutPromo);
+router.patch("/promos/:id", requireAdmin, validateParams(uuidParam("id")), validateBody(updateCheckoutPromoSchema), updateCheckoutPromo);
+router.delete("/promos/:id", requireAdmin, validateParams(uuidParam("id")), deleteCheckoutPromo);
+
+// ---------------------------------------------------------------------------
+// Admin Pack Orders Approval (/api/admin/orders)
+// Atomic approval grants strict-locked Subscription for buyer OR ALL 4+ group
+// members, increments PromoCode.usedCount, and rewards referrer once.
+// ---------------------------------------------------------------------------
+
+const listAdminOrdersQuerySchema = z.object({
+  status: z.enum(["pending", "approved", "rejected"]).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+
+async function listAdminOrders(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { status, page, limit } = req.query as unknown as z.infer<typeof listAdminOrdersQuerySchema>;
+    const where = status ? { status } : {};
+    const total = await prisma.packOrder.count({ where });
+    const rows = await prisma.packOrder.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * limit,
+      take: limit,
+      include: {
+        user: { select: { id: true, email: true, fullName: true } },
+        faculty: { select: { id: true, name: true, slug: true } },
+        year: { select: { id: true, label: true } },
+        promoCode: { select: { id: true, code: true } },
+        referralUser: { select: { id: true, email: true, fullName: true, referralCode: true } },
+        decider: { select: { fullName: true } },
+      },
+    });
+    res.status(200).json({
+      orders: rows.map((o) => ({
+        id: o.id,
+        orderRef: o.orderRef,
+        userId: o.userId,
+        userName: o.user.fullName,
+        userEmail: o.user.email,
+        packSlug: o.packSlug,
+        facultyName: o.faculty?.name ?? null,
+        facultySlug: o.faculty?.slug ?? null,
+        yearLabel: o.year?.label ?? null,
+        duration: o.duration,
+        paymentMethod: o.paymentMethod,
+        originalPriceDzd: o.originalPriceDzd,
+        discountDzd: o.discountDzd,
+        finalPriceDzd: o.finalPriceDzd,
+        discountReason: o.discountReason,
+        promoCode: o.promoCode?.code ?? null,
+        referralCode: o.referralUser?.referralCode ?? null,
+        referrerName: o.referralUser?.fullName ?? o.referralUser?.email ?? null,
+        referralRewardedAt: o.referralRewardedAt,
+        groupMemberIds: Array.isArray(o.groupMemberIds) ? o.groupMemberIds : null,
+        groupMemberEmails: Array.isArray(o.groupMemberEmails) ? o.groupMemberEmails : null,
+        hasReceipt: Boolean(o.receiptUrl),
+        receiptUrl: o.receiptUrl,
+        status: o.status,
+        decisionNote: o.decisionNote,
+        decidedBy: o.decider?.fullName ?? null,
+        createdAt: o.createdAt,
+        approvedAt: o.approvedAt,
+        rejectedAt: o.rejectedAt,
+      })),
+      pagination: { page, limit, total },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function getAdminOrderReceipt(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params as { id: string };
+    const row = await prisma.packOrder.findUnique({ where: { id }, select: { receiptUrl: true } });
+    if (!row || !row.receiptUrl) {
+      throw new ApiError(404, "RECEIPT_NOT_FOUND", "Aucun reçu n'est associé à cette commande.");
+    }
+    if (row.receiptUrl.startsWith("inline-receipt:")) {
+      return res.status(200).json({ url: null, note: "Receipt stored in dev fallback mode." });
+    }
+    const url = await signedReceiptUrl(row.receiptUrl);
+    if (!url) throw new ApiError(503, "RECEIPT_STORAGE_NOT_CONFIGURED", "Stockage des reçus indisponible.");
+    res.status(200).json({ url });
+  } catch (err) {
+    next(err);
+  }
+}
+
+const orderDecisionBodySchema = z.object({
+  decisionNote: z.string().trim().max(500).nullable().optional(),
+});
+
+async function approveAdminOrder(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as z.infer<typeof orderDecisionBodySchema>;
+    const result = await approvePackOrder(prisma, {
+      orderId: id,
+      deciderId: req.auth!.userId,
+      decisionNote: body.decisionNote ?? null,
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function rejectAdminOrder(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as z.infer<typeof orderDecisionBodySchema>;
+    const existing = await prisma.packOrder.findUnique({ where: { id } });
+    if (!existing) throw new ApiError(404, "ORDER_NOT_FOUND", "Commande introuvable.");
+    if (existing.status !== "pending") {
+      throw new ApiError(409, "ORDER_ALREADY_DECIDED", "Cette commande a déjà été traitée.");
+    }
+    const now = new Date();
+    const flipped = await prisma.packOrder.updateMany({
+      where: { id, status: "pending" },
+      data: {
+        status: "rejected",
+        rejectedAt: now,
+        decidedBy: req.auth!.userId,
+        decisionNote: body.decisionNote ?? null,
+      },
+    });
+    if (flipped.count !== 1) {
+      throw new ApiError(409, "ORDER_ALREADY_DECIDED", "Cette commande a déjà été traitée.");
+    }
+    await createNotificationBestEffort({
+      userId: existing.userId,
+      category: "prix",
+      title: "Commande refusée",
+      body: `Votre commande ${existing.orderRef} a été refusée.${body.decisionNote ? ` Motif : ${body.decisionNote}` : ""}`,
+    });
+    const updated = await prisma.packOrder.findUnique({ where: { id } });
+    res.status(200).json({ order: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get("/orders", requireAdmin, validateQuery(listAdminOrdersQuerySchema), listAdminOrders);
+router.get("/orders/:id/receipt", requireAdmin, validateParams(uuidParam("id")), getAdminOrderReceipt);
+router.post("/orders/:id/approve", requireAdmin, validateParams(uuidParam("id")), validateBody(orderDecisionBodySchema), approveAdminOrder);
+router.post("/orders/:id/reject", requireAdmin, validateParams(uuidParam("id")), validateBody(orderDecisionBodySchema), rejectAdminOrder);
 
 export default router;

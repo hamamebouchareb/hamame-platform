@@ -7,15 +7,8 @@ import { requireAuth } from "../middleware/auth";
 import { requireRole } from "../middleware/requireRole";
 import { limitWalletActions } from "../middleware/rateLimit";
 import { ApiError } from "../lib/errors";
-import {
-  loadPackConfigsMap,
-  normalizeYearScope,
-  resolveEffectiveOfferPrice,
-  resolveEffectiveOfferPrices,
-  resolvePackConfig,
-  type ResolvedPackConfig,
-} from "../lib/pack-scope";
 import { prisma } from "../lib/prisma";
+import { approvePackOrder } from "../lib/pack-orders";
 import { createNotificationBestEffort } from "./notifications.routes";
 import {
   CUSTOM_MAX_JETONS,
@@ -128,27 +121,6 @@ function serializeOffer(
   };
 }
 
-async function resolvePackConfigForYear(year: {
-  label: string;
-  faculty: { slug: string };
-}): Promise<{ packKey: string; config: ResolvedPackConfig } | null> {
-  if (!year.faculty.slug || year.faculty.slug === "medicine") return null;
-  const norm = normalizeYearScope(year.label);
-  if (!norm) return null;
-  const configsMap = await loadPackConfigsMap(prisma);
-  if (norm.kind === "externat") {
-    return {
-      packKey: norm.packKey,
-      config: resolvePackConfig(configsMap, norm.packKey, year.faculty.slug),
-    };
-  }
-  const packKey = `residanat-${year.faculty.slug}`;
-  return {
-    packKey,
-    config: resolvePackConfig(configsMap, packKey),
-  };
-}
-
 function serializeAiPack(pack: {
   id: string;
   label: string;
@@ -168,12 +140,6 @@ function serializeAiPack(pack: {
     sortOrder: pack.sortOrder,
     isActive: pack.isActive,
   };
-}
-
-function addDays(date: Date, days: number): Date {
-  const result = new Date(date);
-  result.setDate(result.getDate() + days);
-  return result;
 }
 
 // Marks an online order paid and credits it. Safe to call any number of
@@ -242,6 +208,21 @@ async function chargilyWebhook(req: Request, res: Response, next: NextFunction) 
       if (order) {
         const checkout = await getChargilyCheckout(checkoutId);
         await settleOnlineOrder(order.id, checkout.status);
+      } else {
+        const packOrder = await prisma.packOrder.findUnique({
+          where: { providerCheckoutId: checkoutId },
+          select: { id: true, status: true },
+        });
+        if (packOrder && packOrder.status === "pending") {
+          const checkout = await getChargilyCheckout(checkoutId);
+          if (checkout.status === "paid") {
+            await approvePackOrder(prisma, {
+              orderId: packOrder.id,
+              deciderId: null,
+              decisionNote: "Paid via Chargily webhook (Edahabia/CIB)",
+            });
+          }
+        }
       }
     }
     res.status(200).json({ received: true });
@@ -278,55 +259,15 @@ router.use(requireAuth);
 // Student surface
 // ---------------------------------------------------------------------------
 
-const walletQuerySchema = z.object({
-  yearId: z.string().uuid().optional(),
-});
-
-// GET /api/wallet — balance, prices (optionally resolved for a specific yearId's PackConfig)
-// and which payment methods are live.
+// GET /api/wallet — Crédits IA wallet balance, AI credit packs, and payment methods.
 async function getWallet(req: Request, res: Response, next: NextFunction) {
   try {
     warnIfChargilyMissing();
     const userId = req.auth!.userId;
-    const rawYearId = typeof req.query.yearId === "string" ? req.query.yearId.trim() : undefined;
-    const parsedYear = rawYearId ? walletQuerySchema.safeParse({ yearId: rawYearId }) : null;
-    const yearId = parsedYear?.success ? parsedYear.data.yearId : undefined;
 
     const account = await prisma.walletAccount.findUnique({ where: { userId } });
     const packs = await prisma.jetonPack.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
-    const offers = await prisma.premiumOffer.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
     const aiPacks = await prisma.aiCreditPack.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
-
-    let packPricing: {
-      yearId: string;
-      packKey: string;
-      facultySlug: string;
-      accessMode: "free" | "premium" | "hidden";
-      isCustomized: boolean;
-    } | null = null;
-    let effectiveOffers = offers.map((o) => serializeOffer(o, false));
-
-    if (yearId) {
-      const year = await prisma.year.findFirst({
-        where: { id: yearId, faculty: { rolloutStatus: { in: ["beta", "live"] } } },
-        select: { id: true, label: true, faculty: { select: { slug: true } } },
-      });
-      if (year) {
-        const resolved = await resolvePackConfigForYear(year);
-        if (resolved) {
-          packPricing = {
-            yearId: year.id,
-            packKey: resolved.packKey,
-            facultySlug: year.faculty.slug,
-            accessMode: resolved.config.accessMode,
-            isCustomized: resolved.config.isCustomized,
-          };
-          effectiveOffers = resolveEffectiveOfferPrices(offers, resolved.config, DZD_PER_JETON).map(
-            (o) => serializeOffer(o, o.isCustomPrice)
-          );
-        }
-      }
-    }
 
     res.json({
       balance: account?.balance ?? 0,
@@ -334,8 +275,6 @@ async function getWallet(req: Request, res: Response, next: NextFunction) {
       spentTotal: account?.spentTotal ?? 0,
       pricing: { dzdPerJeton: DZD_PER_JETON, customMin: CUSTOM_MIN_JETONS, customMax: CUSTOM_MAX_JETONS },
       packs: packs.map(serializePack),
-      premiumOffers: effectiveOffers,
-      packPricing,
       aiCreditPacks: aiPacks.map(serializeAiPack),
       methods: {
         online: isChargilyConfigured(),
@@ -348,44 +287,6 @@ async function getWallet(req: Request, res: Response, next: NextFunction) {
         instagram: envValue("WALLET_CONTACT_INSTAGRAM"),
         facebook: envValue("WALLET_CONTACT_FACEBOOK"),
       },
-    });
-  } catch (err) {
-    next(err);
-  }
-}
-
-const packPricingQuerySchema = z.object({
-  yearId: z.string().uuid(),
-});
-
-// GET /api/wallet/pack-pricing?yearId=<uuid> — effective offer prices + accessMode for a selected (faculty, year) pack.
-async function getPackPricing(req: Request, res: Response, next: NextFunction) {
-  try {
-    const { yearId } = req.query as unknown as z.infer<typeof packPricingQuerySchema>;
-    const year = await prisma.year.findFirst({
-      where: { id: yearId, faculty: { rolloutStatus: { in: ["beta", "live"] } } },
-      select: { id: true, label: true, faculty: { select: { slug: true } } },
-    });
-    if (!year) throw new ApiError(404, "YEAR_NOT_FOUND", "This year does not exist.");
-    const resolved = await resolvePackConfigForYear(year);
-    if (!resolved) {
-      throw new ApiError(
-        400,
-        "INVALID_YEAR_FOR_PREMIUM",
-        "Premium can only be activated for a selectable faculty and Externat (1ère–6ème année) or Résidanat year."
-      );
-    }
-    const offers = await prisma.premiumOffer.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
-    const effectiveOffers = resolveEffectiveOfferPrices(offers, resolved.config, DZD_PER_JETON).map(
-      (o) => serializeOffer(o, o.isCustomPrice)
-    );
-    res.json({
-      yearId: year.id,
-      packKey: resolved.packKey,
-      facultySlug: year.faculty.slug,
-      accessMode: resolved.config.accessMode,
-      isCustomized: resolved.config.isCustomized,
-      premiumOffers: effectiveOffers,
     });
   } catch (err) {
     next(err);
@@ -650,127 +551,16 @@ async function redeemRechargeCode(req: Request, res: Response, next: NextFunctio
   }
 }
 
-const premiumPurchaseSchema = z.object({ offerId: z.string().uuid(), yearId: z.string().uuid() });
-
-// POST /api/wallet/premium — buy a Premium offer for one faculty-year with jetons.
-// Stacks on a running Premium of the same year; a running Premium on another
-// year must end first (one subscription row per student). Bought Premium never
-// auto-renews.
-async function buyPremium(req: Request, res: Response, next: NextFunction) {
-  try {
-    const userId = req.auth!.userId;
-    const body = req.body as z.infer<typeof premiumPurchaseSchema>;
-    const offer = await prisma.premiumOffer.findFirst({ where: { id: body.offerId, isActive: true } });
-    if (!offer) throw new ApiError(404, "OFFER_NOT_FOUND", "This offer does not exist.");
-    const year = await prisma.year.findFirst({
-      where: { id: body.yearId, faculty: { rolloutStatus: { in: ["beta", "live"] } } },
-      select: { id: true, facultyId: true, label: true, faculty: { select: { name: true, slug: true } } },
-    });
-    if (!year) throw new ApiError(404, "YEAR_NOT_FOUND", "This year does not exist.");
-    if (year.faculty.slug === "medicine" || normalizeYearScope(year.label) === null) {
-      throw new ApiError(
-        400,
-        "INVALID_YEAR_FOR_PREMIUM",
-        "Premium can only be activated for a selectable faculty and Externat (1ère–6ème année) or Résidanat year."
-      );
-    }
-    const resolvedPack = await resolvePackConfigForYear(year);
-    if (resolvedPack?.config.accessMode === "free") {
-      throw new ApiError(400, "PACK_ALREADY_FREE", "Ce pack est déjà gratuit.");
-    }
-    if (resolvedPack?.config.accessMode === "hidden") {
-      throw new ApiError(400, "PACK_NOT_AVAILABLE", "Ce pack n'est pas disponible.");
-    }
-    const effectivePriceJetons = resolveEffectiveOfferPrice(
-      offer,
-      resolvedPack?.config ?? null
-    ).priceJetons;
-
-    const premiumPlan = await prisma.plan.findFirst({ where: { name: "premium", isActive: true } });
-    if (!premiumPlan) throw new ApiError(500, "PREMIUM_PLAN_MISSING", "No active premium plan is configured.");
-    const profile = await prisma.user.findUnique({ where: { id: userId }, select: { yearId: true } });
-
-    const now = new Date();
-    const result = await prisma.$transaction(
-      async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`subscription:${userId}`}))`;
-        const account = await lockWalletRow(tx, userId);
-        if (account.balance < effectivePriceJetons) {
-          throw new ApiError(409, "INSUFFICIENT_JETONS", "Not enough jetons for this offer.", {
-            balance: account.balance,
-            price: effectivePriceJetons,
-          });
-        }
-
-        const active = await tx.subscription.findFirst({
-          where: { userId, status: "active" },
-          orderBy: { currentPeriodEnd: "desc" },
-          include: { plan: { select: { priceDzd: true } } },
-        });
-        const runningPaid =
-          active !== null &&
-          active.plan.priceDzd !== null &&
-          active.plan.priceDzd.toNumber() > 0 &&
-          active.currentPeriodEnd > now;
-        if (runningPaid) {
-          const runningYearId = active.yearId ?? profile?.yearId ?? null;
-          if (runningYearId !== null && runningYearId !== year.id) {
-            throw new ApiError(409, "PREMIUM_OTHER_YEAR", "Your current Premium covers another year. Wait until it ends.", {
-              yearId: runningYearId,
-              currentPeriodEnd: active.currentPeriodEnd.toISOString(),
-            });
-          }
-        }
-        const currentPeriodEnd = addDays(runningPaid ? active!.currentPeriodEnd : now, offer.durationDays);
-        const scope = { planId: premiumPlan.id, facultyId: year.facultyId, yearId: year.id, currentPeriodEnd, autoRenew: false };
-
-        const subscription = active
-          ? await tx.subscription.update({
-              where: { id: active.id },
-              data: { ...scope, cancelledAt: null, ...(runningPaid ? {} : { startedAt: now }) },
-            })
-          : await tx.subscription.create({ data: { ...scope, userId, status: "active", startedAt: now } });
-
-        const payment = await tx.payment.create({
-          data: {
-            subscriptionId: subscription.id,
-            amountDzd: effectivePriceJetons * DZD_PER_JETON,
-            method: "jetons",
-            status: "succeeded",
-            externalRef: `premium_offer:${offer.id}`,
-          },
-        });
-        const posted = await postWalletEntry(tx, {
-          userId,
-          reason: "premium_purchase",
-          refId: payment.id,
-          delta: -effectivePriceJetons,
-        });
-        return { subscription, balance: posted.balance };
-      },
-      { maxWait: 10000, timeout: 20000 }
-    );
-
-    await createNotificationBestEffort({
-      userId,
-      category: "prix",
-      title: "Premium activé",
-      body: `Premium ${offer.label} actif pour ${year.faculty.name} — ${year.label} jusqu'au ${result.subscription.currentPeriodEnd.toLocaleDateString("fr-FR")}.`,
-    });
-    res.status(201).json({
-      subscription: {
-        id: result.subscription.id,
-        currentPeriodEnd: result.subscription.currentPeriodEnd,
-        facultyId: year.facultyId,
-        faculty: year.faculty.name,
-        yearId: year.id,
-        year: year.label,
-      },
-      balance: result.balance,
-    });
-  } catch (err) {
-    next(err);
-  }
+// Pack purchases are 100% in DA (DZD) via /api/packs/:slug/orders.
+// Jeton deduction for packs/subscriptions is permanently removed so Crédits IA stay isolated.
+async function rejectLegacyJetonPremium(_req: Request, _res: Response, next: NextFunction) {
+  next(
+    new ApiError(
+      410,
+      "PACK_PURCHASE_DA_ONLY",
+      "Les packs s'achètent désormais directement en DA (DZD) via /qcm/packs/[slug]/acheter. Les Crédits IA sont réservés aux fonctionnalités IA."
+    )
+  );
 }
 
 const aiCreditsPurchaseSchema = z.object({ packId: z.string().uuid() });
@@ -824,9 +614,8 @@ async function buyAiCredits(req: Request, res: Response, next: NextFunction) {
 }
 
 router.get("/", getWallet);
-router.get("/pack-pricing", validateQuery(packPricingQuerySchema), getPackPricing);
 router.get("/ledger", validateQuery(paginationQuery), listLedger);
-router.post("/premium", limitWalletActions, validateBody(premiumPurchaseSchema), buyPremium);
+router.post("/premium", rejectLegacyJetonPremium);
 router.post("/ai-credits", limitWalletActions, validateBody(aiCreditsPurchaseSchema), buyAiCredits);
 router.post("/checkout", validateBody(checkoutSchema), createCheckout);
 router.post("/checkout/:orderId/confirm", validateParams(uuidParam("orderId")), confirmCheckout);

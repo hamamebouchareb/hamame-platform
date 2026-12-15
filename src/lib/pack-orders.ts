@@ -1,0 +1,293 @@
+import { Prisma, PrismaClient } from "@prisma/client";
+import { ApiError } from "./errors";
+import {
+  computeDurationEndDate,
+  loadPricingSettings,
+  resolvePackTarget,
+  type PackDuration,
+} from "./pack-pricing";
+import { createNotificationBestEffort } from "../routes/notifications.routes";
+
+type TxClient = Prisma.TransactionClient;
+
+function addDays(date: Date, days: number): Date {
+  const result = new Date(date);
+  result.setDate(result.getDate() + days);
+  return result;
+}
+
+export function extractGroupMemberIds(raw: Prisma.JsonValue | null | undefined, leaderId: string): string[] {
+  if (!Array.isArray(raw)) return [leaderId];
+  const ids = raw.filter((v): v is string => typeof v === "string" && v.length > 0);
+  if (ids.length === 0) return [leaderId];
+  return Array.from(new Set([leaderId, ...ids]));
+}
+
+export async function grantStrictPackSubscriptionTx(
+  tx: TxClient,
+  opts: {
+    userId: string;
+    premiumPlanId: string;
+    facultyId: string;
+    yearId: string;
+    duration: PackDuration;
+    amountDzd: number;
+    method: string;
+    externalRef: string;
+    now: Date;
+  }
+) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`subscription:${opts.userId}`}))`;
+
+  const active = await tx.subscription.findFirst({
+    where: { userId: opts.userId, status: "active" },
+    orderBy: { currentPeriodEnd: "desc" },
+    include: { plan: { select: { priceDzd: true } } },
+  });
+
+  const isRunningSamePack =
+    active !== null &&
+    active.plan.priceDzd !== null &&
+    active.plan.priceDzd.toNumber() > 0 &&
+    active.currentPeriodEnd > opts.now &&
+    active.facultyId === opts.facultyId &&
+    active.yearId === opts.yearId;
+
+  const baseDate = isRunningSamePack ? active!.currentPeriodEnd : opts.now;
+  const currentPeriodEnd = computeDurationEndDate(baseDate, opts.duration);
+
+  const scope = {
+    planId: opts.premiumPlanId,
+    facultyId: opts.facultyId,
+    yearId: opts.yearId,
+    currentPeriodEnd,
+    autoRenew: false,
+    cancelledAt: null,
+  };
+
+  const subscription = active
+    ? await tx.subscription.update({
+        where: { id: active.id },
+        data: {
+          ...scope,
+          ...(isRunningSamePack ? {} : { startedAt: opts.now }),
+        },
+      })
+    : await tx.subscription.create({
+        data: {
+          ...scope,
+          userId: opts.userId,
+          status: "active",
+          startedAt: opts.now,
+        },
+      });
+
+  await tx.payment.create({
+    data: {
+      subscriptionId: subscription.id,
+      amountDzd: opts.amountDzd,
+      method: opts.method,
+      status: "succeeded",
+      externalRef: opts.externalRef,
+    },
+  });
+
+  return subscription;
+}
+
+export async function approvePackOrder(
+  prisma: PrismaClient,
+  opts: {
+    orderId: string;
+    deciderId: string | null;
+    decisionNote?: string | null;
+  }
+) {
+  const existing = await prisma.packOrder.findUnique({
+    where: { id: opts.orderId },
+    include: {
+      faculty: { select: { id: true, name: true, slug: true } },
+      year: { select: { id: true, label: true } },
+    },
+  });
+  if (!existing) {
+    throw new ApiError(404, "ORDER_NOT_FOUND", "Commande introuvable.");
+  }
+  if (existing.status !== "pending") {
+    throw new ApiError(409, "ORDER_ALREADY_DECIDED", "Cette commande a déjà été traitée.");
+  }
+
+  const premiumPlan = await prisma.plan.findFirst({ where: { name: "premium", isActive: true } });
+  if (!premiumPlan) {
+    throw new ApiError(500, "PREMIUM_PLAN_MISSING", "No active premium plan is configured.");
+  }
+
+  // Ensure facultyId & yearId are resolved for strict locking
+  let facultyId = existing.facultyId;
+  let yearId = existing.yearId;
+  let facultyName = existing.faculty?.name ?? "";
+  let yearLabel = existing.year?.label ?? "";
+
+  if (!facultyId || !yearId) {
+    const resolved = await resolvePackTarget(prisma, existing.packSlug, existing.faculty?.slug ?? null);
+    facultyId = resolved.facultyId;
+    yearId = resolved.yearId;
+    facultyName = resolved.facultyName;
+    yearLabel = resolved.yearLabel;
+  }
+
+  const duration = existing.duration as PackDuration;
+  const memberIds = extractGroupMemberIds(existing.groupMemberIds, existing.userId);
+  const perMemberDzd = Math.round(existing.finalPriceDzd / Math.max(1, memberIds.length));
+  const settings = await loadPricingSettings(prisma);
+  const now = new Date();
+
+  const txResult = await prisma.$transaction(
+    async (tx) => {
+      // 1. Atomic pending -> approved flip
+      const flipped = await tx.packOrder.updateMany({
+        where: { id: existing.id, status: "pending" },
+        data: {
+          status: "approved",
+          approvedAt: now,
+          decidedBy: opts.deciderId,
+          decisionNote: opts.decisionNote ?? null,
+          facultyId,
+          yearId,
+        },
+      });
+      if (flipped.count !== 1) {
+        throw new ApiError(409, "ORDER_ALREADY_DECIDED", "Cette commande a déjà été traitée.");
+      }
+
+      // 2. Grant strict-locked subscription to buyer OR all verified group members sequentially
+      const grantedSubscriptions: Array<{ userId: string; currentPeriodEnd: Date }> = [];
+      for (const memberId of memberIds) {
+        const sub = await grantStrictPackSubscriptionTx(tx, {
+          userId: memberId,
+          premiumPlanId: premiumPlan.id,
+          facultyId: facultyId!,
+          yearId: yearId!,
+          duration,
+          amountDzd: perMemberDzd,
+          method: existing.paymentMethod,
+          externalRef: `pack_order:${existing.orderRef}`,
+          now,
+        });
+        grantedSubscriptions.push({ userId: memberId, currentPeriodEnd: sub.currentPeriodEnd });
+      }
+
+      // 3. Increment PromoCode.usedCount if an admin promo was used
+      if (existing.promoCodeId) {
+        await tx.promoCode.update({
+          where: { id: existing.promoCodeId },
+          data: { usedCount: { increment: 1 } },
+        });
+        await tx.promoCodeRedemption.create({
+          data: { promoCodeId: existing.promoCodeId, userId: existing.userId },
+        });
+      }
+
+      // 4. Credit referrer ONLY ONCE per referred buyer
+      let referrerRewarded = false;
+      if (existing.referralUserId && existing.referralUserId !== existing.userId) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`referral_buyer:${existing.userId}`}))`;
+        const alreadyRewarded = await tx.packOrder.findFirst({
+          where: {
+            userId: existing.userId,
+            referralRewardedAt: { not: null },
+            id: { not: existing.id },
+          },
+          select: { id: true },
+        });
+
+        if (!alreadyRewarded) {
+          // Stamp referredById on buyer if not already set
+          await tx.user.updateMany({
+            where: { id: existing.userId, referredById: null },
+            data: { referredById: existing.referralUserId },
+          });
+
+          // Mark this order as rewarded
+          await tx.packOrder.update({
+            where: { id: existing.id },
+            data: { referralRewardedAt: now },
+          });
+
+          // Reward referrer: extend active paid pack by +referralRewardDays if active
+          if (settings.referralRewardDays > 0) {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`subscription:${existing.referralUserId}`}))`;
+            const refSub = await tx.subscription.findFirst({
+              where: {
+                userId: existing.referralUserId,
+                status: "active",
+                currentPeriodEnd: { gt: now },
+                plan: { priceDzd: { gt: 0 } },
+              },
+              orderBy: { currentPeriodEnd: "desc" },
+            });
+            if (refSub) {
+              await tx.subscription.update({
+                where: { id: refSub.id },
+                data: {
+                  currentPeriodEnd: addDays(refSub.currentPeriodEnd, settings.referralRewardDays),
+                },
+              });
+            }
+          }
+
+          // Also grant Crédits IA bonus to referrer
+          if (settings.referralRewardAiCredits > 0) {
+            const nextReset = new Date(now);
+            nextReset.setUTCDate(nextReset.getUTCDate() + 1);
+            nextReset.setUTCHours(0, 0, 0, 0);
+            await tx.aiCreditBalance.upsert({
+              where: { userId: existing.referralUserId },
+              create: {
+                userId: existing.referralUserId,
+                dailyAllowance: 5,
+                monthlyAllowance: 150,
+                purchasedCredits: settings.referralRewardAiCredits,
+                resetAt: nextReset,
+              },
+              update: {
+                purchasedCredits: { increment: settings.referralRewardAiCredits },
+              },
+            });
+          }
+
+          referrerRewarded = true;
+        }
+      }
+
+      return { grantedSubscriptions, referrerRewarded };
+    },
+    { maxWait: 10000, timeout: 30000 }
+  );
+
+  // Best-effort notifications (outside transaction)
+  for (const granted of txResult.grantedSubscriptions) {
+    await createNotificationBestEffort({
+      userId: granted.userId,
+      category: "prix",
+      title: "Pack activé !",
+      body: `Votre pack ${facultyName ? `${facultyName} — ` : ""}${yearLabel || existing.packSlug} est actif jusqu'au ${granted.currentPeriodEnd.toLocaleDateString("fr-FR")}.`,
+    });
+  }
+  if (txResult.referrerRewarded && existing.referralUserId) {
+    await createNotificationBestEffort({
+      userId: existing.referralUserId,
+      category: "prix",
+      title: "Récompense de parrainage créditée !",
+      body: `Un ami a validé son pack avec votre code. Vous avez reçu +${settings.referralRewardAiCredits} Crédits IA${settings.referralRewardDays > 0 ? ` (+${settings.referralRewardDays} jours si votre pack est actif)` : ""}.`,
+    });
+  }
+
+  const updated = await prisma.packOrder.findUnique({ where: { id: existing.id } });
+  return {
+    order: updated!,
+    grantedCount: txResult.grantedSubscriptions.length,
+    grantedSubscriptions: txResult.grantedSubscriptions,
+    referrerRewarded: txResult.referrerRewarded,
+  };
+}
