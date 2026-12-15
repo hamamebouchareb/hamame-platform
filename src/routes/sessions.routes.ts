@@ -15,19 +15,17 @@ import { shuffle } from "../lib/shuffle";
 import { awardSessionPoints } from "../lib/points";
 import { batchCreateFlashcardsFromQuestions } from "../lib/flashcard-from-question";
 import {
-  FREE_MAX_SESSION_SIZE,
   getUserEntitlements,
   hasFullFacultyAccess,
-  isAnnalesFreeScope,
   isQuestionEntitled,
-  nextUtcDay,
-  questionsUsedToday,
+  resolveDailyQuestionPolicy,
   resolvePremiumScope,
-  utcDay,
 } from "../lib/entitlements";
 import {
-  isQuestionExemptFromDailyLimit,
-  normalizeYearScope,
+  isQuestionAllowedForUser,
+  loadPackConfigsMap,
+  resolvePackConfig,
+  SITTING_FACULTY_TO_SLUG,
 } from "../lib/pack-scope";
 import { checkAndAwardBadges, notifyBadgeEarned } from "../lib/badge-awards";
 import { isAiConfigured } from "../lib/ai/anthropic";
@@ -388,7 +386,6 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     periods,
     onlyUnanswered = false,
     onlyIncorrect = false,
-    onlyFavorites = false,
     size,
     isOfficialMock = false,
     timeLimitSeconds,
@@ -428,72 +425,50 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     select: { universityId: true },
   });
   const viewerUniversityId = viewerRow?.universityId ?? null;
-  const entitlements = enforceDailyLimit ? await getUserEntitlements(prisma, userId) : null;
   const premiumScope = enforceDailyLimit ? await resolvePremiumScope(prisma, userId) : null;
+  const dailyPolicy = enforceDailyLimit ? await resolveDailyQuestionPolicy(prisma, userId) : null;
   const packAccess = premiumScope?.packAccess ?? null;
 
-  let effectiveYearLabel = yearLabel;
-  if (!effectiveYearLabel && yearId && enforceDailyLimit) {
-    const yr = await prisma.year.findUnique({ where: { id: yearId }, select: { label: true } });
-    effectiveYearLabel = yr?.label;
-  }
-
-  // 1b. Determine whether the requested session scope is unlimited (admin/fullPro),
-  // Free Annales (always unlimited), or fully covered by the user's active packAccess.
-  // Uncovered packs/faculties/years remain accessible under the 20 Q/day free limit.
-  const isUnlimited =
+  const isUnrestricted =
     !enforceDailyLimit ||
-    Boolean(entitlements && hasFullFacultyAccess(entitlements)) ||
-    Boolean(premiumScope?.unrestricted);
-  const isFreeAnnalesReq = isAnnalesFreeScope({ packKey, hasExamYear, yearLabel: effectiveYearLabel });
-  const requestedFacultyIds = [
-    ...(annalesFaculty?.facultyId ? [annalesFaculty.facultyId] : []),
-    ...(facultyId ? [facultyId] : facultyIds ?? []),
-  ];
+    Boolean(premiumScope?.unrestricted) ||
+    Boolean(dailyPolicy?.isUnlimited);
 
-  const singleSittingFaculty =
-    sittingFaculties && sittingFaculties.length === 1 ? sittingFaculties[0] : null;
-  const normalizedReqYear = normalizeYearScope(effectiveYearLabel);
+  const needsStrictPackCheck = enforceDailyLimit && !isUnrestricted;
+  const configsMap = needsStrictPackCheck ? await loadPackConfigsMap(prisma) : null;
 
-  const isScopeFullyCovered =
-    isUnlimited ||
-    isFreeAnnalesReq ||
-    Boolean(
-      premiumScope?.allResidanatFaculties &&
-        (effectiveYearLabel === "Résidanat" || (packKey && packKey.startsWith("residanat-")))
-    ) ||
-    Boolean(
-      packAccess?.kind === "residanat" &&
-        ((packKey === packAccess.packKey && !singleSittingFaculty) ||
-          (effectiveYearLabel === "Résidanat" &&
-            requestedFacultyIds.length > 0 &&
-            requestedFacultyIds.every((fid) => fid === packAccess.facultyId)) ||
-          (effectiveYearLabel !== "Résidanat" &&
-            singleSittingFaculty !== null &&
-            singleSittingFaculty.toLowerCase() === packAccess.sittingFaculty.toLowerCase()))
-    ) ||
-    Boolean(
-      packAccess?.kind === "externat" &&
-        (packKey === packAccess.packKey || normalizedReqYear?.yearLabel === packAccess.yearLabel) &&
-        singleSittingFaculty !== null &&
-        singleSittingFaculty.toLowerCase() === packAccess.sittingFaculty.toLowerCase()
-    );
-
-  // Enforce smart-filter gate (onlyIncorrect / onlyUnanswered / onlyFavorites) server-side
-  // on non-free-annales uncovered scopes.
-  if (enforceDailyLimit && (onlyIncorrect || onlyUnanswered || onlyFavorites) && !isScopeFullyCovered) {
-    throw new ApiError(
-      403,
-      "PACK_REQUIRED",
-      "Les filtres intelligents (erreurs, non répondues, favoris) nécessitent un pack actif ou l'abonnement Pro."
-    );
+  // If a packKey was explicitly requested and is hidden by Admin, or is a locked
+  // premium externat pack for this viewer, block immediately (even if a specific
+  // college filter has 0 questions, so locked packs never create empty 201 sessions).
+  if (needsStrictPackCheck && configsMap && packKey) {
+    const reqFacSlug =
+      packKey.startsWith("externat-") && sittingFaculties && sittingFaculties.length === 1
+        ? SITTING_FACULTY_TO_SLUG[sittingFaculties[0]] ?? null
+        : null;
+    const reqCfg = resolvePackConfig(configsMap, packKey, reqFacSlug);
+    if (reqCfg.accessMode === "hidden") {
+      throw new ApiError(403, "PACK_LOCKED", "Ce pack n'est pas disponible.");
+    }
+    if (packKey.startsWith("externat-") && reqCfg.accessMode === "premium") {
+      const deniedNoSub = !packAccess;
+      const deniedWrongExternat =
+        packAccess?.kind === "externat" &&
+        (packAccess.packKey !== packKey ||
+          Boolean(
+            sittingFaculties &&
+              sittingFaculties.length > 0 &&
+              !sittingFaculties.includes(packAccess.sittingFaculty)
+          ));
+      if (deniedNoSub || deniedWrongExternat) {
+        throw new ApiError(
+          403,
+          "PACK_LOCKED",
+          "Ce pack ou cette faculté nécessite un abonnement Premium correspondant."
+        );
+      }
+    }
   }
 
-  // Cap session size to 20 on free-quota scopes; Free Annales & covered Premium scopes are uncapped.
-  const effectiveSize = enforceDailyLimit && !isScopeFullyCovered ? Math.min(size, FREE_MAX_SESSION_SIZE) : size;
-
-  const needsDailyLimitCheck = enforceDailyLimit && !isUnlimited;
-  const dailyLimit = entitlements?.dailyQuotaLimit ?? 0;
   const coveredYearId = premiumScope?.yearId ?? null;
 
   // 2. Pack quick-filters (onlyIncorrect / onlyUnanswered) resolved before candidate fetch
@@ -560,9 +535,9 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
   });
   const where: Prisma.QuestionWhereInput = baseWhere;
 
-  // 3. Fast candidate sampling: fetch lightweight { id } for unlimited sessions, or
-  // { id, unitId, examYear, sittingLabel, category } whenever needsDailyLimitCheck is true
-  // so Free Annales and covered Pack questions are evaluated accurately via unitMetaById.
+  // 3. Fast candidate sampling: fetch lightweight { id } for unrestricted sessions, or
+  // { id, unitId, examYear, sittingLabel, category } whenever needsStrictPackCheck is true
+  // so every candidate is strictly filtered against PackConfig + packAccess (ZERO 20 Q/day fallback).
   type CandidateRow = {
     id: string;
     unitId?: string;
@@ -576,7 +551,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     orderBy?: Prisma.QuestionOrderByWithRelationInput;
     take?: number;
   }): Promise<CandidateRow[]> =>
-    needsDailyLimitCheck
+    needsStrictPackCheck
       ? prisma.question.findMany({
           ...args,
           select: {
@@ -665,83 +640,10 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
 
   const shuffled = shuffle(candidates);
 
-  let session: StudySession;
-  let sessionQuestionRows: Array<{
-    id: string;
-    questionId: string;
-    presentedOrder: number;
-    optionOrder?: string[];
-  }>;
-  let dailyQuestions: {
-    limit: number;
-    usedToday: number;
-    remaining: number;
-    isUnlimited: boolean;
-    premiumYearId: string | null;
-    limitedBySize: boolean;
-  } | null;
+  let allowedCandidates = shuffled;
 
-  if (!needsDailyLimitCheck) {
-    // Fast path (unlimited / admin / simulations): no advisory lock or interactive
-    // $transaction needed — fetch options once, then insert study_sessions +
-    // session_questions in a single nested Prisma write (saves 3+ DB round-trips).
-    let selected = shuffled.slice(0, size);
-    selected = await orderSelectedQuestions(prisma, selected, sort);
-
-    const optionsByQuestionId = new Map<string, string[]>();
-    if (selected.length > 0) {
-      const optionRows = await prisma.questionOption.findMany({
-        where: { questionId: { in: selected.map((q) => q.id) } },
-        select: { id: true, questionId: true },
-      });
-      for (const opt of optionRows) {
-        let list = optionsByQuestionId.get(opt.questionId);
-        if (!list) {
-          list = [];
-          optionsByQuestionId.set(opt.questionId, list);
-        }
-        list.push(opt.id);
-      }
-    }
-
-    sessionQuestionRows = selected.map((question, index) => {
-      const optIds = optionsByQuestionId.get(question.id);
-      return {
-        id: randomUUID(),
-        questionId: question.id,
-        presentedOrder: index,
-        optionOrder: optIds && optIds.length > 0 ? shuffle(optIds) : undefined,
-      };
-    });
-
-    session = await prisma.studySession.create({
-      data: {
-        userId,
-        name,
-        mode,
-        isOfficialMock,
-        timeLimitSeconds,
-        resultSort: sort,
-        showStats,
-        startedAt: new Date(),
-        ...(sessionQuestionRows.length > 0
-          ? { sessionQuestions: { createMany: { data: sessionQuestionRows } } }
-          : {}),
-      },
-    });
-
-    dailyQuestions = enforceDailyLimit
-      ? {
-          limit: dailyLimit,
-          usedToday: 0,
-          remaining: dailyLimit,
-          isUnlimited,
-          premiumYearId: coveredYearId,
-          limitedBySize: selected.length < Math.min(size, shuffled.length),
-        }
-      : null;
-  } else {
-    // Batch-fetch unit -> year metadata once before the daily-limit transaction.
+  if (needsStrictPackCheck && configsMap) {
+    // Batch-fetch unit -> year -> faculty metadata once and strictly filter candidates.
     const distinctUnitIds = [
       ...new Set(
         shuffled
@@ -755,121 +657,106 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
             where: { id: { in: distinctUnitIds } },
             select: {
               id: true,
-              module: { select: { year: { select: { label: true, facultyId: true } } } },
+              module: {
+                select: {
+                  year: {
+                    select: {
+                      label: true,
+                      facultyId: true,
+                      faculty: { select: { slug: true } },
+                    },
+                  },
+                },
+              },
             },
           })
         : [];
     const unitMetaById = new Map(unitMetaRows.map((u) => [u.id, u]));
 
-    const txResult = await prisma.$transaction(async (tx) => {
-      // Serializes concurrent session builds for this user so two requests can't
-      // both spend the same remaining daily questions.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`daily-questions:${userId}`}))`;
-      const usedToday = await questionsUsedToday(tx, userId);
-      let remaining = Math.max(dailyLimit - usedToday, 0);
-      let limitedCount = 0;
-      let selected: CandidateRow[] = [];
-      for (const question of shuffled) {
-        if (selected.length >= effectiveSize) break;
-        const unitMeta = question.unitId ? unitMetaById.get(question.unitId) : undefined;
-        const yearLabelMeta = unitMeta?.module.year.label ?? null;
-        const facultyIdMeta = unitMeta?.module.year.facultyId ?? null;
-        const isCovered =
-          Boolean(premiumScope?.allResidanatFaculties && yearLabelMeta === "Résidanat") ||
-          isQuestionExemptFromDailyLimit(
-            {
-              yearLabel: yearLabelMeta,
-              facultyId: facultyIdMeta,
-              examYear: question.examYear ?? null,
-              sittingLabel: question.sittingLabel ?? null,
-              category: question.category ?? null,
-            },
-            packAccess
-          );
-        if (isCovered) {
-          selected.push(question);
-        } else if (remaining > 0) {
-          selected.push(question);
-          remaining -= 1;
-          limitedCount += 1;
-        }
-      }
-      if (selected.length === 0 && shuffled.length > 0) {
-        throw new ApiError(
-          403,
-          "DAILY_QUESTION_LIMIT",
-          `You have used your ${dailyLimit} free questions for today. Upgrade to Premium for unlimited questions in your year.`,
-          { limit: dailyLimit, usedToday, resetAt: nextUtcDay().toISOString() }
-        );
-      }
-      if (limitedCount > 0) {
-        await tx.$executeRaw`
-          INSERT INTO "daily_question_usage" ("user_id", "day", "used")
-          VALUES (${userId}::uuid, ${utcDay()}::date, ${limitedCount})
-          ON CONFLICT ("user_id", "day") DO UPDATE SET "used" = "daily_question_usage"."used" + EXCLUDED."used"`;
-      }
-
-      selected = await orderSelectedQuestions(tx, selected, sort);
-
-      const optionsByQuestionId = new Map<string, string[]>();
-      if (selected.length > 0) {
-        const optionRows = await tx.questionOption.findMany({
-          where: { questionId: { in: selected.map((q) => q.id) } },
-          select: { id: true, questionId: true },
-        });
-        for (const opt of optionRows) {
-          let list = optionsByQuestionId.get(opt.questionId);
-          if (!list) {
-            list = [];
-            optionsByQuestionId.set(opt.questionId, list);
-          }
-          list.push(opt.id);
-        }
-      }
-
-      const sqRows = selected.map((question, index) => {
-        const optIds = optionsByQuestionId.get(question.id);
-        return {
-          id: randomUUID(),
-          questionId: question.id,
-          presentedOrder: index,
-          optionOrder: optIds && optIds.length > 0 ? shuffle(optIds) : undefined,
-        };
-      });
-
-      const createdSession = await tx.studySession.create({
-        data: {
-          userId,
-          name,
-          mode,
-          isOfficialMock,
-          timeLimitSeconds,
-          resultSort: sort,
-          showStats,
-          startedAt: new Date(),
-          ...(sqRows.length > 0 ? { sessionQuestions: { createMany: { data: sqRows } } } : {}),
+    allowedCandidates = shuffled.filter((question) => {
+      const unitMeta = question.unitId ? unitMetaById.get(question.unitId) : undefined;
+      const yearLabelMeta = unitMeta?.module.year.label ?? null;
+      const facultyIdMeta = unitMeta?.module.year.facultyId ?? null;
+      const facultySlugMeta = unitMeta?.module.year.faculty.slug ?? null;
+      return isQuestionAllowedForUser(
+        {
+          yearLabel: yearLabelMeta,
+          facultyId: facultyIdMeta,
+          facultySlug: facultySlugMeta,
+          examYear: question.examYear ?? null,
+          sittingLabel: question.sittingLabel ?? null,
+          category: question.category ?? null,
         },
-      });
+        packAccess,
+        configsMap,
+        { allResidanatFaculties: Boolean(premiumScope?.allResidanatFaculties) }
+      );
+    });
 
-      const usedAfter = usedToday + limitedCount;
-      return {
-        session: createdSession,
-        sessionQuestionRows: sqRows,
-        dailyQuestions: {
-          limit: dailyLimit,
-          usedToday: usedAfter,
-          remaining: Math.max(dailyLimit - usedAfter, 0),
-          isUnlimited,
-          premiumYearId: coveredYearId,
-          limitedBySize: selected.length < Math.min(size, shuffled.length),
-        },
-      };
-    }, { maxWait: 10000, timeout: 20000 });
-
-    session = txResult.session;
-    sessionQuestionRows = txResult.sessionQuestionRows;
-    dailyQuestions = txResult.dailyQuestions;
+    if (shuffled.length > 0 && allowedCandidates.length === 0) {
+      throw new ApiError(
+        403,
+        "PACK_LOCKED",
+        "Ce pack ou cette faculté nécessite un abonnement Premium correspondant."
+      );
+    }
   }
+
+  let selected = allowedCandidates.slice(0, size);
+  selected = await orderSelectedQuestions(prisma, selected, sort);
+
+  const optionsByQuestionId = new Map<string, string[]>();
+  if (selected.length > 0) {
+    const optionRows = await prisma.questionOption.findMany({
+      where: { questionId: { in: selected.map((q) => q.id) } },
+      select: { id: true, questionId: true },
+    });
+    for (const opt of optionRows) {
+      let list = optionsByQuestionId.get(opt.questionId);
+      if (!list) {
+        list = [];
+        optionsByQuestionId.set(opt.questionId, list);
+      }
+      list.push(opt.id);
+    }
+  }
+
+  const sessionQuestionRows = selected.map((question, index) => {
+    const optIds = optionsByQuestionId.get(question.id);
+    return {
+      id: randomUUID(),
+      questionId: question.id,
+      presentedOrder: index,
+      optionOrder: optIds && optIds.length > 0 ? shuffle(optIds) : undefined,
+    };
+  });
+
+  const session = await prisma.studySession.create({
+    data: {
+      userId,
+      name,
+      mode,
+      isOfficialMock,
+      timeLimitSeconds,
+      resultSort: sort,
+      showStats,
+      startedAt: new Date(),
+      ...(sessionQuestionRows.length > 0
+        ? { sessionQuestions: { createMany: { data: sessionQuestionRows } } }
+        : {}),
+    },
+  });
+
+  const dailyQuestions = enforceDailyLimit
+    ? {
+        limit: 0,
+        usedToday: 0,
+        remaining: 0,
+        isUnlimited: true,
+        premiumYearId: coveredYearId,
+        limitedBySize: selected.length < Math.min(size, allowedCandidates.length),
+      }
+    : null;
 
   // Minimal response: every frontend caller immediately navigates to /sessions/:id which
   // loads full question bodies via GET /api/sessions/:id. Returning lightweight question

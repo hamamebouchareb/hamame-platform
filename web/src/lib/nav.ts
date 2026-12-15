@@ -93,6 +93,7 @@ export const ACCOUNT_NAV: NavKeyEntry[] = [
  */
 export const ADMIN_NAV: NavKeyEntry[] = [
   { href: "/admin/users", labelKey: "admin.users", icon: "profile" },
+  { href: "/admin/packs", labelKey: "admin.packs", icon: "offers" },
   { href: "/admin/wallet", labelKey: "admin.wallet", icon: "wallet" },
   { href: "/admin/codes", labelKey: "admin.codes", icon: "key" },
   { href: "/admin/faculties", labelKey: "admin.faculties", icon: "building" },

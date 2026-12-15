@@ -13,6 +13,9 @@ import { resolveViewerUniversityId } from "../lib/university-scope";
 import { resolveDailyQuestionPolicy, resolvePremiumScope } from "../lib/entitlements";
 import {
   facultyShortName,
+  loadPackConfigsMap,
+  resolveEffectiveOfferPrice,
+  resolvePackConfig,
   SITTING_FACULTY_TO_SLUG,
   SLUG_TO_SITTING_FACULTY,
 } from "../lib/pack-scope";
@@ -728,44 +731,71 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
 
     const premiumScope = userId ? await resolvePremiumScope(prisma, userId) : null;
     const dailyPolicy = userId ? await resolveDailyQuestionPolicy(prisma, userId) : null;
+    const configsMap = await loadPackConfigsMap(prisma);
+    const activeOffers = await prisma.premiumOffer.findMany({
+      where: { isActive: true },
+      select: { durationDays: true, priceJetons: true },
+      orderBy: { priceJetons: "asc" },
+    });
     const packAccess = premiumScope?.packAccess ?? null;
-    const isUnlimited = Boolean(premiumScope?.unrestricted || dailyPolicy?.isUnlimited);
+    const isUnrestricted = Boolean(premiumScope?.unrestricted || dailyPolicy?.isUnlimited);
     const selectedFacObj = catalog.selectedFaculty
       ? catalog.faculties.find((f) => f.slug === catalog.selectedFaculty) ?? null
       : null;
 
-    const packs = catalog.packs.map((base) => {
-      const p = progressByKey.get(base.packKey);
-      let access: "free" | "unlocked" | "limited" = "limited";
-      let unlockedFacultyName: string | null = null;
-
-      if (base.kind === "annales") {
-        access = "free";
-      } else if (isUnlimited) {
-        access = "unlocked";
-      } else if (base.kind === "residanat") {
-        if (
-          premiumScope?.allResidanatFaculties ||
-          (packAccess?.kind === "residanat" && base.facultyId !== null && base.facultyId === packAccess.facultyId)
-        ) {
-          access = "unlocked";
+    const packs = catalog.packs
+      .map((base) => {
+        const facSlugForCfg = base.kind === "externat" ? selectedFacObj?.slug ?? null : null;
+        const cfg = resolvePackConfig(configsMap, base.packKey, facSlugForCfg);
+        if (cfg.accessMode === "hidden" && !isUnrestricted) {
+          return null;
         }
-      } else if (base.kind === "externat") {
-        if (packAccess?.kind === "externat" && base.yearNumber === packAccess.yearNumber) {
-          unlockedFacultyName = packAccess.facultyName;
-          if (!selectedFacObj || selectedFacObj.facultyId === packAccess.facultyId) {
+
+        const p = progressByKey.get(base.packKey);
+        const isFree = cfg.accessMode === "free";
+        let access: "free" | "unlocked" | "locked" = "locked";
+        let unlockedFacultyName: string | null = null;
+
+        if (isFree) {
+          access = "free";
+        } else if (isUnrestricted) {
+          access = "unlocked";
+        } else if (base.kind === "residanat") {
+          if (
+            premiumScope?.allResidanatFaculties ||
+            (packAccess?.kind === "residanat" &&
+              base.facultyId !== null &&
+              base.facultyId === packAccess.facultyId)
+          ) {
             access = "unlocked";
           }
+        } else if (base.kind === "externat") {
+          if (packAccess?.kind === "externat" && base.yearNumber === packAccess.yearNumber) {
+            if (!selectedFacObj || selectedFacObj.facultyId === packAccess.facultyId) {
+              access = "unlocked";
+            } else {
+              unlockedFacultyName = packAccess.facultyName;
+            }
+          }
         }
-      }
 
-      return {
-        ...base,
-        access,
-        unlockedFacultyName,
-        progress: buildProgress(base.totalQuestions, p?.resolved ?? 0, p?.gradable ?? 0, p?.correct ?? 0),
-      };
-    });
+        let startingPriceJetons: number | null = null;
+        if (access === "locked" && activeOffers.length > 0) {
+          startingPriceJetons = Math.min(
+            ...activeOffers.map((o) => resolveEffectiveOfferPrice(o, cfg).priceJetons)
+          );
+        }
+
+        return {
+          ...base,
+          isFree,
+          access,
+          unlockedFacultyName,
+          startingPriceJetons,
+          progress: buildProgress(base.totalQuestions, p?.resolved ?? 0, p?.gradable ?? 0, p?.correct ?? 0),
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
 
     res.status(200).json({
       faculties: catalog.faculties,
@@ -1018,7 +1048,8 @@ function buildScopeBaseClauses(
 async function loadPackDetailBase(
   scope: PackScopeResolved,
   query: z.infer<typeof packDetailQuerySchema>,
-  viewerUniversityId: string | null
+  viewerUniversityId: string | null,
+  effectiveSittingFaculties: string[] | undefined
 ): Promise<PackDetailCatalogBase> {
   const effectiveTab = scope.kind === "residanat" ? query.tab : "annales";
   const baseClauses = buildScopeBaseClauses(scope, effectiveTab, viewerUniversityId);
@@ -1030,7 +1061,6 @@ async function loadPackDetailBase(
     (scope.kind === "residanat" && effectiveTab === "annales") ||
     scope.kind === "annales";
 
-  const effectiveSittingFaculties = resolveEffectiveSittingFaculties(scope, effectiveTab, query);
   const typeClause =
     query.types && query.types.length > 0 ? Prisma.sql`type = ANY(${query.types}::text[])` : null;
   const sittingFacClause = useSittingFacFacet ? buildSittingFacSql(effectiveSittingFaculties) : null;
@@ -1178,7 +1208,69 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
     const userId = req.auth?.userId;
     const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
 
-    const effectiveSittingFaculties = resolveEffectiveSittingFaculties(scope, effectiveTab, query);
+    const premiumScope = userId ? await resolvePremiumScope(prisma, userId) : null;
+    const dailyPolicy = userId ? await resolveDailyQuestionPolicy(prisma, userId) : null;
+    const configsMap = await loadPackConfigsMap(prisma);
+    const packAccess = premiumScope?.packAccess ?? null;
+    const isUnrestricted = Boolean(premiumScope?.unrestricted || dailyPolicy?.isUnlimited);
+
+    const requestedSittingSlug =
+      scope.kind === "externat" && query.sittingFaculties && query.sittingFaculties.length === 1
+        ? SITTING_FACULTY_TO_SLUG[query.sittingFaculties[0]] ?? null
+        : null;
+    const resolvedCfg = resolvePackConfig(configsMap, scope.packKey, requestedSittingSlug);
+    if (resolvedCfg.accessMode === "hidden" && !isUnrestricted) {
+      throw new ApiError(404, "PACK_NOT_FOUND", "No pack exists with this key.");
+    }
+
+    let access: "free" | "unlocked" | "locked" = "locked";
+    let lockedToSittingFaculty: string | null = null;
+    let effectiveSittingFaculties = resolveEffectiveSittingFaculties(scope, effectiveTab, query);
+    let isFree = resolvedCfg.accessMode === "free";
+
+    if (isFree) {
+      access = "free";
+      lockedToSittingFaculty = null;
+    } else if (isUnrestricted) {
+      access = "unlocked";
+      lockedToSittingFaculty = null;
+    } else if (
+      scope.kind === "externat" &&
+      packAccess?.kind === "externat" &&
+      scope.yearNumber === packAccess.yearNumber
+    ) {
+      const ownedCfg = resolvePackConfig(configsMap, scope.packKey, packAccess.facultySlug);
+      if (ownedCfg.accessMode === "hidden") {
+        throw new ApiError(404, "PACK_NOT_FOUND", "No pack exists with this key.");
+      }
+      if (ownedCfg.accessMode === "free") {
+        isFree = true;
+        access = "free";
+        lockedToSittingFaculty = null;
+      } else {
+        access = "unlocked";
+        lockedToSittingFaculty = packAccess.sittingFaculty;
+        // Strictly lock module/question counts to the student's subscribed college.
+        effectiveSittingFaculties = [packAccess.sittingFaculty];
+      }
+    } else if (
+      scope.kind === "residanat" &&
+      (premiumScope?.allResidanatFaculties ||
+        (packAccess?.kind === "residanat" &&
+          scope.facultyId !== null &&
+          scope.facultyId === packAccess.facultyId))
+    ) {
+      access = "unlocked";
+      if (premiumScope?.allResidanatFaculties) {
+        lockedToSittingFaculty = null;
+      } else if (packAccess) {
+        lockedToSittingFaculty = packAccess.sittingFaculty;
+        if (effectiveTab === "externat_program") {
+          // Strictly lock Tab 2 Externat program counts to the student's subscribed college.
+          effectiveSittingFaculties = [packAccess.sittingFaculty];
+        }
+      }
+    }
 
     const cacheKey = JSON.stringify([
       scope.packKey,
@@ -1196,11 +1288,11 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
       detailBase = cached.value;
       if (cached.isStale) {
         packDetailCache.refreshInBackground(cacheKey, () =>
-          loadPackDetailBase(scope, query, viewerUniversityId)
+          loadPackDetailBase(scope, query, viewerUniversityId, effectiveSittingFaculties)
         );
       }
     } else {
-      detailBase = await loadPackDetailBase(scope, query, viewerUniversityId);
+      detailBase = await loadPackDetailBase(scope, query, viewerUniversityId, effectiveSittingFaculties);
       packDetailCache.set(cacheKey, detailBase);
     }
 
@@ -1336,6 +1428,9 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
     res.status(200).json({
       pack: {
         ...scope,
+        isFree,
+        access,
+        lockedToSittingFaculty,
         tab: effectiveTab,
         totalQuestions: detailBase.totalQuestions,
         progress: buildProgress(detailBase.totalQuestions, packResolved, packGradable, packCorrect),

@@ -12,7 +12,7 @@ import { PageShell, ButtonLink, Card, ErrorState, LoadingSkeleton, Icon } from "
 import { accentText, accentVar, type AccentTone } from "@/components/FeatureCard";
 import { cx } from "@/lib/cx";
 import type { IconName } from "@/components/Icon";
-import type { PacksCatalogResponse, PackSummary, SessionHistoryEntry, Year } from "@/lib/types";
+import type { Entitlements, PacksCatalogResponse, PackSummary, SessionHistoryEntry, Year } from "@/lib/types";
 
 interface HistoryResponse {
   sessions: SessionHistoryEntry[];
@@ -222,14 +222,17 @@ function PackCard({
               <span className="shrink-0 rounded-pill border border-accent-primary/40 bg-accent-primary/15 px-2.5 py-0.5 text-caption font-semibold text-accent-soft">
                 {t("packs.accessUnlockedBadge")}
               </span>
-            ) : pack.unlockedFacultyName ? (
-              <span className="shrink-0 rounded-pill border border-accent-primary/30 bg-surface-2 px-2.5 py-0.5 text-caption font-medium text-accent-soft">
-                {t("packs.accessUnlockedFacultyBadge", { faculty: pack.unlockedFacultyName })}
-              </span>
             ) : (
-              <span className="shrink-0 rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-caption font-medium text-text-secondary">
-                {t("packs.accessLimitedBadge")}
-              </span>
+              <>
+                <span className="shrink-0 rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-caption font-medium text-text-secondary">
+                  {t("packs.accessLockedBadge")}
+                </span>
+                {pack.unlockedFacultyName ? (
+                  <span className="shrink-0 rounded-pill border border-accent-primary/30 bg-surface-2 px-2.5 py-0.5 text-caption font-medium text-accent-soft">
+                    {t("packs.accessUnlockedFacultyBadge", { faculty: pack.unlockedFacultyName })}
+                  </span>
+                ) : null}
+              </>
             )}
             {!pack.isFree && isUserMatch && matchBadgeLabel ? (
               <span className={cxBadge(tone)}>{matchBadgeLabel}</span>
@@ -334,19 +337,26 @@ function PacksCatalog({
       : "/packs"
     : null;
   const packsRes = useApiResource<PacksCatalogResponse>(packsEndpoint);
+  const entitlementsRes = useApiResource<Entitlements>(
+    canFetch ? "/subscriptions/me/entitlements" : null
+  );
+  const activePackAccess = entitlementsRes.data?.premium?.packAccess ?? null;
 
   const profileYears = useApiResource<{ years: Year[] }>(
     canFetch && userFacultyId && userYearId ? `/faculties/${userFacultyId}/years` : null
   );
 
-  // Auto-select the logged-in student's profile faculty once when the catalog first loads.
+  // Auto-select the logged-in student's active Premium faculty first, falling back to profile faculty.
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    if (profileFacultyApplied.current || !userFacultyId || !packsRes.data?.faculties) return;
+    if (profileFacultyApplied.current || !packsRes.data?.faculties) return;
+    if (entitlementsRes.isLoading && !entitlementsRes.data) return;
+    const preferredFacultyId = activePackAccess?.facultyId ?? userFacultyId;
+    if (!preferredFacultyId) return;
     profileFacultyApplied.current = true;
-    const match = packsRes.data.faculties.find((f) => f.facultyId === userFacultyId);
+    const match = packsRes.data.faculties.find((f) => f.facultyId === preferredFacultyId);
     if (match) setSelectedFaculty(match.slug);
-  }, [userFacultyId, packsRes.data]);
+  }, [activePackAccess, userFacultyId, packsRes.data, entitlementsRes.isLoading, entitlementsRes.data]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const userYearLabel = useMemo(() => {
@@ -540,9 +550,10 @@ function PacksCatalog({
         </div>
         <div className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
           {externatPacks.map((pack) => {
-            const isMatch =
-              (userYearLabel !== null && userYearLabel === pack.yearLabel) ||
-              (userYearNumber !== null && pack.yearNumber === userYearNumber);
+            const isMatch = activePackAccess
+              ? activePackAccess.kind === "externat" && pack.yearNumber === activePackAccess.yearNumber
+              : (userYearLabel !== null && userYearLabel === pack.yearLabel) ||
+                (userYearNumber !== null && pack.yearNumber === userYearNumber);
             return (
               <PackCard
                 key={pack.packKey}
@@ -568,9 +579,12 @@ function PacksCatalog({
           </div>
           <div className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
             {residanatPacks.map((pack) => {
-              const isMatch =
-                (pack.facultyId !== null && pack.facultyId === userFacultyId) ||
-                (pack.packKey === "residanat-national" && userYearLabel === "Résidanat");
+              const isMatch = activePackAccess
+                ? activePackAccess.kind === "residanat" &&
+                  pack.facultyId !== null &&
+                  pack.facultyId === activePackAccess.facultyId
+                : (pack.facultyId !== null && pack.facultyId === userFacultyId) ||
+                  (pack.packKey === "residanat-national" && userYearLabel === "Résidanat");
               return (
                 <PackCard
                   key={pack.packKey}

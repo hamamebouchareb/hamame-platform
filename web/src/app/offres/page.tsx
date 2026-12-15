@@ -37,12 +37,11 @@ export default function OffersPage() {
 
   const free = plans.data?.plans.find((plan) => plan.name === "free");
   const premium = plans.data?.plans.find((plan) => plan.name === "premium");
-  const freeQuestions = free?.features.dailyQuestionLimit ?? 20;
   const freeAi = free?.features.aiCredits?.dailyAllowance ?? 5;
   const premiumAi = premium?.features.aiCredits?.dailyAllowance ?? 30;
 
   const rows: { label: string; free: string; premium: string }[] = [
-    { label: t("offers.rowQuestions"), free: t("offers.freeQuestions", { n: freeQuestions }), premium: t("offers.premQuestions") },
+    { label: t("offers.rowQuestions"), free: t("offers.freeQuestions"), premium: t("offers.premQuestions") },
     { label: t("offers.rowResources"), free: t("offers.freeResources"), premium: t("offers.premResources") },
     { label: t("offers.rowAi"), free: String(freeAi), premium: String(premiumAi) },
     { label: t("offers.rowExtraAi"), free: t("offers.extraAi"), premium: t("offers.extraAi") },

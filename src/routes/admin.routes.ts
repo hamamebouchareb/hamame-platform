@@ -15,6 +15,18 @@ import { sendDailyPushReminders } from "../jobs/sendDailyPushReminders";
 import { awardBadgeIdempotent, notifyBadgeEarned } from "../lib/badge-awards";
 import { getDailyQuestionsView, parsePlanFeatures } from "../lib/entitlements";
 import { resolveAiCreditAllowances } from "../lib/ai/credits";
+import { DZD_PER_JETON } from "../lib/wallet";
+import { EXCLUDED_RESIDANAT_EXTERNAT_MODULES } from "../lib/question-filters";
+import {
+  defaultAccessModeForPackKey,
+  extractSittingFacultyFromLabel,
+  facultyShortName,
+  invalidatePackConfigCache,
+  offerTierForDuration,
+  SITTING_FACULTY_TO_SLUG,
+  SLUG_TO_SITTING_FACULTY,
+  type PackAccessMode,
+} from "../lib/pack-scope";
 
 // ============================================================================
 // SECURITY GAP CLOSED — role enforcement is now in place on this router.
@@ -1360,5 +1372,327 @@ router.post(
   createAssociation
 );
 router.patch("/associations/:id", requireAdmin, validateParams(uuidParam("id")), validateBody(associationInputSchema), updateAssociation);
+
+// ---------------------------------------------------------------------------
+// Admin Pack Control (/api/admin/packs)
+// Controls per-pack accessibility ("free" | "premium" | "hidden") and
+// optional Jetons price overrides (monthly / semester / annual).
+// ---------------------------------------------------------------------------
+
+const packConfigKeyParamSchema = z.object({
+  configKey: z
+    .string()
+    .trim()
+    .min(3)
+    .max(80)
+    .regex(
+      /^(annales-(national|fac-[a-z0-9-]+)|residanat-(national|fac-[a-z0-9-]+)|externat-y[1-6](:fac-[a-z0-9-]+)?)$/,
+      "Invalid pack configKey."
+    ),
+});
+
+const upsertPackConfigSchema = z.object({
+  accessMode: z.enum(["free", "premium", "hidden"]),
+  priceMonthlyJetons: z.number().int().min(1).max(100_000).nullable().optional(),
+  priceSemesterJetons: z.number().int().min(1).max(100_000).nullable().optional(),
+  priceAnnualJetons: z.number().int().min(1).max(100_000).nullable().optional(),
+});
+
+const ADMIN_EXTERNAT_YEARS = [
+  { yearNumber: 1, yearLabel: "Year 1", frLabel: "1ère année" },
+  { yearNumber: 2, yearLabel: "Year 2", frLabel: "2ème année" },
+  { yearNumber: 3, yearLabel: "Year 3", frLabel: "3ème année" },
+  { yearNumber: 4, yearLabel: "Year 4", frLabel: "4ème année" },
+  { yearNumber: 5, yearLabel: "Year 5", frLabel: "5ème année" },
+  { yearNumber: 6, yearLabel: "Year 6", frLabel: "6ème année" },
+] as const;
+
+async function listAdminPacks(_req: Request, res: Response, next: NextFunction) {
+  try {
+    const faculties = await prisma.faculty.findMany({
+      where: { rolloutStatus: { in: ["beta", "live"] }, slug: { startsWith: "fac-" } },
+      select: { id: true, slug: true, name: true },
+      orderBy: { name: "asc" },
+    });
+    const configRows = await prisma.packConfig.findMany();
+    const configByKey = new Map(configRows.map((c) => [c.configKey, c]));
+
+    const activeOffers = await prisma.premiumOffer.findMany({
+      where: { isActive: true },
+      orderBy: { durationDays: "asc" },
+      select: { durationDays: true, priceJetons: true },
+    });
+    const defaultPrices: {
+      monthly: number | null;
+      semester: number | null;
+      annual: number | null;
+      dzdPerJeton: number;
+    } = {
+      monthly: null,
+      semester: null,
+      annual: null,
+      dzdPerJeton: DZD_PER_JETON,
+    };
+    for (const offer of activeOffers) {
+      const tier = offerTierForDuration(offer.durationDays);
+      if (defaultPrices[tier] === null) {
+        defaultPrices[tier] = offer.priceJetons;
+      }
+    }
+
+    // Single SQL pass to compute question counts for every configurable pack.
+    const excludedCategories = [...EXCLUDED_RESIDANAT_EXTERNAT_MODULES];
+    const facSlugs = faculties.map((f) => f.slug);
+    const facSittings = faculties.map(
+      (f) => SLUG_TO_SITTING_FACULTY[f.slug] ?? facultyShortName(f.name)
+    );
+
+    const countRows = await prisma.$queryRaw<
+      Array<{ bucket: string; k1: string | null; k2: string | null; total: number }>
+    >(Prisma.sql`
+      WITH base AS MATERIALIZED (
+        SELECT
+          y.label AS year_label,
+          f.slug AS faculty_slug,
+          q.sitting_label,
+          q.category,
+          q.exam_year
+        FROM questions q
+        INNER JOIN units u ON u.id = q.unit_id
+        INNER JOIN modules m ON m.id = u.module_id
+        INNER JOIN years y ON y.id = m.year_id
+        INNER JOIN faculties f ON f.id = y.faculty_id
+        WHERE q.status = 'approved'
+          AND f.rollout_status IN ('beta', 'live')
+          AND q.university_id IS NULL
+      )
+      SELECT 'annales_nat'::text AS bucket, NULL::text AS k1, NULL::text AS k2, COUNT(*)::int AS total
+      FROM base WHERE year_label = 'Résidanat' AND exam_year IS NOT NULL
+
+      UNION ALL
+
+      SELECT 'annales_fac'::text AS bucket, faculty_slug AS k1, NULL::text AS k2, COUNT(*)::int AS total
+      FROM base WHERE year_label = 'Résidanat' AND exam_year IS NOT NULL AND faculty_slug <> 'medicine'
+      GROUP BY faculty_slug
+
+      UNION ALL
+
+      SELECT 'ext_year'::text AS bucket, year_label AS k1, NULL::text AS k2, COUNT(*)::int AS total
+      FROM base WHERE year_label <> 'Résidanat'
+      GROUP BY year_label
+
+      UNION ALL
+
+      SELECT 'ext_year_sitting'::text AS bucket, year_label AS k1, sitting_label AS k2, COUNT(*)::int AS total
+      FROM base WHERE year_label <> 'Résidanat' AND sitting_label IS NOT NULL
+      GROUP BY year_label, sitting_label
+
+      UNION ALL
+
+      SELECT 'res_nat'::text AS bucket, NULL::text AS k1, NULL::text AS k2, COUNT(*)::int AS total
+      FROM base
+      WHERE year_label = 'Résidanat'
+         OR (year_label <> 'Résidanat' AND COALESCE(btrim(category), '') <> ALL(${excludedCategories}::text[]))
+
+      UNION ALL
+
+      SELECT 'res_fac'::text AS bucket, fac.faculty_slug AS k1, NULL::text AS k2, COUNT(*)::int AS total
+      FROM unnest(${facSlugs}::text[], ${facSittings}::text[]) AS fac(faculty_slug, sitting_fac)
+      INNER JOIN base b ON (
+        (b.year_label = 'Résidanat' AND b.faculty_slug = fac.faculty_slug)
+        OR (
+          b.year_label <> 'Résidanat'
+          AND COALESCE(btrim(b.category), '') <> ALL(${excludedCategories}::text[])
+          AND (b.sitting_label = fac.sitting_fac OR b.sitting_label LIKE fac.sitting_fac || ' %')
+        )
+      )
+      GROUP BY fac.faculty_slug
+    `);
+
+    const countByKey = new Map<string, number>();
+    for (const r of countRows) {
+      if (r.bucket === "annales_nat") {
+        countByKey.set("annales-national", r.total);
+      } else if (r.bucket === "annales_fac" && r.k1) {
+        countByKey.set(`annales-${r.k1}`, r.total);
+      } else if (r.bucket === "ext_year" && r.k1) {
+        const yDef = ADMIN_EXTERNAT_YEARS.find((y) => y.yearLabel === r.k1);
+        if (yDef) countByKey.set(`externat-y${yDef.yearNumber}`, r.total);
+      } else if (r.bucket === "ext_year_sitting" && r.k1 && r.k2) {
+        const yDef = ADMIN_EXTERNAT_YEARS.find((y) => y.yearLabel === r.k1);
+        const sittingFac = extractSittingFacultyFromLabel(r.k2);
+        const slug = sittingFac ? SITTING_FACULTY_TO_SLUG[sittingFac] : null;
+        if (yDef && slug) {
+          const key = `externat-y${yDef.yearNumber}:${slug}`;
+          countByKey.set(key, (countByKey.get(key) ?? 0) + r.total);
+        }
+      } else if (r.bucket === "res_nat") {
+        countByKey.set("residanat-national", r.total);
+      } else if (r.bucket === "res_fac" && r.k1) {
+        countByKey.set(`residanat-${r.k1}`, r.total);
+      }
+    }
+
+    const buildRow = (opts: {
+      configKey: string;
+      group: "annales" | "externat" | "residanat";
+      label: string;
+      facultySlug?: string | null;
+      facultyName?: string | null;
+      yearNumber?: number | null;
+      isFacultyOverride?: boolean;
+    }) => {
+      const stored = configByKey.get(opts.configKey);
+      const defaultMode = defaultAccessModeForPackKey(opts.configKey);
+      const effectiveMode: PackAccessMode =
+        stored?.accessMode === "free" || stored?.accessMode === "premium" || stored?.accessMode === "hidden"
+          ? stored.accessMode
+          : defaultMode;
+      return {
+        configKey: opts.configKey,
+        group: opts.group,
+        label: opts.label,
+        facultySlug: opts.facultySlug ?? null,
+        facultyName: opts.facultyName ?? null,
+        yearNumber: opts.yearNumber ?? null,
+        isFacultyOverride: Boolean(opts.isFacultyOverride),
+        defaultAccessMode: defaultMode,
+        accessMode: effectiveMode,
+        priceMonthlyJetons: stored?.priceMonthlyJetons ?? null,
+        priceSemesterJetons: stored?.priceSemesterJetons ?? null,
+        priceAnnualJetons: stored?.priceAnnualJetons ?? null,
+        isCustomized: Boolean(stored),
+        questionCount: countByKey.get(opts.configKey) ?? 0,
+        updatedAt: stored?.updatedAt.toISOString() ?? null,
+      };
+    };
+
+    const packs = [];
+
+    // 1. Annales Officielles (National + per faculty)
+    packs.push(
+      buildRow({
+        configKey: "annales-national",
+        group: "annales",
+        label: "Annales Officielles — National",
+      })
+    );
+    for (const fac of faculties) {
+      packs.push(
+        buildRow({
+          configKey: `annales-${fac.slug}`,
+          group: "annales",
+          label: `Annales Officielles — ${facultyShortName(fac.name)}`,
+          facultySlug: fac.slug,
+          facultyName: fac.name,
+        })
+      );
+    }
+
+    // 2. Externat Y1–Y6 (Global + per-faculty overrides)
+    for (const yr of ADMIN_EXTERNAT_YEARS) {
+      packs.push(
+        buildRow({
+          configKey: `externat-y${yr.yearNumber}`,
+          group: "externat",
+          label: `Externat ${yr.frLabel} (Toutes facultés)`,
+          yearNumber: yr.yearNumber,
+        })
+      );
+      for (const fac of faculties) {
+        packs.push(
+          buildRow({
+            configKey: `externat-y${yr.yearNumber}:${fac.slug}`,
+            group: "externat",
+            label: `Externat ${yr.frLabel} — ${facultyShortName(fac.name)}`,
+            facultySlug: fac.slug,
+            facultyName: fac.name,
+            yearNumber: yr.yearNumber,
+            isFacultyOverride: true,
+          })
+        );
+      }
+    }
+
+    // 3. Résidanat (National + per faculty)
+    packs.push(
+      buildRow({
+        configKey: "residanat-national",
+        group: "residanat",
+        label: "Résidanat — National",
+      })
+    );
+    for (const fac of faculties) {
+      packs.push(
+        buildRow({
+          configKey: `residanat-${fac.slug}`,
+          group: "residanat",
+          label: `Résidanat — ${facultyShortName(fac.name)}`,
+          facultySlug: fac.slug,
+          facultyName: fac.name,
+        })
+      );
+    }
+
+    res.status(200).json({ defaultPrices, packs });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function upsertAdminPackConfig(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { configKey } = req.params as { configKey: string };
+    const body = req.body as z.infer<typeof upsertPackConfigSchema>;
+    const row = await prisma.packConfig.upsert({
+      where: { configKey },
+      create: {
+        configKey,
+        accessMode: body.accessMode,
+        priceMonthlyJetons: body.priceMonthlyJetons ?? null,
+        priceSemesterJetons: body.priceSemesterJetons ?? null,
+        priceAnnualJetons: body.priceAnnualJetons ?? null,
+        updatedBy: req.auth!.userId,
+      },
+      update: {
+        accessMode: body.accessMode,
+        ...(body.priceMonthlyJetons !== undefined ? { priceMonthlyJetons: body.priceMonthlyJetons } : {}),
+        ...(body.priceSemesterJetons !== undefined ? { priceSemesterJetons: body.priceSemesterJetons } : {}),
+        ...(body.priceAnnualJetons !== undefined ? { priceAnnualJetons: body.priceAnnualJetons } : {}),
+        updatedBy: req.auth!.userId,
+      },
+    });
+    invalidatePackConfigCache();
+    res.status(200).json({ packConfig: row });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deleteAdminPackConfig(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { configKey } = req.params as { configKey: string };
+    const result = await prisma.packConfig.deleteMany({ where: { configKey } });
+    invalidatePackConfigCache();
+    res.status(200).json({ deleted: result.count > 0, configKey });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get("/packs", requireAdmin, listAdminPacks);
+router.put(
+  "/packs/:configKey",
+  requireAdmin,
+  validateParams(packConfigKeyParamSchema),
+  validateBody(upsertPackConfigSchema),
+  upsertAdminPackConfig
+);
+router.delete(
+  "/packs/:configKey",
+  requireAdmin,
+  validateParams(packConfigKeyParamSchema),
+  deleteAdminPackConfig
+);
 
 export default router;

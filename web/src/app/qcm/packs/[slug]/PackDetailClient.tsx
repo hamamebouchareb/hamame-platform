@@ -13,14 +13,11 @@ import { cx } from "@/lib/cx";
 import {
   Button,
   Card,
-  DailyQuestionsBanner,
   ErrorState,
   Icon,
   Input,
-  isDailyLimitError,
   LoadingSkeleton,
   PageShell,
-  RewardedQcmAdCard,
   SessionBuilder,
   type SessionConfig,
 } from "@/components";
@@ -321,77 +318,42 @@ export default function PackDetailClient({
 
   const access = entitlements.data?.access;
   const packAccess = entitlements.data?.premium?.packAccess ?? null;
-  const hasFullPro = Boolean(
+  const isUnrestricted = Boolean(
     entitlements.data?.dailyQuestions.isUnlimited === true ||
       entitlements.data?.premium?.unrestricted === true ||
       access?.isFullPro === true
   );
-  const hasResidanatAll = Boolean(
-    hasFullPro || entitlements.data?.premium?.allResidanatFaculties === true
-  );
 
-  const yearMatchesPremium = Boolean(
-    pack?.kind === "externat" &&
-      packAccess?.kind === "externat" &&
-      pack.yearNumber === packAccess.yearNumber
-  );
-  const packMatchesResidanatPremium = Boolean(
-    pack?.kind === "residanat" &&
-      (hasResidanatAll ||
-        (packAccess?.kind === "residanat" &&
-          pack.facultyId !== null &&
-          pack.facultyId === packAccess.facultyId))
-  );
+  const isPackFree = Boolean(pack && (pack.access === "free" || pack.isFree));
+  const isPackLocked = Boolean(!isUnrestricted && pack && pack.access === "locked");
+  const lockedCollege = !isUnrestricted ? (pack?.lockedToSittingFaculty ?? null) : null;
 
-  const sittingMatchesPackAccess = Boolean(
-    packAccess &&
-      sittingFaculties.length === 1 &&
-      sittingFaculties[0]?.toLowerCase() === packAccess.sittingFaculty.toLowerCase()
-  );
-
-  const isUnlimited = useMemo(() => {
-    if (!entitlements.data) return true;
-    if (pack?.isFree || pack?.kind === "annales") return true;
-    if (hasFullPro) return true;
-    if (pack?.kind === "residanat") {
-      if (resTab === "annales") return packMatchesResidanatPremium;
-      return hasResidanatAll || (packMatchesResidanatPremium && sittingMatchesPackAccess);
+  // Enforce lockedCollege in state whenever the backend locks this unlocked Premium pack to one college.
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    if (!lockedCollege || !pack) return;
+    if (pack.kind === "externat" || (pack.kind === "residanat" && resTab === "externat_program")) {
+      if (sittingFaculties.length !== 1 || sittingFaculties[0] !== lockedCollege) {
+        setSittingFaculties([lockedCollege]);
+      }
+      if (expandedAllFaculties) {
+        setExpandedAllFaculties(false);
+      }
     }
-    if (pack?.kind === "externat") {
-      return yearMatchesPremium && sittingMatchesPackAccess;
+  }, [lockedCollege, pack, resTab, sittingFaculties, expandedAllFaculties]);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  const canUseSmartFilters = Boolean(pack && !isPackLocked);
+  const isCustomTabLocked = isPackLocked;
+
+  const packAccessLabel = useMemo(() => {
+    if (!packAccess) return null;
+    if (packAccess.kind === "residanat") {
+      return t("prem.packResidanatShort", { faculty: packAccess.facultyName });
     }
-    return false;
-  }, [
-    entitlements.data,
-    pack,
-    hasFullPro,
-    hasResidanatAll,
-    resTab,
-    packMatchesResidanatPremium,
-    yearMatchesPremium,
-    sittingMatchesPackAccess,
-  ]);
-
-  const showOtherFacultyQuotaNote = Boolean(
-    !hasFullPro &&
-      packAccess &&
-      ((yearMatchesPremium && !sittingMatchesPackAccess) ||
-        (pack?.kind === "residanat" &&
-          resTab === "externat_program" &&
-          packMatchesResidanatPremium &&
-          !hasResidanatAll &&
-          !sittingMatchesPackAccess))
-  );
-
-  const canUseSmartFilters = Boolean(entitlements.data && isUnlimited);
-
-  // Under the 20 Q/day free-tier rules, uncovered packs remain playable on the Modules tab
-  // within the daily quota (never hard-blocked). Custom multi-module builder stays Premium-only
-  // on non-free packs.
-  const isModulesTabLocked = false;
-  const isCustomTabLocked = Boolean(
-    pack && !pack.isFree && entitlements.data && !isUnlimited
-  );
+    const yr = entitlements.data?.premium?.year ?? packAccess.yearLabel;
+    return t("prem.packExternatShort", { year: yr, faculty: packAccess.facultyName });
+  }, [packAccess, entitlements.data, t]);
 
   const upgradeHref = useMemo(() => {
     const targetFacultyId = pack?.facultyId ?? myFaculty?.facultyId ?? null;
@@ -408,16 +370,6 @@ export default function PackDetailClient({
     return qs ? `/subscription?${qs}` : "/subscription";
   }, [pack, myFaculty]);
 
-  const ownedExternatLockedSittingFaculty =
-    pack?.kind === "externat" && yearMatchesPremium && packAccess
-      ? packAccess.sittingFaculty
-      : initialFacultySlug
-        ? myFaculty?.sittingFaculty ?? undefined
-        : undefined;
-
-  const isFacultyLockedPack = false;
-  const lockedFacultyDisplayName: string | null = null;
-
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     if (!canUseSmartFilters && statusFilter !== "all") {
@@ -426,12 +378,8 @@ export default function PackDetailClient({
   }, [canUseSmartFilters, statusFilter]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
-  const maxQuota = isUnlimited
-    ? 5000
-    : Math.min(20, Math.max(0, entitlements.data?.dailyQuestions.remaining ?? 20));
-
   const activeExtraFiltersCount =
-    sittingFaculties.length +
+    (lockedCollege ? 0 : sittingFaculties.length) +
     periods.length +
     (examYears.length > 0 ? 1 : 0) +
     (questionTypes.length !== 2 || !questionTypes.includes("QCS") || !questionTypes.includes("QCM") ? 1 : 0);
@@ -482,14 +430,13 @@ export default function PackDetailClient({
     total: number;
     progress: PackProgress;
   }) {
-    if (!pack || startingKey !== null) return;
+    if (!pack || isPackLocked || startingKey !== null) return;
     const useOnlyIncorrect = statusFilter === "incorrect";
     const useOnlyUnanswered = statusFilter === "unanswered" && opts.progress.unanswered > 0;
     const poolCount = eligibleCountFor(statusFilter, opts.total, opts.progress);
     if (poolCount <= 0) return;
 
-    const effectiveCap = isUnlimited ? sessionSize : Math.min(sessionSize, Math.max(1, maxQuota));
-    const size = Math.max(1, Math.min(effectiveCap, poolCount));
+    const size = Math.max(1, Math.min(sessionSize, poolCount));
 
     const nameParts = [packTitle, opts.label, opts.subcategory].filter(Boolean);
     setStartingKey(opts.targetKey);
@@ -512,12 +459,18 @@ export default function PackDetailClient({
 
     if (pack.kind === "externat") {
       payload.yearLabel = pack.yearLabel;
-      if (sittingFaculties.length > 0) payload.sittingFaculties = sittingFaculties;
+      if (lockedCollege) {
+        payload.sittingFaculties = [lockedCollege];
+      } else if (sittingFaculties.length > 0) {
+        payload.sittingFaculties = sittingFaculties;
+      }
     } else if (pack.kind === "residanat") {
       if (isProgramTab) {
         payload.yearLabels = EXTERNAT_YEAR_LABELS;
         payload.excludeCategories = EXCLUDED_RESIDANAT_EXTERNAT_MODULES;
-        if (sittingFaculties.length > 0) {
+        if (lockedCollege) {
+          payload.sittingFaculties = [lockedCollege];
+        } else if (sittingFaculties.length > 0) {
           payload.sittingFaculties = sittingFaculties;
         } else if (!expandedAllFaculties && pack.sittingFaculty) {
           payload.sittingFaculties = [pack.sittingFaculty];
@@ -541,8 +494,8 @@ export default function PackDetailClient({
       });
       router.push(`/sessions/${session.id}`);
     } catch (err) {
-      if (isDailyLimitError(err)) {
-        setStartError(t("quota.reachedDesc"));
+      if (err instanceof ApiError && err.code === "PACK_LOCKED") {
+        setStartError(t("packs.lockedFreeDesc"));
         setQuotaKey((k) => k + 1);
       } else {
         setStartError(err instanceof ApiError ? err.message : t("qcmBuilder.startError"));
@@ -552,7 +505,7 @@ export default function PackDetailClient({
   }
 
   async function handleCustomSessionStart(config: SessionConfig) {
-    if (!pack || startingKey !== null) return;
+    if (!pack || isPackLocked || startingKey !== null) return;
     setStartingKey("__custom__");
     setStartError(null);
     try {
@@ -565,7 +518,11 @@ export default function PackDetailClient({
           yearLabel: config.yearLabel,
           ...(pack.kind === "annales" ? { hasExamYear: true } : {}),
           ...(config.facultyIds.length > 0 ? { facultyIds: config.facultyIds } : {}),
-          ...(config.sittingFaculties.length > 0 ? { sittingFaculties: config.sittingFaculties } : {}),
+          ...(lockedCollege && pack.kind === "externat"
+            ? { sittingFaculties: [lockedCollege] }
+            : config.sittingFaculties.length > 0
+              ? { sittingFaculties: config.sittingFaculties }
+              : {}),
           ...(config.examYears.length > 0 ? { examYears: config.examYears } : {}),
           ...(config.periods.length > 0 ? { periods: config.periods } : {}),
           ...(config.categories.length > 0 ? { categories: config.categories } : {}),
@@ -581,8 +538,8 @@ export default function PackDetailClient({
       });
       router.push(`/sessions/${session.id}`);
     } catch (err) {
-      if (isDailyLimitError(err)) {
-        setStartError(t("quota.reachedDesc"));
+      if (err instanceof ApiError && err.code === "PACK_LOCKED") {
+        setStartError(t("packs.lockedFreeDesc"));
         setQuotaKey((k) => k + 1);
       } else {
         setStartError(err instanceof ApiError ? err.message : t("qcmBuilder.startError"));
@@ -596,16 +553,8 @@ export default function PackDetailClient({
       ? Math.min(100, Math.round((pack.progress.resolved / pack.totalQuestions) * 100))
       : 0;
   const heroPoolCount = pack ? eligibleCountFor(statusFilter, pack.totalQuestions, pack.progress) : 0;
-  const heroLaunchCount = Math.min(
-    heroPoolCount,
-    isUnlimited ? sessionSize : Math.min(sessionSize, Math.max(1, maxQuota))
-  );
-  const canLaunchHero =
-    !!pack &&
-    !isModulesTabLocked &&
-    startingKey === null &&
-    heroPoolCount > 0 &&
-    (isUnlimited || maxQuota > 0);
+  const heroLaunchCount = Math.min(heroPoolCount, sessionSize);
+  const canLaunchHero = !!pack && !isPackLocked && startingKey === null && heroPoolCount > 0;
 
   function renderModuleRow(
     item: { mod: PackModuleEntry; matchingCours: PackModuleEntry["cours"]; forceExpand: boolean },
@@ -678,7 +627,7 @@ export default function PackDetailClient({
             type="button"
             size="sm"
             variant={modDone && statusFilter === "unanswered" ? "outline" : "primary"}
-            disabled={isModulesTabLocked || startingKey !== null || modPool <= 0 || (!isUnlimited && maxQuota <= 0)}
+            disabled={isPackLocked || startingKey !== null || modPool <= 0}
             onClick={() =>
               launchPackSession({
                 targetKey: modTargetKey,
@@ -690,6 +639,7 @@ export default function PackDetailClient({
             }
             className="shrink-0 rounded-pill"
           >
+            {isPackLocked ? "🔒 " : ""}
             {startingKey === modTargetKey ? t("packs.starting") : t("packs.startModule")}
           </Button>
         </div>
@@ -736,7 +686,7 @@ export default function PackDetailClient({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={isModulesTabLocked || startingKey !== null || cPool <= 0 || (!isUnlimited && maxQuota <= 0)}
+                    disabled={isPackLocked || startingKey !== null || cPool <= 0}
                     onClick={() =>
                       launchPackSession({
                         targetKey: cTargetKey,
@@ -749,6 +699,7 @@ export default function PackDetailClient({
                     }
                     className="shrink-0 rounded-pill"
                   >
+                    {isPackLocked ? "🔒 " : ""}
                     {startingKey === cTargetKey ? t("packs.starting") : t("packs.startCours")}
                   </Button>
                 </li>
@@ -771,24 +722,39 @@ export default function PackDetailClient({
     >
       {() => (
         <>
-          {!isUnlimited && !pack?.isFree ? (
-            <>
-              <DailyQuestionsBanner refreshKey={quotaKey} upgradeHref={upgradeHref} className="mt-section-gap" />
-              <RewardedQcmAdCard
-                refreshKey={quotaKey}
-                onRewarded={() => setQuotaKey((k) => k + 1)}
-                className="mt-3"
-              />
-            </>
-          ) : null}
-
-          {showOtherFacultyQuotaNote && packAccess ? (
-            <div
-              role="status"
-              className="mt-3 rounded-control border border-accent-primary/30 bg-surface-2 px-4 py-3 text-meta text-text-secondary"
+          {/* LOCK BANNER for locked Premium packs (ZERO 20 Q/day backdoor) */}
+          {isPackLocked ? (
+            <Card
+              data-pack-lock-banner
+              className="mt-section-gap border-accent-qcm/40 bg-accent-qcm/5"
             >
-              {t("packs.otherFacultyQuotaNote", { faculty: packAccess.facultyName })}
-            </div>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h2 className="font-display text-body font-semibold text-text-primary">
+                    🔒 {t("packs.lockedPackTitle")}
+                  </h2>
+                  <p className="mt-1 text-meta text-text-secondary">
+                    {packAccessLabel
+                      ? t("packs.lockedOtherSubDesc", { scope: packAccessLabel })
+                      : t("packs.lockedFreeDesc")}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Link
+                    href={upgradeHref}
+                    className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill bg-accent-qcm px-5 text-meta font-semibold text-white transition hover:opacity-95"
+                  >
+                    {t("offers.ctaPremium")}
+                  </Link>
+                  <Link
+                    href="/qcm/packs/annales-national"
+                    className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-text-primary transition hover:bg-surface-2"
+                  >
+                    {t("rb.tryFreeAnnalesCta")}
+                  </Link>
+                </div>
+              </div>
+            </Card>
           ) : null}
 
           {/* SUPER RÉSIDANAT 2-TAB SWITCHER */}
@@ -811,8 +777,14 @@ export default function PackDetailClient({
                       setPeriods([]);
                       setExamYears([]);
                       setExpandedAllFaculties(false);
-                      if (tabKey === "externat_program" && myFaculty && packKey !== "residanat-national") {
-                        setSittingFaculties([myFaculty.sittingFaculty]);
+                      if (tabKey === "externat_program") {
+                        if (lockedCollege) {
+                          setSittingFaculties([lockedCollege]);
+                        } else if (myFaculty && packKey !== "residanat-national") {
+                          setSittingFaculties([myFaculty.sittingFaculty]);
+                        } else {
+                          setSittingFaculties([]);
+                        }
                       } else {
                         setSittingFaculties([]);
                       }
@@ -831,12 +803,15 @@ export default function PackDetailClient({
             </div>
           ) : null}
 
-          {/* FACULTY SCOPE: Read-only locked badge on faculty-specific paid packs; switcher ONLY on Free Annales / National */}
-          {pack && isFacultyLockedPack && lockedFacultyDisplayName ? (
-            <div className="mt-3 inline-flex min-h-touch-target items-center gap-2 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-3.5 text-meta font-semibold text-accent-soft">
-              <span>{t("packs.lockedFacultyBadge", { faculty: lockedFacultyDisplayName })}</span>
+          {/* FACULTY SCOPE: Static locked badge on unlocked Premium packs; switcher ONLY on Free packs or Admins */}
+          {pack && lockedCollege ? (
+            <div
+              data-locked-college-badge
+              className="mt-3 inline-flex min-h-touch-target items-center gap-2 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-3.5 text-meta font-semibold text-accent-soft"
+            >
+              <span>{t("packs.includedFacultyBadge", { faculty: lockedCollege })}</span>
             </div>
-          ) : myFaculty && pack && (pack.isFree || !isFacultyLockedPack) ? (
+          ) : myFaculty && pack && (isPackFree || isUnrestricted) ? (
             <div
               role="group"
               aria-label={t("packs.scopeToggleAria")}
@@ -946,16 +921,14 @@ export default function PackDetailClient({
                     packKey={pack.packKey}
                     lockedYearLabel={pack.kind === "externat" ? pack.yearLabel : "Résidanat"}
                     lockedFacultyId={
-                      pack.kind === "residanat" && isFacultyLockedPack && pack.facultyId
+                      pack.kind === "residanat" && lockedCollege && pack.facultyId
                         ? pack.facultyId
                         : undefined
                     }
                     lockedSittingFaculty={
-                      pack.kind === "externat" && isFacultyLockedPack
-                        ? ownedExternatLockedSittingFaculty
-                        : undefined
+                      pack.kind === "externat" && lockedCollege ? lockedCollege : undefined
                     }
-                    allowAllFaculties={pack.isFree}
+                    allowAllFaculties={isPackFree || isUnrestricted}
                     hasExamYear={pack.kind === "annales"}
                     entitlements={entitlements.data}
                     onStart={handleCustomSessionStart}
@@ -965,24 +938,6 @@ export default function PackDetailClient({
                 )
               ) : (
                 <>
-              {isModulesTabLocked ? (
-                <Card className="border-accent-qcm/40 bg-accent-qcm/5">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div>
-                      <h2 className="font-display text-body font-semibold text-text-primary">
-                        🔒 {t("packs.lockedPackTitle")}
-                      </h2>
-                      <p className="mt-1 text-meta text-text-secondary">{t("packs.lockedPackDesc")}</p>
-                    </div>
-                    <Link
-                      href={upgradeHref}
-                      className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill bg-accent-qcm px-5 text-meta font-semibold text-white transition hover:opacity-95"
-                    >
-                      {t("packs.upgradeCta")}
-                    </Link>
-                  </div>
-                </Card>
-              ) : null}
               {/* PACK HERO PROGRESS + CONTINUER CTA */}
               <Card
                 className={cx(
@@ -1060,6 +1015,7 @@ export default function PackDetailClient({
                     }
                     className="w-full shrink-0 rounded-pill px-6 sm:w-auto"
                   >
+                    {isPackLocked ? "🔒 " : ""}
                     {startingKey === "__pack__"
                       ? t("packs.starting")
                       : statusFilter === "incorrect"
@@ -1229,8 +1185,20 @@ export default function PackDetailClient({
 
                 {filtersOpen ? (
                   <div className="flex flex-col gap-4 border-t border-border pt-3">
-                    {/* Sitting faculty chips: hidden on faculty-locked packs so other faculties never appear */}
-                    {!isFacultyLockedPack && pack.bySittingFaculty.length > 0 ? (
+                    {/* Sitting faculty: static locked badge on unlocked Premium packs; interactive pills ONLY on Free packs or Admins */}
+                    {lockedCollege && (pack.kind === "externat" || (pack.kind === "residanat" && resTab === "externat_program")) ? (
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-meta font-medium text-text-secondary">
+                          {t("rb.sittingFacultyLabel")}
+                        </span>
+                        <span
+                          data-filter-locked-college
+                          className="inline-flex w-fit items-center gap-1.5 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-3 py-1.5 text-meta font-semibold text-accent-soft"
+                        >
+                          {t("packs.includedFacultyBadge", { faculty: lockedCollege })}
+                        </span>
+                      </div>
+                    ) : !lockedCollege && (isPackFree || isUnrestricted) && pack.bySittingFaculty.length > 0 ? (
                       <fieldset>
                         <legend className="mb-2 text-meta font-medium text-text-secondary">
                           {t("rb.sittingFacultyLabel")}
@@ -1354,7 +1322,7 @@ export default function PackDetailClient({
                             key={preset}
                             selected={sessionSize === preset}
                             onClick={() => setSessionSize(preset)}
-                            disabled={startingKey !== null || (!isUnlimited && preset > Math.max(20, maxQuota))}
+                            disabled={startingKey !== null || isPackLocked}
                           >
                             {preset}
                           </Pill>
@@ -1364,15 +1332,6 @@ export default function PackDetailClient({
                   </div>
                 ) : null}
               </section>
-
-              {entitlements.data && !isUnlimited && maxQuota === 0 ? (
-                <p className="rounded-panel border border-danger/40 bg-danger/10 px-3 py-2 text-meta text-danger">
-                  {t("qcmBuilder.quotaZeroNote")}{" "}
-                  <Link href="/offres" className="font-semibold underline">
-                    {t("qcmBuilder.quotaUpgradeLink")}
-                  </Link>
-                </p>
-              ) : null}
 
               {startError ? <ErrorState message={startError} /> : null}
 
@@ -1440,12 +1399,7 @@ export default function PackDetailClient({
                           <Button
                             type="button"
                             size="sm"
-                            disabled={
-                              isModulesTabLocked ||
-                              startingKey !== null ||
-                              pillarPool <= 0 ||
-                              (!isUnlimited && maxQuota <= 0)
-                            }
+                            disabled={isPackLocked || startingKey !== null || pillarPool <= 0}
                             onClick={() =>
                               launchPackSession({
                                 targetKey: pillarKey,
@@ -1457,6 +1411,7 @@ export default function PackDetailClient({
                             }
                             className="shrink-0 rounded-pill"
                           >
+                            {isPackLocked ? "🔒 " : ""}
                             {startingKey === pillarKey
                               ? t("packs.starting")
                               : t("packs.startPillar")}

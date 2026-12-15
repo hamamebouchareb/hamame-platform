@@ -63,7 +63,15 @@ export default function SubscriptionPage() {
   const isStaff = user?.roles.some((role) => role === "admin" || role === "super_admin") ?? false;
 
   const [entitlements, setEntitlements] = useState<Entitlements | null>(null);
+  const [defaultOffers, setDefaultOffers] = useState<PremiumOffer[]>([]);
   const [offers, setOffers] = useState<PremiumOffer[]>([]);
+  const [packPricingMeta, setPackPricingMeta] = useState<{
+    yearId: string;
+    packKey: string;
+    facultySlug: string;
+    accessMode: "free" | "premium" | "hidden";
+    isCustomized: boolean;
+  } | null>(null);
   const [balance, setBalance] = useState(0);
   const [contacts, setContacts] = useState<{
     whatsapp?: string | null;
@@ -97,6 +105,7 @@ export default function SubscriptionPage() {
     const facultyData = await apiFetch<{ faculties: Faculty[] }>("/faculties?selectable=true");
     const selectableFaculties = facultyData.faculties.filter((f) => f.slug.startsWith("fac-"));
     setEntitlements(ent);
+    setDefaultOffers(wallet.premiumOffers);
     setOffers(wallet.premiumOffers);
     setBalance(wallet.balance);
     setContacts(wallet.contacts ?? {});
@@ -165,10 +174,52 @@ export default function SubscriptionPage() {
     };
   }, [facultyId, pendingYearLabel]);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!canFetch || !yearId) {
+      Promise.resolve().then(() => {
+        if (cancelled) return;
+        setPackPricingMeta(null);
+        setOffers(defaultOffers);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    apiFetch<{
+      yearId: string;
+      packKey: string;
+      facultySlug: string;
+      accessMode: "free" | "premium" | "hidden";
+      isCustomized: boolean;
+      premiumOffers: PremiumOffer[];
+    }>(`/wallet/pack-pricing?yearId=${encodeURIComponent(yearId)}`)
+      .then((res) => {
+        if (cancelled) return;
+        setPackPricingMeta({
+          yearId: res.yearId,
+          packKey: res.packKey,
+          facultySlug: res.facultySlug,
+          accessMode: res.accessMode,
+          isCustomized: res.isCustomized,
+        });
+        setOffers(res.premiumOffers);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setPackPricingMeta(null);
+        setOffers(defaultOffers);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canFetch, yearId, defaultOffers]);
+
   function changeFaculty(id: string) {
     setFacultyId(id);
     setYearId("");
     setYears([]);
+    setPackPricingMeta(null);
   }
 
   async function refresh() {
@@ -284,7 +335,7 @@ export default function SubscriptionPage() {
                 )}
                 {!premium.yearId && (
                   <p className="mt-1 text-meta text-text-secondary">
-                    {t("quota.left", { remaining: entitlements.dailyQuestions.remaining, limit: entitlements.dailyQuestions.limit })}
+                    {t("prem.statusPremiumNoYear")}
                   </p>
                 )}
               </>
@@ -292,7 +343,7 @@ export default function SubscriptionPage() {
               <>
                 <p className="font-display text-h3 font-bold text-text-primary">{t("prem.statusFree")}</p>
                 <p className="mt-1 text-meta text-text-secondary">
-                  {t("quota.left", { remaining: entitlements.dailyQuestions.remaining, limit: entitlements.dailyQuestions.limit })}
+                  {t("prem.statusFreeDesc")}
                 </p>
               </>
             )}
@@ -386,6 +437,35 @@ export default function SubscriptionPage() {
               </div>
             )}
 
+            {packPricingMeta?.accessMode === "free" ? (
+              <Card
+                data-pack-already-free
+                className="mt-4 border-success/50 bg-success/10"
+              >
+                <p className="font-display text-body font-semibold text-success">
+                  {t("prem.packAlreadyFreeTitle")}
+                </p>
+                <p className="mt-1 text-meta text-text-secondary">
+                  {t("prem.packAlreadyFreeDesc")}
+                </p>
+                <div className="mt-3">
+                  <ButtonLink
+                    href={
+                      packPricingMeta.packKey.startsWith("externat-")
+                        ? `/qcm/packs/${packPricingMeta.packKey}?faculty=${encodeURIComponent(packPricingMeta.facultySlug)}`
+                        : `/qcm/packs/${packPricingMeta.packKey}`
+                    }
+                    size="sm"
+                  >
+                    {t("prem.openPackCta")} →
+                  </ButtonLink>
+                </div>
+              </Card>
+            ) : packPricingMeta?.accessMode === "hidden" ? (
+              <Card className="mt-4 border-border bg-surface-2">
+                <p className="text-meta text-text-secondary">{t("prem.packHiddenDesc")}</p>
+              </Card>
+            ) : (
             <ul className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-3" data-premium-offers>
               {offers.map((offer) => {
                 const months = Math.max(Math.round(offer.durationDays / 30), 1);
@@ -426,6 +506,7 @@ export default function SubscriptionPage() {
                 );
               })}
             </ul>
+            )}
             </section>
           )}
 

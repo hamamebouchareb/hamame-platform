@@ -106,8 +106,9 @@ export interface PackSummary {
   packKey: string;
   kind: "annales" | "externat" | "residanat";
   isFree: boolean;
-  access?: "free" | "unlocked" | "limited";
+  access?: "free" | "unlocked" | "locked";
   unlockedFacultyName?: string | null;
+  startingPriceJetons?: number | null;
   yearLabel: string;
   yearNumber: number | null;
   facultyId: string | null;
@@ -158,6 +159,8 @@ export interface PackDetail {
   packKey: string;
   kind: "annales" | "externat" | "residanat";
   isFree: boolean;
+  access?: "free" | "unlocked" | "locked";
+  lockedToSittingFaculty?: string | null;
   tab?: "annales" | "externat_program";
   yearLabel: string;
   yearNumber: number | null;
@@ -521,6 +524,7 @@ export interface PremiumOffer {
   priceJetons: number;
   priceDzd: number;
   badge: "recommended" | "best_value" | null;
+  isCustomPrice?: boolean;
 }
 
 export interface AiCreditPack {

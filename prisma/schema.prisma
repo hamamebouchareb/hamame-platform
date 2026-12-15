@@ -1681,3 +1681,21 @@ model AdQcmReward {
   @@index([userId, rewardDate])
   @@map("ad_qcm_rewards")
 }
+
+// Per-pack accessibility ("free" | "premium" | "hidden") and optional Jetons
+// price overrides per duration tier (monthly / semester / annual).
+// Managed by admins via /api/admin/packs; missing rows fall back to defaults
+// (annales-* = "free", externat-y1..y6 & residanat-* = "premium", prices = global PremiumOffer).
+model PackConfig {
+  id                  String   @id @default(uuid()) @db.Uuid
+  configKey           String   @unique @map("config_key")
+  accessMode          String   @default("premium") @map("access_mode")
+  priceMonthlyJetons  Int?     @map("price_monthly_jetons")
+  priceSemesterJetons Int?     @map("price_semester_jetons")
+  priceAnnualJetons   Int?     @map("price_annual_jetons")
+  updatedBy           String?  @map("updated_by") @db.Uuid
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt           DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("pack_configs")
+}

@@ -7,7 +7,14 @@ import { requireAuth } from "../middleware/auth";
 import { requireRole } from "../middleware/requireRole";
 import { limitWalletActions } from "../middleware/rateLimit";
 import { ApiError } from "../lib/errors";
-import { normalizeYearScope } from "../lib/pack-scope";
+import {
+  loadPackConfigsMap,
+  normalizeYearScope,
+  resolveEffectiveOfferPrice,
+  resolveEffectiveOfferPrices,
+  resolvePackConfig,
+  type ResolvedPackConfig,
+} from "../lib/pack-scope";
 import { prisma } from "../lib/prisma";
 import { createNotificationBestEffort } from "./notifications.routes";
 import {
@@ -96,15 +103,18 @@ function serializePack(pack: {
   };
 }
 
-function serializeOffer(offer: {
-  id: string;
-  label: string;
-  durationDays: number;
-  priceJetons: number;
-  badge: string | null;
-  sortOrder: number;
-  isActive: boolean;
-}) {
+function serializeOffer(
+  offer: {
+    id: string;
+    label: string;
+    durationDays: number;
+    priceJetons: number;
+    badge: string | null;
+    sortOrder: number;
+    isActive: boolean;
+  },
+  isCustomPrice = false
+) {
   return {
     id: offer.id,
     label: offer.label,
@@ -114,6 +124,28 @@ function serializeOffer(offer: {
     badge: offer.badge,
     sortOrder: offer.sortOrder,
     isActive: offer.isActive,
+    isCustomPrice,
+  };
+}
+
+async function resolvePackConfigForYear(year: {
+  label: string;
+  faculty: { slug: string };
+}): Promise<{ packKey: string; config: ResolvedPackConfig } | null> {
+  if (!year.faculty.slug || year.faculty.slug === "medicine") return null;
+  const norm = normalizeYearScope(year.label);
+  if (!norm) return null;
+  const configsMap = await loadPackConfigsMap(prisma);
+  if (norm.kind === "externat") {
+    return {
+      packKey: norm.packKey,
+      config: resolvePackConfig(configsMap, norm.packKey, year.faculty.slug),
+    };
+  }
+  const packKey = `residanat-${year.faculty.slug}`;
+  return {
+    packKey,
+    config: resolvePackConfig(configsMap, packKey),
   };
 }
 
@@ -230,7 +262,7 @@ async function getCatalog(_req: Request, res: Response, next: NextFunction) {
     res.json({
       pricing: { dzdPerJeton: DZD_PER_JETON, customMin: CUSTOM_MIN_JETONS, customMax: CUSTOM_MAX_JETONS },
       packs: packs.map(serializePack),
-      premiumOffers: offers.map(serializeOffer),
+      premiumOffers: offers.map((o) => serializeOffer(o, false)),
       aiCreditPacks: aiPacks.map(serializeAiPack),
     });
   } catch (err) {
@@ -246,22 +278,64 @@ router.use(requireAuth);
 // Student surface
 // ---------------------------------------------------------------------------
 
-// GET /api/wallet — balance, prices and which payment methods are live.
+const walletQuerySchema = z.object({
+  yearId: z.string().uuid().optional(),
+});
+
+// GET /api/wallet — balance, prices (optionally resolved for a specific yearId's PackConfig)
+// and which payment methods are live.
 async function getWallet(req: Request, res: Response, next: NextFunction) {
   try {
     warnIfChargilyMissing();
     const userId = req.auth!.userId;
+    const rawYearId = typeof req.query.yearId === "string" ? req.query.yearId.trim() : undefined;
+    const parsedYear = rawYearId ? walletQuerySchema.safeParse({ yearId: rawYearId }) : null;
+    const yearId = parsedYear?.success ? parsedYear.data.yearId : undefined;
+
     const account = await prisma.walletAccount.findUnique({ where: { userId } });
     const packs = await prisma.jetonPack.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
     const offers = await prisma.premiumOffer.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
     const aiPacks = await prisma.aiCreditPack.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
+
+    let packPricing: {
+      yearId: string;
+      packKey: string;
+      facultySlug: string;
+      accessMode: "free" | "premium" | "hidden";
+      isCustomized: boolean;
+    } | null = null;
+    let effectiveOffers = offers.map((o) => serializeOffer(o, false));
+
+    if (yearId) {
+      const year = await prisma.year.findFirst({
+        where: { id: yearId, faculty: { rolloutStatus: { in: ["beta", "live"] } } },
+        select: { id: true, label: true, faculty: { select: { slug: true } } },
+      });
+      if (year) {
+        const resolved = await resolvePackConfigForYear(year);
+        if (resolved) {
+          packPricing = {
+            yearId: year.id,
+            packKey: resolved.packKey,
+            facultySlug: year.faculty.slug,
+            accessMode: resolved.config.accessMode,
+            isCustomized: resolved.config.isCustomized,
+          };
+          effectiveOffers = resolveEffectiveOfferPrices(offers, resolved.config, DZD_PER_JETON).map(
+            (o) => serializeOffer(o, o.isCustomPrice)
+          );
+        }
+      }
+    }
+
     res.json({
       balance: account?.balance ?? 0,
       purchasedTotal: account?.purchasedTotal ?? 0,
       spentTotal: account?.spentTotal ?? 0,
       pricing: { dzdPerJeton: DZD_PER_JETON, customMin: CUSTOM_MIN_JETONS, customMax: CUSTOM_MAX_JETONS },
       packs: packs.map(serializePack),
-      premiumOffers: offers.map(serializeOffer),
+      premiumOffers: effectiveOffers,
+      packPricing,
       aiCreditPacks: aiPacks.map(serializeAiPack),
       methods: {
         online: isChargilyConfigured(),
@@ -274,6 +348,44 @@ async function getWallet(req: Request, res: Response, next: NextFunction) {
         instagram: envValue("WALLET_CONTACT_INSTAGRAM"),
         facebook: envValue("WALLET_CONTACT_FACEBOOK"),
       },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+const packPricingQuerySchema = z.object({
+  yearId: z.string().uuid(),
+});
+
+// GET /api/wallet/pack-pricing?yearId=<uuid> — effective offer prices + accessMode for a selected (faculty, year) pack.
+async function getPackPricing(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { yearId } = req.query as unknown as z.infer<typeof packPricingQuerySchema>;
+    const year = await prisma.year.findFirst({
+      where: { id: yearId, faculty: { rolloutStatus: { in: ["beta", "live"] } } },
+      select: { id: true, label: true, faculty: { select: { slug: true } } },
+    });
+    if (!year) throw new ApiError(404, "YEAR_NOT_FOUND", "This year does not exist.");
+    const resolved = await resolvePackConfigForYear(year);
+    if (!resolved) {
+      throw new ApiError(
+        400,
+        "INVALID_YEAR_FOR_PREMIUM",
+        "Premium can only be activated for a selectable faculty and Externat (1ère–6ème année) or Résidanat year."
+      );
+    }
+    const offers = await prisma.premiumOffer.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
+    const effectiveOffers = resolveEffectiveOfferPrices(offers, resolved.config, DZD_PER_JETON).map(
+      (o) => serializeOffer(o, o.isCustomPrice)
+    );
+    res.json({
+      yearId: year.id,
+      packKey: resolved.packKey,
+      facultySlug: year.faculty.slug,
+      accessMode: resolved.config.accessMode,
+      isCustomized: resolved.config.isCustomized,
+      premiumOffers: effectiveOffers,
     });
   } catch (err) {
     next(err);
@@ -562,6 +674,18 @@ async function buyPremium(req: Request, res: Response, next: NextFunction) {
         "Premium can only be activated for a selectable faculty and Externat (1ère–6ème année) or Résidanat year."
       );
     }
+    const resolvedPack = await resolvePackConfigForYear(year);
+    if (resolvedPack?.config.accessMode === "free") {
+      throw new ApiError(400, "PACK_ALREADY_FREE", "Ce pack est déjà gratuit.");
+    }
+    if (resolvedPack?.config.accessMode === "hidden") {
+      throw new ApiError(400, "PACK_NOT_AVAILABLE", "Ce pack n'est pas disponible.");
+    }
+    const effectivePriceJetons = resolveEffectiveOfferPrice(
+      offer,
+      resolvedPack?.config ?? null
+    ).priceJetons;
+
     const premiumPlan = await prisma.plan.findFirst({ where: { name: "premium", isActive: true } });
     if (!premiumPlan) throw new ApiError(500, "PREMIUM_PLAN_MISSING", "No active premium plan is configured.");
     const profile = await prisma.user.findUnique({ where: { id: userId }, select: { yearId: true } });
@@ -571,10 +695,10 @@ async function buyPremium(req: Request, res: Response, next: NextFunction) {
       async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`subscription:${userId}`}))`;
         const account = await lockWalletRow(tx, userId);
-        if (account.balance < offer.priceJetons) {
+        if (account.balance < effectivePriceJetons) {
           throw new ApiError(409, "INSUFFICIENT_JETONS", "Not enough jetons for this offer.", {
             balance: account.balance,
-            price: offer.priceJetons,
+            price: effectivePriceJetons,
           });
         }
 
@@ -610,7 +734,7 @@ async function buyPremium(req: Request, res: Response, next: NextFunction) {
         const payment = await tx.payment.create({
           data: {
             subscriptionId: subscription.id,
-            amountDzd: offer.priceJetons * DZD_PER_JETON,
+            amountDzd: effectivePriceJetons * DZD_PER_JETON,
             method: "jetons",
             status: "succeeded",
             externalRef: `premium_offer:${offer.id}`,
@@ -620,7 +744,7 @@ async function buyPremium(req: Request, res: Response, next: NextFunction) {
           userId,
           reason: "premium_purchase",
           refId: payment.id,
-          delta: -offer.priceJetons,
+          delta: -effectivePriceJetons,
         });
         return { subscription, balance: posted.balance };
       },
@@ -700,6 +824,7 @@ async function buyAiCredits(req: Request, res: Response, next: NextFunction) {
 }
 
 router.get("/", getWallet);
+router.get("/pack-pricing", validateQuery(packPricingQuerySchema), getPackPricing);
 router.get("/ledger", validateQuery(paginationQuery), listLedger);
 router.post("/premium", limitWalletActions, validateBody(premiumPurchaseSchema), buyPremium);
 router.post("/ai-credits", limitWalletActions, validateBody(aiCreditsPurchaseSchema), buyAiCredits);
@@ -974,7 +1099,10 @@ async function listAdminOffers(_req: Request, res: Response, next: NextFunction)
   try {
     const offers = await prisma.premiumOffer.findMany({ orderBy: { sortOrder: "asc" } });
     const aiPacks = await prisma.aiCreditPack.findMany({ orderBy: { sortOrder: "asc" } });
-    res.json({ premiumOffers: offers.map(serializeOffer), aiCreditPacks: aiPacks.map(serializeAiPack) });
+    res.json({
+      premiumOffers: offers.map((o) => serializeOffer(o, false)),
+      aiCreditPacks: aiPacks.map(serializeAiPack),
+    });
   } catch (err) {
     next(err);
   }
