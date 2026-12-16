@@ -170,7 +170,7 @@ async function settleOnlineOrder(orderId: string, providerStatus: ChargilyChecko
         userId: order.userId,
         category: "prix",
         title: "Recharge réussie",
-        body: `${order.jetons} jetons ont été ajoutés à votre portefeuille.`,
+        body: `${order.jetons} Crédits IA ont été ajoutés à votre portefeuille.`,
       });
     }
   } else if (providerStatus === "failed" || providerStatus === "canceled" || providerStatus === "expired") {
@@ -237,13 +237,11 @@ router.post("/chargily/webhook", chargilyWebhook);
 async function getCatalog(_req: Request, res: Response, next: NextFunction) {
   try {
     const packs = await prisma.jetonPack.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
-    const offers = await prisma.premiumOffer.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
     const aiPacks = await prisma.aiCreditPack.findMany({ where: { isActive: true }, orderBy: { sortOrder: "asc" } });
     res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=600");
     res.json({
       pricing: { dzdPerJeton: DZD_PER_JETON, customMin: CUSTOM_MIN_JETONS, customMax: CUSTOM_MAX_JETONS },
       packs: packs.map(serializePack),
-      premiumOffers: offers.map((o) => serializeOffer(o, false)),
       aiCreditPacks: aiPacks.map(serializeAiPack),
     });
   } catch (err) {
@@ -363,7 +361,7 @@ async function createCheckout(req: Request, res: Response, next: NextFunction) {
         failureUrl: returnUrl,
         webhookUrl: envValue("CHARGILY_WEBHOOK_URL"),
         locale: lang?.uiLanguage === "en" ? "en" : "fr",
-        description: `Hamame — ${jetons} jetons`,
+        description: `Hamame — ${jetons} Crédits IA`,
         orderId: order.id,
       });
     } catch (err) {
@@ -543,7 +541,7 @@ async function redeemRechargeCode(req: Request, res: Response, next: NextFunctio
       userId,
       category: "prix",
       title: "Code de recharge activé",
-      body: `${row.jetons} jetons ont été ajoutés à votre portefeuille.`,
+      body: `${row.jetons} Crédits IA ont été ajoutés à votre portefeuille.`,
     });
     res.json({ jetons: row.jetons, balance });
   } catch (err) {
@@ -735,7 +733,7 @@ async function decideDeposit(req: Request, res: Response, next: NextFunction) {
       category: "prix",
       title: approved ? "Versement validé" : "Versement refusé",
       body: approved
-        ? `Votre reçu a été validé : ${body.jetons} jetons ont été ajoutés à votre portefeuille.`
+        ? `Votre reçu a été validé : ${body.jetons} Crédits IA ont été ajoutés à votre portefeuille.`
         : `Votre reçu de versement a été refusé.${body.decisionNote ? ` Motif : ${body.decisionNote}` : ""}`,
     });
     const updated = await prisma.walletTransferDeposit.findUnique({ where: { id } });

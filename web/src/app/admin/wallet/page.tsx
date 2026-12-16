@@ -6,7 +6,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import type { I18nKey } from "@/lib/i18n";
-import { Button, Card, EmptyState, ErrorState, Input, LoadingSkeleton, PageShell } from "@/components";
+import { Button, ButtonLink, Card, EmptyState, ErrorState, Input, LoadingSkeleton, PageShell } from "@/components";
 import { Select } from "@/components/Field";
 
 // Staff side of the jetons wallet: decide CCP/BaridiMob receipts, issue and
@@ -497,20 +497,14 @@ export default function AdminWalletPage() {
               <h2 id="admin-wallet-offers" className="font-display text-h3 font-bold text-text-primary">
                 {t("wal.adminOffers")}
               </h2>
-              {spendItems.error && <ErrorState message={spendItems.error} onRetry={spendItems.refetch} className="mt-4" />}
-              <ul className="mt-4 flex flex-col gap-card-gap">
-                {(spendItems.data?.premiumOffers ?? []).map((offer) => (
-                  <SpendItemEditor
-                    key={offer.id}
-                    item={offer}
-                    endpoint="/wallet/admin/premium-offers"
-                    amountKey="durationDays"
-                    amountLabel={t("wal.adminDuration")}
-                    onSaved={(m) => { setNotice(m); spendItems.refetch(); }}
-                  />
-                ))}
-              </ul>
+              <Card className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-meta text-text-secondary">{t("wal.adminOffersMoved")}</p>
+                <ButtonLink href="/admin/packs" size="sm">
+                  {t("wal.adminOffersMovedCta")} →
+                </ButtonLink>
+              </Card>
               <h2 className="mt-section-gap font-display text-h3 font-bold text-text-primary">{t("wal.adminAiPacks")}</h2>
+              {spendItems.error && <ErrorState message={spendItems.error} onRetry={spendItems.refetch} className="mt-4" />}
               <ul className="mt-4 flex flex-col gap-card-gap">
                 {(spendItems.data?.aiCreditPacks ?? []).map((pack) => (
                   <SpendItemEditor

@@ -67,7 +67,7 @@ async function createSubscription(req: Request, res: Response, next: NextFunctio
       throw new ApiError(
         403,
         "PAYMENT_REQUIRED",
-        "Purchase Premium with Jetons on /subscription or redeem an activation code."
+        "Purchase a pack in DA on /offres or redeem an activation code."
       );
     }
 
