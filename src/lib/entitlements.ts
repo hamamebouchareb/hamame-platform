@@ -24,7 +24,18 @@ export const FALLBACK_DAILY_QUESTION_LIMIT = 20;
 export const FREE_MAX_SESSION_SIZE = 20;
 export const FREE_MAX_MODULES = 1;
 
+/** One active paid pack subscription, scoped to a single (faculty, year). */
+export interface PremiumPackScope {
+  subscriptionId: string;
+  planName: string;
+  facultyId: string | null;
+  yearId: string | null;
+  currentPeriodEnd: Date;
+  packAccess: PackAccess | null;
+}
+
 export interface PremiumScope {
+  /** Top-level fields mirror the pack with the latest currentPeriodEnd (`packs[0]`). */
   subscriptionId: string;
   planName: string;
   facultyId: string | null;
@@ -32,6 +43,10 @@ export interface PremiumScope {
   currentPeriodEnd: Date;
   /** Resolved canonical pack scope (Externat Y1..6 + faculty, or Résidanat + faculty). */
   packAccess: PackAccess | null;
+  /** Every active paid pack, latest currentPeriodEnd first. */
+  packs: PremiumPackScope[];
+  /** Deduplicated non-null `packs[].packAccess` — all unlocked (faculty, year) packs. */
+  packAccesses: PackAccess[];
   /** Admin and super-admin: every question and resource is unlocked. */
   unrestricted?: boolean;
   /** Paid plan flag: Résidanat subscription covers all 10 Résidanat faculties. */
@@ -62,12 +77,14 @@ export async function resolvePremiumScope(client: Client, userId: string): Promi
       yearId: null,
       currentPeriodEnd: new Date("2999-01-01T00:00:00.000Z"),
       packAccess: null,
+      packs: [],
+      packAccesses: [],
       unrestricted: true,
       allResidanatFaculties: true,
     };
   }
 
-  const subscription = await client.subscription.findFirst({
+  const subscriptions = await client.subscription.findMany({
     where: {
       userId,
       status: "active",
@@ -91,28 +108,17 @@ export async function resolvePremiumScope(client: Client, userId: string): Promi
       plan: { select: { name: true, features: true } },
     },
   });
-  if (!subscription) return null;
+  if (subscriptions.length === 0) return null;
 
-  const planFeatures = parsePlanFeatures(subscription.plan.features);
-  const fullPro = planFeatures?.fullPro === true || planFeatures?.allFaculties === true;
-  const allResidanatFaculties = planFeatures?.residanatAllFaculties === true;
-
-  // Never treat the shared `medicine` curriculum container (~87k Externat Qs) as a city faculty.
-  const subFac =
-    subscription.faculty && subscription.faculty.slug !== "medicine"
-      ? subscription.faculty
-      : subscription.year?.faculty && subscription.year.faculty.slug !== "medicine"
-        ? subscription.year.faculty
-        : null;
-
-  let facultyId = subFac?.id ?? null;
-  let facultySlug = subFac?.slug ?? null;
-  let facultyName = subFac?.name ?? null;
-  let yearId = subscription.yearId ?? null;
-  let yearLabel = subscription.year?.label ?? null;
-
-  if ((!yearId || !facultyId || !yearLabel || !facultySlug || !facultyName) && !fullPro && !allResidanatFaculties) {
-    const profile = await client.user.findUnique({
+  type ProfileScope = {
+    facultyId: string | null;
+    yearId: string | null;
+    faculty: { id: string; slug: string; name: string } | null;
+    year: { id: string; label: string } | null;
+  } | null;
+  let profilePromise: Promise<ProfileScope> | null = null;
+  const loadProfile = () =>
+    (profilePromise ??= client.user.findUnique({
       where: { id: userId },
       select: {
         facultyId: true,
@@ -120,41 +126,85 @@ export async function resolvePremiumScope(client: Client, userId: string): Promi
         faculty: { select: { id: true, slug: true, name: true } },
         year: { select: { id: true, label: true } },
       },
+    }));
+
+  const packs: PremiumPackScope[] = [];
+  let anyFullPro = false;
+  let anyAllResidanat = false;
+
+  for (const subscription of subscriptions) {
+    const planFeatures = parsePlanFeatures(subscription.plan.features);
+    const fullPro = planFeatures?.fullPro === true || planFeatures?.allFaculties === true;
+    const allResidanatFaculties = planFeatures?.residanatAllFaculties === true;
+
+    // Never treat the shared `medicine` curriculum container (~87k Externat Qs) as a city faculty.
+    const subFac =
+      subscription.faculty && subscription.faculty.slug !== "medicine"
+        ? subscription.faculty
+        : subscription.year?.faculty && subscription.year.faculty.slug !== "medicine"
+          ? subscription.year.faculty
+          : null;
+
+    let facultyId = subFac?.id ?? null;
+    let facultySlug = subFac?.slug ?? null;
+    let facultyName = subFac?.name ?? null;
+    let yearId = subscription.yearId ?? null;
+    let yearLabel = subscription.year?.label ?? null;
+
+    if ((!yearId || !facultyId || !yearLabel || !facultySlug || !facultyName) && !fullPro && !allResidanatFaculties) {
+      const profile = await loadProfile();
+      const profileFac =
+        profile?.faculty && profile.faculty.slug !== "medicine" && SLUG_TO_SITTING_FACULTY[profile.faculty.slug]
+          ? profile.faculty
+          : null;
+      if (!facultyId && profileFac) {
+        facultyId = profileFac.id;
+        facultySlug = profileFac.slug;
+        facultyName = profileFac.name;
+      }
+      if (!yearId && profile?.yearId) {
+        yearId = profile.yearId;
+        yearLabel = profile.year?.label ?? null;
+      }
+    }
+
+    // Fail closed when a scoped subscription lacks either city faculty or study year.
+    if (!fullPro && !allResidanatFaculties && (!facultyId || !yearId)) {
+      continue;
+    }
+
+    anyFullPro ||= fullPro;
+    anyAllResidanat ||= allResidanatFaculties;
+    packs.push({
+      subscriptionId: subscription.id,
+      planName: subscription.plan.name,
+      facultyId,
+      yearId,
+      currentPeriodEnd: subscription.currentPeriodEnd,
+      packAccess:
+        facultyId && facultySlug && facultyName && yearLabel
+          ? buildPackAccess({ facultyId, facultySlug, facultyName, yearLabel })
+          : null,
     });
-    const profileFac =
-      profile?.faculty && profile.faculty.slug !== "medicine" && SLUG_TO_SITTING_FACULTY[profile.faculty.slug]
-        ? profile.faculty
-        : null;
-    if (!facultyId && profileFac) {
-      facultyId = profileFac.id;
-      facultySlug = profileFac.slug;
-      facultyName = profileFac.name;
-    }
-    if (!yearId && profile?.yearId) {
-      yearId = profile.yearId;
-      yearLabel = profile.year?.label ?? null;
+  }
+
+  if (packs.length === 0) return null;
+
+  const packAccesses: PackAccess[] = [];
+  for (const pack of packs) {
+    const pa = pack.packAccess;
+    if (pa && !packAccesses.some((x) => x.packKey === pa.packKey && x.facultyId === pa.facultyId)) {
+      packAccesses.push(pa);
     }
   }
 
-  // Fail closed when a scoped subscription lacks either city faculty or study year.
-  if (!fullPro && !allResidanatFaculties && (!facultyId || !yearId)) {
-    return null;
-  }
-
-  const packAccess =
-    facultyId && facultySlug && facultyName && yearLabel
-      ? buildPackAccess({ facultyId, facultySlug, facultyName, yearLabel })
-      : null;
-
+  const primary = packs[0]!;
   return {
-    subscriptionId: subscription.id,
-    planName: subscription.plan.name,
-    facultyId,
-    yearId,
-    currentPeriodEnd: subscription.currentPeriodEnd,
-    packAccess,
-    ...(fullPro ? { unrestricted: true } : {}),
-    allResidanatFaculties,
+    ...primary,
+    packs,
+    packAccesses,
+    ...(anyFullPro ? { unrestricted: true } : {}),
+    allResidanatFaculties: anyAllResidanat,
   };
 }
 
@@ -171,6 +221,20 @@ export function premiumCoversResource(
 ): boolean {
   if (!scope) return false;
   if (scope.unrestricted) return true;
+  const packs: Array<Pick<PremiumPackScope, "facultyId" | "yearId" | "packAccess">> =
+    scope.packs && scope.packs.length > 0 ? scope.packs : [scope];
+  return packs.some((pack) => packCoversResource(pack, resource));
+}
+
+function packCoversResource(
+  scope: Pick<PremiumPackScope, "facultyId" | "yearId" | "packAccess">,
+  resource: {
+    facultyId: string | null;
+    yearId: string | null;
+    yearLabel?: string | null;
+    year?: { label: string } | null;
+  }
+): boolean {
   if (!scope.yearId && !scope.packAccess) return false;
 
   const resYearLabel = resource.yearLabel ?? resource.year?.label ?? null;

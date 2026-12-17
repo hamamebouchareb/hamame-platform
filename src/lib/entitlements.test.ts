@@ -5,9 +5,11 @@ import {
   checkRequestedFacultyAccess,
   computeDailyQuestionPolicy,
   isQuestionEntitled,
+  premiumCoversResource,
   resolvePremiumScope,
   type UserEntitlements,
 } from "./entitlements";
+import { isQuestionAllowedForUser } from "./pack-scope";
 import { requireAuth } from "../middleware/auth";
 import questionsRouter from "../routes/questions.routes";
 
@@ -41,14 +43,16 @@ describe("resolvePremiumScope", () => {
     const fakeClient = {
       userRole: { findFirst: async () => null },
       subscription: {
-        findFirst: async () => ({
-          id: "sub-1",
-          facultyId: "fac-alger",
-          yearId: "year-res",
-          currentPeriodEnd: new Date("2027-01-01T00:00:00.000Z"),
-          faculty: { slug: "fac-alger" },
-          plan: { name: "premium", features: { residanatAllFaculties: true } },
-        }),
+        findMany: async () => [
+          {
+            id: "sub-1",
+            facultyId: "fac-alger",
+            yearId: "year-res",
+            currentPeriodEnd: new Date("2027-01-01T00:00:00.000Z"),
+            faculty: { slug: "fac-alger" },
+            plan: { name: "premium", features: { residanatAllFaculties: true } },
+          },
+        ],
       },
     } as unknown as PrismaClient;
 
@@ -62,14 +66,16 @@ describe("resolvePremiumScope", () => {
     const fakeClient = {
       userRole: { findFirst: async () => null },
       subscription: {
-        findFirst: async () => ({
-          id: "sub-2",
-          facultyId: null,
-          yearId: null,
-          currentPeriodEnd: new Date("2027-01-01T00:00:00.000Z"),
-          faculty: null,
-          plan: { name: "premium", features: {} },
-        }),
+        findMany: async () => [
+          {
+            id: "sub-2",
+            facultyId: null,
+            yearId: null,
+            currentPeriodEnd: new Date("2027-01-01T00:00:00.000Z"),
+            faculty: null,
+            plan: { name: "premium", features: {} },
+          },
+        ],
       },
       user: {
         findUnique: async () => ({
@@ -82,6 +88,66 @@ describe("resolvePremiumScope", () => {
 
     const scope = await resolvePremiumScope(fakeClient, "user-2");
     assert.equal(scope, null);
+  });
+
+  it("unlocks every active paid pack when a student owns several (faculty, year) packs", async () => {
+    const fakeClient = {
+      userRole: { findFirst: async () => null },
+      subscription: {
+        findMany: async () => [
+          {
+            id: "sub-y1-setif",
+            facultyId: "fac-setif-uuid",
+            yearId: "y1-setif",
+            currentPeriodEnd: new Date("2027-06-01T00:00:00.000Z"),
+            faculty: { id: "fac-setif-uuid", slug: "fac-setif", name: "Faculté de Médecine de Sétif" },
+            year: { id: "y1-setif", label: "Year 1", faculty: null },
+            plan: { name: "premium", features: {} },
+          },
+          {
+            id: "sub-res-alger",
+            facultyId: "fac-alger-uuid",
+            yearId: "res-alger",
+            currentPeriodEnd: new Date("2027-03-01T00:00:00.000Z"),
+            faculty: { id: "fac-alger-uuid", slug: "fac-alger", name: "Faculté de Médecine d'Alger" },
+            year: { id: "res-alger", label: "Résidanat", faculty: null },
+            plan: { name: "premium", features: {} },
+          },
+        ],
+      },
+    } as unknown as PrismaClient;
+
+    const scope = await resolvePremiumScope(fakeClient, "user-3");
+    assert.ok(scope);
+    // Backward-compatible top-level fields mirror the latest-ending pack.
+    assert.equal(scope.subscriptionId, "sub-y1-setif");
+    assert.equal(scope.packAccess?.packKey, "externat-y1");
+    assert.deepEqual(
+      scope.packAccesses.map((pa) => `${pa.packKey}:${pa.facultySlug}`),
+      ["externat-y1:fac-setif", "residanat-fac-alger:fac-alger"]
+    );
+    assert.equal(scope.packs.length, 2);
+
+    const configs = new Map();
+    const y1Setif = { yearLabel: "Year 1", facultyId: null, examYear: null, sittingLabel: "Sétif 2023", category: null };
+    const resAlger = {
+      yearLabel: "Résidanat",
+      facultyId: "fac-alger-uuid",
+      facultySlug: "fac-alger",
+      examYear: null,
+      sittingLabel: null,
+      category: null,
+    };
+    const y2Setif = { ...y1Setif, yearLabel: "Year 2" };
+    assert.equal(isQuestionAllowedForUser(y1Setif, scope.packAccesses, configs), true);
+    assert.equal(isQuestionAllowedForUser(resAlger, scope.packAccesses, configs), true);
+    assert.equal(isQuestionAllowedForUser(y2Setif, scope.packAccesses, configs), false);
+    // Single-pack callers keep the old behaviour.
+    assert.equal(isQuestionAllowedForUser(resAlger, scope.packAccess, configs), false);
+
+    assert.equal(premiumCoversResource(scope, { facultyId: "fac-alger-uuid", yearId: "res-alger" }), true);
+    assert.equal(premiumCoversResource(scope, { facultyId: "fac-setif-uuid", yearId: "y1-setif" }), true);
+    assert.equal(premiumCoversResource(scope, { facultyId: "fac-oran-uuid", yearId: "y3-oran" }), false);
   });
 });
 

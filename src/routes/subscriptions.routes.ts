@@ -151,6 +151,7 @@ async function getCurrentSubscription(req: Request, res: Response, next: NextFun
     res.status(200).json({
       subscription: { ...subscription, plan: serializePlan(subscription.plan) },
       packAccess: scope?.packAccess ?? null,
+      packAccesses: scope?.packAccesses ?? [],
     });
   } catch (err) {
     next(err);
@@ -184,6 +185,7 @@ async function getEntitlements(req: Request, res: Response, next: NextFunction) 
             yearId: scope.yearId,
             year: year?.label ?? scope.packAccess?.yearLabel ?? null,
             packAccess: scope.packAccess,
+            packAccesses: scope.packAccesses,
             unrestricted: Boolean(scope.unrestricted),
             allResidanatFaculties: Boolean(scope.allResidanatFaculties),
           }

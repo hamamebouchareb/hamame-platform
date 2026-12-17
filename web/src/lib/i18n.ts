@@ -2402,6 +2402,17 @@ const fr = {
   "checkout.orderRefLabel": "Référence commande",
   "checkout.goToPack": "Accéder à mon pack",
   "checkout.goToSub": "Voir mes abonnements",
+  "checkout.transferNotConfigured":
+    "Ce moyen de virement n'est pas encore configuré. Merci d'utiliser un autre moyen de paiement ou de réessayer plus tard.",
+  "checkout.noTransferConfigured":
+    "Aucun virement BaridiMob / CCP n'est disponible pour le moment. Utilisez le paiement en ligne Edahabia / CIB ou un code d'activation.",
+  "checkout.onlineChecking": "Vérification de votre paiement en ligne…",
+  "checkout.onlineFailedTitle": "Paiement en ligne non abouti",
+  "checkout.onlineFailedDesc":
+    "Votre paiement Edahabia / CIB a échoué, a été annulé ou a expiré. Aucun pack n'a été activé. Vous pouvez réessayer ou payer par BaridiMob / CCP.",
+  "checkout.onlineCheckErrorTitle": "Impossible de vérifier votre paiement",
+  "checkout.retryOnline": "Réessayer le paiement en ligne",
+  "checkout.retryCheck": "Réessayer la vérification",
   // ── /subscription cleanup & Parrainage ──
   "sub.myOrdersTitle": "Mes commandes de packs",
   "sub.myOrdersEmpty": "Aucune commande de pack enregistrée pour le moment.",
@@ -4790,6 +4801,17 @@ const en: Record<I18nKey, string> = {
   "checkout.orderRefLabel": "Order reference",
   "checkout.goToPack": "Open my pack",
   "checkout.goToSub": "View my subscriptions",
+  "checkout.transferNotConfigured":
+    "This transfer method is not configured yet. Please use another payment method or try again later.",
+  "checkout.noTransferConfigured":
+    "No BaridiMob / CCP transfer is available right now. Use Edahabia / CIB online payment or an activation code.",
+  "checkout.onlineChecking": "Checking your online payment…",
+  "checkout.onlineFailedTitle": "Online payment not completed",
+  "checkout.onlineFailedDesc":
+    "Your Edahabia / CIB payment failed, was canceled, or expired. No pack was activated. You can try again or pay by BaridiMob / CCP.",
+  "checkout.onlineCheckErrorTitle": "We couldn't verify your payment",
+  "checkout.retryOnline": "Retry online payment",
+  "checkout.retryCheck": "Retry verification",
   // ── /subscription cleanup & Parrainage ──
   "sub.myOrdersTitle": "My pack orders",
   "sub.myOrdersEmpty": "No pack orders yet.",

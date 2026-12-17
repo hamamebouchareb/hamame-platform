@@ -15,6 +15,7 @@ import {
 import { resolveViewerUniversityId } from "../lib/university-scope";
 import { resolvePremiumScope } from "../lib/entitlements";
 import {
+  buildPackAccess,
   facultyShortName,
   loadPackConfigsMap,
   normalizeYearScope,
@@ -31,7 +32,12 @@ import {
   resolvePackTarget,
   type PackDuration,
 } from "../lib/pack-pricing";
-import { approvePackOrder, grantStrictPackSubscriptionTx } from "../lib/pack-orders";
+import {
+  approvePackOrder,
+  grantStrictPackSubscriptionTx,
+  isChargilyTerminalFailure,
+  rejectFailedChargilyPackOrder,
+} from "../lib/pack-orders";
 import {
   createChargilyCheckout,
   getChargilyCheckout,
@@ -59,14 +65,14 @@ function getPackPaymentMethods() {
     online: isChargilyConfigured(),
     baridimob: {
       enabled: true,
-      rip: rip ?? "00799999000000000000",
+      rip: rip ?? null,
       beneficiary: beneficiary ?? "Hamame Education",
       isConfigured: Boolean(rip),
     },
     ccp: {
       enabled: true,
-      account: ccpAccount ?? "00000000",
-      key: ccpKey ?? "00",
+      account: ccpAccount ?? null,
+      key: ccpKey ?? null,
       beneficiary: beneficiary ?? "Hamame Education",
       isConfigured: Boolean(ccpAccount),
     },
@@ -74,6 +80,9 @@ function getPackPaymentMethods() {
     receiptUpload: isReceiptStorageConfigured(),
   };
 }
+
+// Chargily Pay V2 rejects checkouts below 75 DZD.
+const CHARGILY_MIN_AMOUNT_DZD = 75;
 
 function frontendUrl(): string {
   return (process.env.FRONTEND_URL?.trim() || "http://localhost:3001").replace(/\/+$/, "");
@@ -791,7 +800,7 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
     const premiumScope = userId ? await resolvePremiumScope(prisma, userId) : null;
     const configsMap = await loadPackConfigsMap(prisma);
     const pricingSettings = await loadPricingSettings(prisma);
-    const packAccess = premiumScope?.packAccess ?? null;
+    const packAccesses = premiumScope?.packAccesses ?? [];
     // Only admin/super_admin (`premiumScope.unrestricted`) bypass pack locking —
     // NEVER `dailyPolicy.isUnlimited`, which is unrelated to pack entitlements.
     const isUnrestricted = Boolean(premiumScope?.unrestricted);
@@ -820,18 +829,21 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
         } else if (base.kind === "residanat") {
           if (
             premiumScope?.allResidanatFaculties ||
-            (packAccess?.kind === "residanat" &&
-              base.facultyId !== null &&
-              base.facultyId === packAccess.facultyId)
+            packAccesses.some(
+              (pa) => pa.kind === "residanat" && base.facultyId !== null && base.facultyId === pa.facultyId
+            )
           ) {
             access = "unlocked";
           }
         } else if (base.kind === "externat") {
-          if (packAccess?.kind === "externat" && base.yearNumber === packAccess.yearNumber) {
-            if (!selectedFacObj || selectedFacObj.facultyId === packAccess.facultyId) {
+          const ownedForYear = packAccesses.filter(
+            (pa) => pa.kind === "externat" && base.yearNumber === pa.yearNumber
+          );
+          if (ownedForYear.length > 0) {
+            if (!selectedFacObj || ownedForYear.some((pa) => pa.facultyId === selectedFacObj.facultyId)) {
               access = "unlocked";
             } else {
-              unlockedFacultyName = packAccess.facultyName;
+              unlockedFacultyName = ownedForYear[0]!.facultyName;
             }
           }
         }
@@ -1264,7 +1276,7 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
 
     const premiumScope = userId ? await resolvePremiumScope(prisma, userId) : null;
     const configsMap = await loadPackConfigsMap(prisma);
-    const packAccess = premiumScope?.packAccess ?? null;
+    const packAccesses = premiumScope?.packAccesses ?? [];
     // Only admin/super_admin (`premiumScope.unrestricted`) bypass pack locking.
     const isUnrestricted = Boolean(premiumScope?.unrestricted);
 
@@ -1272,6 +1284,16 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
       scope.kind === "externat" && query.sittingFaculties && query.sittingFaculties.length === 1
         ? SITTING_FACULTY_TO_SLUG[query.sittingFaculties[0]] ?? null
         : null;
+    // With several owned packs, prefer the one matching the requested faculty.
+    const pickOwned = (candidates: typeof packAccesses) =>
+      candidates.find((pa) => requestedSittingSlug !== null && pa.facultySlug === requestedSittingSlug) ??
+      candidates.find((pa) => scope.facultyId !== null && pa.facultyId === scope.facultyId) ??
+      candidates[0] ??
+      null;
+    const packAccess =
+      scope.kind === "externat"
+        ? pickOwned(packAccesses.filter((pa) => pa.kind === "externat" && pa.yearNumber === scope.yearNumber))
+        : pickOwned(packAccesses.filter((pa) => pa.kind === "residanat"));
     const resolvedCfg = resolvePackConfig(configsMap, scope.packKey, requestedSittingSlug);
     if (resolvedCfg.accessMode === "hidden" && !isUnrestricted) {
       throw new ApiError(404, "PACK_NOT_FOUND", "No pack exists with this key.");
@@ -1586,6 +1608,12 @@ async function confirmPackOrder(req: Request, res: Response, next: NextFunction)
         });
         return res.status(200).json({ order: result.order });
       }
+      if (isChargilyTerminalFailure(checkout.status)) {
+        // Re-read even when the webhook won the race and already rejected it.
+        await rejectFailedChargilyPackOrder(prisma, order.id, checkout.status);
+        const rejected = await prisma.packOrder.findUnique({ where: { id: order.id } });
+        return res.status(200).json({ order: rejected ?? order });
+      }
     }
     res.status(200).json({ order });
   } catch (err) {
@@ -1670,8 +1698,26 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
       if (!activationCode) {
         throw new ApiError(404, "ACTIVATION_CODE_NOT_FOUND", "Code d'activation introuvable.");
       }
-      if (activationCode.faculty.slug === "medicine" || normalizeYearScope(activationCode.year.label) === null) {
+      const codePack = buildPackAccess({
+        facultyId: activationCode.faculty.id,
+        facultySlug: activationCode.faculty.slug,
+        facultyName: activationCode.faculty.name,
+        yearLabel: activationCode.year.label,
+      });
+      if (!codePack) {
         throw new ApiError(400, "INVALID_YEAR_FOR_PREMIUM", "Ce code d'activation ne cible pas un pack valide.");
+      }
+      // The saved PackOrder.packSlug must match the (faculty, year) the code actually unlocks.
+      const requestedFacultySlug = scope.kind === "externat" ? body.facultySlug ?? null : scope.facultySlug;
+      if (
+        codePack.packKey !== scope.packKey ||
+        (requestedFacultySlug !== null && requestedFacultySlug !== codePack.facultySlug)
+      ) {
+        throw new ApiError(
+          400,
+          "ACTIVATION_CODE_PACK_MISMATCH",
+          `Ce code d'activation est valable pour le pack ${codePack.facultyName} — ${activationCode.year.label}, pas pour ce pack.`
+        );
       }
       if (activationCode.status === "redeemed") {
         throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "Ce code d'activation a déjà été utilisé.");
@@ -1716,7 +1762,7 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
             data: {
               orderRef,
               userId,
-              packSlug: scope.packKey,
+              packSlug: codePack.packKey,
               facultyId: activationCode.facultyId,
               yearId: activationCode.yearId,
               duration: "1m",
@@ -1784,6 +1830,13 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
           "Le paiement en ligne Edahabia / CIB n'est pas encore configuré sur cet environnement."
         );
       }
+      if (quote.finalPriceDzd < CHARGILY_MIN_AMOUNT_DZD) {
+        throw new ApiError(
+          400,
+          "ONLINE_PAYMENT_AMOUNT_TOO_LOW",
+          `Le montant minimum pour le paiement en ligne Edahabia / CIB est de ${CHARGILY_MIN_AMOUNT_DZD} DA.`
+        );
+      }
       const orderRef = generateOrderRef();
       const order = await prisma.packOrder.create({
         data: {
@@ -1841,6 +1894,17 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
     }
 
     // BaridiMob / CCP manual transfer with optional/uploaded receipt
+    const transferMethods = getPackPaymentMethods();
+    if (
+      (body.paymentMethod === "baridimob" && !transferMethods.baridimob.isConfigured) ||
+      (body.paymentMethod === "ccp" && !transferMethods.ccp.isConfigured)
+    ) {
+      throw new ApiError(
+        503,
+        "TRANSFER_NOT_CONFIGURED",
+        "Ce moyen de virement n'est pas encore configuré. Merci d'utiliser un autre moyen de paiement."
+      );
+    }
     let receiptUrl: string | null = null;
     let receiptMime: string | null = null;
     if (body.receiptBase64) {

@@ -130,8 +130,9 @@ export interface PricingSettings {
 
 export interface PackPaymentMethods {
   online: boolean;
-  baridimob: { enabled: boolean; rip: string; beneficiary: string; isConfigured: boolean };
-  ccp: { enabled: boolean; account: string; key: string; beneficiary: string; isConfigured: boolean };
+  /** `rip` / `account` / `key` are null when the WALLET_* env vars are not configured. */
+  baridimob: { enabled: boolean; rip: string | null; beneficiary: string; isConfigured: boolean };
+  ccp: { enabled: boolean; account: string | null; key: string | null; beneficiary: string; isConfigured: boolean };
   activationCode: { enabled: boolean };
   receiptUpload: boolean;
 }

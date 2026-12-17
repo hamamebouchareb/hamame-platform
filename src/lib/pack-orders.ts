@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import { ApiError } from "./errors";
+import type { ChargilyCheckoutStatus } from "./chargily";
 import {
   computeDurationEndDate,
   loadPricingSettings,
@@ -39,21 +40,26 @@ export async function grantStrictPackSubscriptionTx(
 ) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`subscription:${opts.userId}`}))`;
 
-  const active = await tx.subscription.findFirst({
+  const activeSubs = await tx.subscription.findMany({
     where: { userId: opts.userId, status: "active" },
     orderBy: { currentPeriodEnd: "desc" },
     include: { plan: { select: { priceDzd: true } } },
   });
 
-  const isRunningSamePack =
-    active !== null &&
-    active.plan.priceDzd !== null &&
-    active.plan.priceDzd.toNumber() > 0 &&
-    active.currentPeriodEnd > opts.now &&
-    active.facultyId === opts.facultyId &&
-    active.yearId === opts.yearId;
+  const isPaid = (s: (typeof activeSubs)[number]) =>
+    s.plan.priceDzd !== null && s.plan.priceDzd.toNumber() > 0;
+  const isLivePaid = (s: (typeof activeSubs)[number]) => isPaid(s) && s.currentPeriodEnd > opts.now;
 
-  const baseDate = isRunningSamePack ? active!.currentPeriodEnd : opts.now;
+  // A user may hold several paid packs at once (one row per (facultyId, yearId)).
+  // Only the row for the SAME pack is extended; a running pack for another
+  // (faculty, year) is never overwritten. Free-plan or lapsed rows are reused.
+  const samePack = activeSubs.find(
+    (s) => isPaid(s) && s.facultyId === opts.facultyId && s.yearId === opts.yearId
+  );
+  const reusable = samePack ?? activeSubs.find((s) => !isLivePaid(s)) ?? null;
+  const isRunningSamePack = samePack !== undefined && isLivePaid(samePack);
+
+  const baseDate = isRunningSamePack ? samePack!.currentPeriodEnd : opts.now;
   const currentPeriodEnd = computeDurationEndDate(baseDate, opts.duration);
 
   const scope = {
@@ -65,9 +71,9 @@ export async function grantStrictPackSubscriptionTx(
     cancelledAt: null,
   };
 
-  const subscription = active
+  const subscription = reusable
     ? await tx.subscription.update({
-        where: { id: active.id },
+        where: { id: reusable.id },
         data: {
           ...scope,
           ...(isRunningSamePack ? {} : { startedAt: opts.now }),
@@ -93,6 +99,38 @@ export async function grantStrictPackSubscriptionTx(
   });
 
   return subscription;
+}
+
+const CHARGILY_TERMINAL_FAILURE_STATUSES: ReadonlySet<ChargilyCheckoutStatus> = new Set([
+  "failed",
+  "canceled",
+  "expired",
+]);
+
+export function isChargilyTerminalFailure(status: ChargilyCheckoutStatus): boolean {
+  return CHARGILY_TERMINAL_FAILURE_STATUSES.has(status);
+}
+
+/**
+ * Atomically flips a still-pending Chargily PackOrder to `rejected` when the hosted
+ * checkout ended in failed / canceled / expired, so it never lingers in the admin queue.
+ * Returns true when this call performed the flip.
+ */
+export async function rejectFailedChargilyPackOrder(
+  prisma: PrismaClient,
+  orderId: string,
+  status: ChargilyCheckoutStatus
+): Promise<boolean> {
+  if (!isChargilyTerminalFailure(status)) return false;
+  const flipped = await prisma.packOrder.updateMany({
+    where: { id: orderId, status: "pending" },
+    data: {
+      status: "rejected",
+      rejectedAt: new Date(),
+      decisionNote: `Chargily: ${status}`,
+    },
+  });
+  return flipped.count === 1;
 }
 
 export async function approvePackOrder(
@@ -179,10 +217,22 @@ export async function approvePackOrder(
 
       // 3. Increment PromoCode.usedCount if an admin promo was used
       if (existing.promoCodeId) {
-        await tx.promoCode.update({
-          where: { id: existing.promoCodeId },
+        // Pending orders do not reserve a promo slot, so the cap is enforced here,
+        // atomically, at approval time.
+        const claimedPromo = await tx.promoCode.updateMany({
+          where: {
+            id: existing.promoCodeId,
+            OR: [{ maxUses: null }, { usedCount: { lt: tx.promoCode.fields.maxUses } }],
+          },
           data: { usedCount: { increment: 1 } },
         });
+        if (claimedPromo.count !== 1) {
+          throw new ApiError(
+            409,
+            "PROMO_CODE_EXHAUSTED",
+            "Ce code promo a atteint son nombre maximal d'utilisations."
+          );
+        }
         await tx.promoCodeRedemption.create({
           data: { promoCodeId: existing.promoCodeId, userId: existing.userId },
         });

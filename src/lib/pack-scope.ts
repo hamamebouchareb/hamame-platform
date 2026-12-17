@@ -266,10 +266,12 @@ export function isQuestionAllowedForUser(
     sittingLabel: string | null;
     category: string | null;
   },
-  packAccess: PackAccess | null,
+  packAccess: PackAccess | readonly PackAccess[] | null,
   configsMap: Map<string, PackConfigRow>,
   opts?: { allResidanatFaculties?: boolean }
 ): boolean {
+  const packAccesses: readonly PackAccess[] =
+    packAccess === null ? [] : Array.isArray(packAccess) ? packAccess : [packAccess as PackAccess];
   const facSlug = q.facultySlug && q.facultySlug !== "medicine" ? q.facultySlug : null;
 
   // 1. Check if the question belongs to a pack configured as "free" (or default-free Annales).
@@ -316,9 +318,14 @@ export function isQuestionAllowedForUser(
     return true;
   }
 
-  // 3. No active paid packAccess -> strictly denied.
-  if (!packAccess) return false;
+  // 3. No active paid packAccess -> strictly denied. Otherwise any owned pack may unlock it.
+  return packAccesses.some((pa) => isQuestionCoveredByPack(q, pa));
+}
 
+function isQuestionCoveredByPack(
+  q: { yearLabel: string | null; facultyId: string | null; sittingLabel: string | null; category: string | null },
+  packAccess: PackAccess
+): boolean {
   // 4. Externat Premium: strictly their chosen year AND their chosen college.
   if (packAccess.kind === "externat") {
     return (

@@ -425,7 +425,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
   });
   const viewerUniversityId = viewerRow?.universityId ?? null;
   const premiumScope = enforceDailyLimit ? await resolvePremiumScope(prisma, userId) : null;
-  const packAccess = premiumScope?.packAccess ?? null;
+  const packAccesses = premiumScope?.packAccesses ?? [];
 
   // Pack entitlements are strictly decoupled from dailyPolicy.isUnlimited:
   // only simulations (!enforceDailyLimit) and admin/super_admin
@@ -448,16 +448,15 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
       throw new ApiError(403, "PACK_LOCKED", "Ce pack n'est pas disponible.");
     }
     if (packKey.startsWith("externat-") && reqCfg.accessMode === "premium") {
-      const deniedNoSub = !packAccess;
-      const deniedWrongExternat =
-        packAccess?.kind === "externat" &&
-        (packAccess.packKey !== packKey ||
-          Boolean(
-            sittingFaculties &&
-              sittingFaculties.length > 0 &&
-              !sittingFaculties.includes(packAccess.sittingFaculty)
-          ));
-      if (deniedNoSub || deniedWrongExternat) {
+      // Allowed when ANY owned pack covers the request: a Résidanat pack (covers its
+      // college's Externat program) or the matching Externat year + faculty pack.
+      const covered = packAccesses.some(
+        (pa) =>
+          pa.kind !== "externat" ||
+          (pa.packKey === packKey &&
+            !(sittingFaculties && sittingFaculties.length > 0 && !sittingFaculties.includes(pa.sittingFaculty)))
+      );
+      if (!covered) {
         throw new ApiError(
           403,
           "PACK_LOCKED",
@@ -685,7 +684,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
           sittingLabel: question.sittingLabel ?? null,
           category: question.category ?? null,
         },
-        packAccess,
+        packAccesses,
         configsMap,
         { allResidanatFaculties: Boolean(premiumScope?.allResidanatFaculties) }
       );

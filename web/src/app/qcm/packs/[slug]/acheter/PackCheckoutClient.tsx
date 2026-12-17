@@ -114,9 +114,30 @@ export default function PackCheckoutClient({
   // Step 3 confirmation state
   const [confirmedOrder, setConfirmedOrder] = useState<PackOrderSummary | null>(null);
 
+  // Chargily return (?orderId=...) verification state
+  const [returnCheck, setReturnCheck] = useState<
+    { state: "idle" | "checking" | "failed" } | { state: "error"; message: string | null }
+  >(returnOrderId ? { state: "checking" } : { state: "idle" });
+  const [returnCheckAttempt, setReturnCheckAttempt] = useState(0);
+
   const pack = packRes.data?.pack ?? null;
   const settings = packRes.data?.pricingSettings ?? catalogRes.data?.pricingSettings;
   const paymentMethods = packRes.data?.paymentMethods;
+  const baridimobRip = paymentMethods?.baridimob.isConfigured ? paymentMethods.baridimob.rip : null;
+  const ccpAccount = paymentMethods?.ccp.isConfigured ? paymentMethods.ccp.account : null;
+  const ccpKey = paymentMethods?.ccp.key ?? null;
+  const channelReady: Record<TransferChannel, boolean> = {
+    baridimob: Boolean(baridimobRip),
+    ccp: Boolean(ccpAccount),
+  };
+  // Never submit through an unconfigured channel: fall back to the other one when only it is ready.
+  const activeTransferChannel: TransferChannel | null = channelReady[transferChannel]
+    ? transferChannel
+    : channelReady[transferChannel === "baridimob" ? "ccp" : "baridimob"]
+      ? transferChannel === "baridimob"
+        ? "ccp"
+        : "baridimob"
+      : null;
   const faculties = useMemo(() => catalogRes.data?.faculties ?? [], [catalogRes.data]);
 
   // Default Externat faculty to user's profile faculty if not specified in URL
@@ -138,14 +159,37 @@ export default function PackCheckoutClient({
     })
       .then((res) => {
         if (cancelled) return;
+        if (res.order.status === "rejected") {
+          setDuration(res.order.duration);
+          setReturnCheck({ state: "failed" });
+          return;
+        }
+        setReturnCheck({ state: "idle" });
         setConfirmedOrder(res.order);
         setStep(3);
       })
-      .catch(() => {});
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setReturnCheck({
+          state: "error",
+          message: err instanceof ApiError ? err.message : null,
+        });
+      });
     return () => {
       cancelled = true;
     };
-  }, [canFetch, returnOrderId]);
+  }, [canFetch, returnOrderId, returnCheckAttempt]);
+
+  function retryReturnCheck() {
+    setReturnCheck({ state: "checking" });
+    setReturnCheckAttempt((n) => n + 1);
+  }
+
+  function retryAfterFailedOnline(tab: PaymentTab) {
+    setReturnCheck({ state: "idle" });
+    setPaymentTab(tab);
+    proceedToStep2();
+  }
 
   const effectiveFacultySlug =
     pack?.kind === "externat" ? selectedFacultySlug || null : pack?.facultySlug ?? null;
@@ -390,6 +434,50 @@ export default function PackCheckoutClient({
           })}
         </ol>
       </nav>
+
+      {returnCheck.state === "checking" ? (
+        <p
+          role="status"
+          data-online-return-checking
+          className="mt-section-gap rounded-control border border-border bg-surface-1 px-4 py-3 text-meta text-text-secondary"
+        >
+          {t("checkout.onlineChecking")}
+        </p>
+      ) : null}
+      {returnCheck.state === "failed" ? (
+        <div role="alert" className="mt-section-gap">
+          <Card className="border-danger/50 bg-danger/10" data-online-return-failed>
+            <h2 className="font-display text-h3 font-bold text-text-primary">{t("checkout.onlineFailedTitle")}</h2>
+            <p className="mt-1 text-meta text-text-secondary">{t("checkout.onlineFailedDesc")}</p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              {paymentMethods?.online ? (
+                <Button type="button" size="sm" onClick={() => retryAfterFailedOnline("online")}>
+                  {t("checkout.retryOnline")}
+                </Button>
+              ) : null}
+              <Button type="button" size="sm" variant="outline" onClick={() => retryAfterFailedOnline("transfer")}>
+                {t("checkout.switchToTransfer")}
+              </Button>
+            </div>
+          </Card>
+        </div>
+      ) : null}
+      {returnCheck.state === "error" ? (
+        <div role="alert" className="mt-section-gap">
+          <Card className="border-danger/50 bg-danger/10" data-online-return-error>
+            <h2 className="font-display text-h3 font-bold text-text-primary">{t("checkout.onlineCheckErrorTitle")}</h2>
+            <p className="mt-1 text-meta text-text-secondary">{returnCheck.message ?? t("auth.genericError")}</p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button type="button" size="sm" onClick={retryReturnCheck}>
+                {t("checkout.retryCheck")}
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => retryAfterFailedOnline("transfer")}>
+                {t("checkout.switchToTransfer")}
+              </Button>
+            </div>
+          </Card>
+        </div>
+      ) : null}
 
       {packRes.isLoading && !pack ? (
         <LoadingSkeleton className="mt-section-gap h-64 w-full rounded-card" />
@@ -767,89 +855,124 @@ export default function PackCheckoutClient({
                 {/* BaridiMob Card */}
                 <div
                   role="button"
-                  tabIndex={0}
+                  tabIndex={channelReady.baridimob ? 0 : -1}
+                  aria-disabled={!channelReady.baridimob}
                   data-channel-card="baridimob"
-                  onClick={() => setTransferChannel("baridimob")}
+                  data-channel-configured={channelReady.baridimob}
+                  onClick={() => {
+                    if (channelReady.baridimob) setTransferChannel("baridimob");
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") setTransferChannel("baridimob");
+                    if (channelReady.baridimob && (e.key === "Enter" || e.key === " ")) {
+                      setTransferChannel("baridimob");
+                    }
                   }}
                   className={cx(
-                    "flex cursor-pointer flex-col gap-2 rounded-card-lg border p-card-padding transition",
-                    transferChannel === "baridimob"
-                      ? "border-accent-primary bg-accent-primary/10"
-                      : "border-border bg-surface-1 hover:border-border-strong"
+                    "flex flex-col gap-2 rounded-card-lg border p-card-padding transition",
+                    !channelReady.baridimob
+                      ? "cursor-not-allowed border-border bg-surface-2/60 opacity-80"
+                      : activeTransferChannel === "baridimob"
+                        ? "cursor-pointer border-accent-primary bg-accent-primary/10"
+                        : "cursor-pointer border-border bg-surface-1 hover:border-border-strong"
                   )}
                 >
                   <p className="font-display text-body font-bold text-text-primary">
                     {t("checkout.baridimobTitle")}
                   </p>
-                  <p className="font-mono text-meta text-text-primary">
-                    {paymentMethods?.baridimob.rip ?? "00799999000000000000"}
-                  </p>
-                  <p className="text-caption text-text-secondary">
-                    {t("wal.beneficiary", {
-                      name: paymentMethods?.baridimob.beneficiary ?? "Hamame Education",
-                    })}
-                  </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-copy-rip-btn
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      copyValue("rip", paymentMethods?.baridimob.rip ?? "00799999000000000000");
-                    }}
-                  >
-                    {copiedKey === "rip" ? t("wal.copied") : t("wal.copy")}
-                  </Button>
+                  {baridimobRip ? (
+                    <>
+                      <p className="font-mono text-meta text-text-primary">{baridimobRip}</p>
+                      <p className="text-caption text-text-secondary">
+                        {t("wal.beneficiary", { name: paymentMethods?.baridimob.beneficiary ?? "Hamame Education" })}
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-copy-rip-btn
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          copyValue("rip", baridimobRip);
+                        }}
+                      >
+                        {copiedKey === "rip" ? t("wal.copied") : t("wal.copy")}
+                      </Button>
+                    </>
+                  ) : (
+                    <p data-channel-not-configured="baridimob" className="text-meta text-text-secondary">
+                      {t("checkout.transferNotConfigured")}
+                    </p>
+                  )}
                 </div>
 
                 {/* CCP Card */}
                 <div
                   role="button"
-                  tabIndex={0}
+                  tabIndex={channelReady.ccp ? 0 : -1}
+                  aria-disabled={!channelReady.ccp}
                   data-channel-card="ccp"
-                  onClick={() => setTransferChannel("ccp")}
+                  data-channel-configured={channelReady.ccp}
+                  onClick={() => {
+                    if (channelReady.ccp) setTransferChannel("ccp");
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") setTransferChannel("ccp");
+                    if (channelReady.ccp && (e.key === "Enter" || e.key === " ")) setTransferChannel("ccp");
                   }}
                   className={cx(
-                    "flex cursor-pointer flex-col gap-2 rounded-card-lg border p-card-padding transition",
-                    transferChannel === "ccp"
-                      ? "border-accent-primary bg-accent-primary/10"
-                      : "border-border bg-surface-1 hover:border-border-strong"
+                    "flex flex-col gap-2 rounded-card-lg border p-card-padding transition",
+                    !channelReady.ccp
+                      ? "cursor-not-allowed border-border bg-surface-2/60 opacity-80"
+                      : activeTransferChannel === "ccp"
+                        ? "cursor-pointer border-accent-primary bg-accent-primary/10"
+                        : "cursor-pointer border-border bg-surface-1 hover:border-border-strong"
                   )}
                 >
                   <p className="font-display text-body font-bold text-text-primary">
                     {t("checkout.ccpTitle")}
                   </p>
-                  <p className="font-mono text-meta text-text-primary">
-                    {paymentMethods?.ccp.account ?? "00000000"} ·{" "}
-                    {t("wal.ccpKey", { key: paymentMethods?.ccp.key ?? "00" })}
-                  </p>
-                  <p className="text-caption text-text-secondary">
-                    {t("wal.beneficiary", {
-                      name: paymentMethods?.ccp.beneficiary ?? "Hamame Education",
-                    })}
-                  </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-copy-ccp-btn
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      copyValue(
-                        "ccp",
-                        `${paymentMethods?.ccp.account ?? "00000000"} ${paymentMethods?.ccp.key ?? "00"}`
-                      );
-                    }}
-                  >
-                    {copiedKey === "ccp" ? t("wal.copied") : t("wal.copy")}
-                  </Button>
+                  {ccpAccount ? (
+                    <>
+                      <p className="font-mono text-meta text-text-primary">
+                        {ccpAccount}
+                        {ccpKey ? (
+                          <>
+                            {" "}· {t("wal.ccpKey", { key: ccpKey })}
+                          </>
+                        ) : null}
+                      </p>
+                      <p className="text-caption text-text-secondary">
+                        {t("wal.beneficiary", { name: paymentMethods?.ccp.beneficiary ?? "Hamame Education" })}
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-copy-ccp-btn
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          copyValue("ccp", ccpKey ? `${ccpAccount} ${ccpKey}` : ccpAccount);
+                        }}
+                      >
+                        {copiedKey === "ccp" ? t("wal.copied") : t("wal.copy")}
+                      </Button>
+                    </>
+                  ) : (
+                    <p data-channel-not-configured="ccp" className="text-meta text-text-secondary">
+                      {t("checkout.transferNotConfigured")}
+                    </p>
+                  )}
                 </div>
               </div>
+
+              {!activeTransferChannel ? (
+                <p
+                  role="status"
+                  data-no-transfer-configured
+                  className="rounded-control border border-warning/50 bg-warning/10 px-4 py-3 text-meta font-medium text-text-primary"
+                >
+                  {t("checkout.noTransferConfigured")}
+                </p>
+              ) : null}
 
               {/* Receipt Screenshot Upload */}
               <Card className="flex flex-col gap-3">
@@ -913,8 +1036,10 @@ export default function PackCheckoutClient({
                     type="button"
                     size="lg"
                     data-confirm-transfer-btn
-                    disabled={submitBusy}
-                    onClick={() => void submitOrder(transferChannel)}
+                    disabled={submitBusy || !activeTransferChannel}
+                    onClick={() => {
+                      if (activeTransferChannel) void submitOrder(activeTransferChannel);
+                    }}
                   >
                     {submitBusy ? t("wal.submitting") : t("checkout.confirmTransfer")}
                   </Button>

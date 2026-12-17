@@ -8,7 +8,7 @@ import { requireRole } from "../middleware/requireRole";
 import { limitWalletActions } from "../middleware/rateLimit";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { approvePackOrder } from "../lib/pack-orders";
+import { approvePackOrder, rejectFailedChargilyPackOrder } from "../lib/pack-orders";
 import { createNotificationBestEffort } from "./notifications.routes";
 import {
   CUSTOM_MAX_JETONS,
@@ -221,6 +221,8 @@ async function chargilyWebhook(req: Request, res: Response, next: NextFunction) 
               deciderId: null,
               decisionNote: "Paid via Chargily webhook (Edahabia/CIB)",
             });
+          } else {
+            await rejectFailedChargilyPackOrder(prisma, packOrder.id, checkout.status);
           }
         }
       }
