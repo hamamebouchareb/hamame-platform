@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { ApiError, apiFetch } from "@/lib/api";
+import { clearApiResourceCache } from "@/lib/useApiResource";
 
 const STORAGE_KEY = "hamame_auth";
 
@@ -155,27 +156,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      // Apply stored session immediately so protected pages don't flash a redirect.
+      // Apply stored session and mark hydrated immediately so pages render and fire
+      // their data requests in parallel instead of blocking behind GET /users/me.
       setUser(stored.user);
       setToken(stored.token);
+      setIsHydrated(true);
 
-      // Always revalidate /users/me on hydrate so revoked/suspended sessions or
-      // updated roles are reflected immediately.
+      // Revalidate /users/me in the background so revoked/suspended sessions or
+      // updated roles are reflected without introducing a page-load waterfall.
       try {
         const profile = await fetchProfileWithRoles(stored.user);
-        if (!cancelled) {
+        if (!cancelled && readStoredAuth()?.token === stored.token) {
           setUser(profile);
           writeStoredAuth({ token: stored.token, user: profile });
         }
       } catch {
-        clearStoredAuth();
-        if (!cancelled) {
-          setUser(null);
-          setToken(null);
+        if (readStoredAuth()?.token === stored.token) {
+          clearStoredAuth();
+          clearApiResourceCache();
+          if (!cancelled) {
+            setUser(null);
+            setToken(null);
+          }
         }
       }
-
-      if (!cancelled) setIsHydrated(true);
     }
 
     void hydrate();
@@ -185,6 +189,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const applyAuthResponse = useCallback(async (data: AuthResponse) => {
+    clearApiResourceCache();
     // Normalize in case the backend predates the verification fields.
     const normalizedUser = {
       ...data.user,
@@ -238,12 +243,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         phoneVerifiedAt: rawProfile.phoneVerifiedAt ?? null,
         profilePhotoUrl: rawProfile.profilePhotoUrl ?? null,
       };
+      clearApiResourceCache();
       setToken(accessToken);
       setUser(profile);
       writeStoredAuth({ token: accessToken, user: profile });
       return profile;
     } catch {
       clearStoredAuth();
+      clearApiResourceCache();
       setToken(null);
       setUser(null);
       throw new Error("External token rejected by /users/me.");
@@ -254,6 +261,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
     setToken(null);
     clearStoredAuth();
+    clearApiResourceCache();
   }, []);
 
   /** Re-reads GET /users/me into state + storage (e.g. after onboarding or
@@ -267,6 +275,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       writeStoredAuth({ token: stored.token, user: profile });
     } catch {
       clearStoredAuth();
+      clearApiResourceCache();
       setUser(null);
       setToken(null);
     }
