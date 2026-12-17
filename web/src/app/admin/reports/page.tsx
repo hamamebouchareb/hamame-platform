@@ -13,6 +13,7 @@ import {
   ErrorState,
   LoadingSkeleton,
   PageShell,
+  PaginationControls,
 } from "@/components";
 import { Input, Select } from "@/components/Field";
 
@@ -38,20 +39,53 @@ function canModerate(roles: string[] | undefined): boolean {
   return roles.includes("moderator") || roles.includes("admin") || roles.includes("super_admin");
 }
 
+// Mirrors moderationQueueQuerySchema in src/routes/moderation.routes.ts.
+const REPORT_STATUSES = ["open", "in_review", "resolved", "dismissed"] as const;
+const REPORT_SEVERITIES = ["critical", "high", "normal", "low"] as const;
+type ReportStatus = (typeof REPORT_STATUSES)[number];
+type ReportSeverity = (typeof REPORT_SEVERITIES)[number];
+const QUEUE_PAGE_SIZE = 20;
+
 export default function AdminReportsPage() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { t } = useLanguage();
   const canFetch = isHydrated && !!user;
   const allowed = canModerate(user?.roles);
 
+  const [statusFilter, setStatusFilter] = useState<ReportStatus>("open");
+  const [severityFilter, setSeverityFilter] = useState<"" | ReportSeverity>("");
+  const [page, setPage] = useState(1);
+  const queueQuery = new URLSearchParams({
+    status: statusFilter,
+    page: String(page),
+    limit: String(QUEUE_PAGE_SIZE),
+  });
+  if (severityFilter) queueQuery.set("severity", severityFilter);
+
   const { data, error, isLoading, refetch } = useApiResource<QueueResponse>(
-    allowed && canFetch ? "/moderation/queue?limit=20" : null
+    allowed && canFetch ? `/moderation/queue?${queueQuery.toString()}` : null
   );
   const items = useMemo(() => data?.items ?? [], [data]);
+  const totalPages = data ? Math.max(1, Math.ceil(data.pagination.total / data.pagination.limit)) : 1;
+
+  function statusLabel(status: string): string {
+    if (status === "open") return t("admin.reportsStatusOpen");
+    if (status === "in_review") return t("admin.reportsStatusInReview");
+    if (status === "resolved") return t("admin.reportsResolved");
+    if (status === "dismissed") return t("admin.reportsDismissed");
+    return status;
+  }
+
+  function severityLabel(severity: string): string {
+    if (severity === "critical") return t("admin.reportsSeverityCritical");
+    if (severity === "high") return t("admin.reportsSeverityHigh");
+    if (severity === "normal") return t("admin.reportsSeverityNormal");
+    if (severity === "low") return t("admin.reportsSeverityLow");
+    return severity;
+  }
 
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [resolution, setResolution] = useState<string>("resolved");
-  const [note, setNote] = useState("");
   const [working, setWorking] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -65,12 +99,13 @@ export default function AdminReportsPage() {
     setActionError(null);
     setWorking(true);
     try {
+      // No resolution-note column exists on Report (prisma/schema.prisma), so no
+      // note is collected or sent — the UI must not imply one is stored.
       await apiFetch(`/moderation/reports/${resolvingId}/resolve`, {
         method: "POST",
-        body: JSON.stringify({ resolution, ...(note.trim() ? { note: note.trim() } : {}) }),
+        body: JSON.stringify({ resolution }),
       });
       setResolvingId(null);
-      setNote("");
       refetch();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : t("auth.genericError"));
@@ -116,6 +151,36 @@ export default function AdminReportsPage() {
         <>
           <h2 className="mt-section-gap font-display text-h3 font-semibold text-text-primary">{t("admin.reportsQueue")}</h2>
 
+          <div data-reports-filters className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Select
+              id="admin-reports-status"
+              label={t("admin.reportsFilterStatus")}
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value as ReportStatus);
+                setPage(1);
+              }}
+            >
+              {REPORT_STATUSES.map((s) => (
+                <option key={s} value={s}>{statusLabel(s)}</option>
+              ))}
+            </Select>
+            <Select
+              id="admin-reports-severity"
+              label={t("admin.reportsFilterSeverity")}
+              value={severityFilter}
+              onChange={(e) => {
+                setSeverityFilter(e.target.value as "" | ReportSeverity);
+                setPage(1);
+              }}
+            >
+              <option value="">{t("admin.reportsSeverityAll")}</option>
+              {REPORT_SEVERITIES.map((s) => (
+                <option key={s} value={s}>{severityLabel(s)}</option>
+              ))}
+            </Select>
+          </div>
+
           {isLoading && <LoadingSkeleton className="mt-4 h-5 w-48" ariaLabel={t("common.loading")} />}
           {error && <ErrorState message={error} onRetry={refetch} className="mt-4" />}
 
@@ -128,19 +193,31 @@ export default function AdminReportsPage() {
               <Card as="li" key={item.id}>
                 <p className="text-body font-medium text-text-primary">{item.reason}</p>
                 <p className="mt-1 text-meta text-text-secondary">
-                  {item.severity} · {item.status} · {item.targetType}
+                  {severityLabel(item.severity)} · {statusLabel(item.status)} · {item.targetType}
                 </p>
                 {item.snippet ? (
                   <p className="mt-2 border-l-2 border-border pl-3 text-meta text-text-secondary">{item.snippet}</p>
                 ) : null}
                 {item.status === "open" && (
-                  <Button variant="outline" width="full" onClick={() => { setResolvingId(item.id); setResolution("resolved"); setNote(""); setActionError(null); }} className="mt-3">
+                  <Button variant="outline" width="full" onClick={() => { setResolvingId(item.id); setResolution("resolved"); setActionError(null); }} className="mt-3">
                     {t("admin.reportsResolve")}
                   </Button>
                 )}
               </Card>
             ))}
           </ul>
+
+          {data && totalPages > 1 ? (
+            <div className="mt-4">
+              <PaginationControls
+                idPrefix="admin-reports"
+                page={page}
+                totalPages={totalPages}
+                disabled={isLoading}
+                onPageChange={setPage}
+              />
+            </div>
+          ) : null}
 
           <Card className="mt-section-gap">
             <h2 className="font-display text-h3 font-semibold text-text-primary">{t("admin.reportsRestrict")}</h2>
@@ -195,13 +272,6 @@ export default function AdminReportsPage() {
               <option value="resolved">{t("admin.reportsResolved")}</option>
               <option value="dismissed">{t("admin.reportsDismissed")}</option>
             </Select>
-            <Input
-              id="admin-resolve-note"
-              label={t("admin.reportsNote")}
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              fieldClassName="mt-4"
-            />
           </ConfirmDialog>
 
           <ConfirmDialog

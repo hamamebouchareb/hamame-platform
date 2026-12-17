@@ -30,8 +30,8 @@ export function createApp() {
 
   app.use(cors(corsOptions));
   // rawBody: the Chargily webhook signature is an HMAC of the exact bytes.
-  // Receipt uploads carry a base64 image (≤10 MB raw), so only that route
-  // gets the larger limit; everything else keeps this default. DM
+  // Receipt uploads carry a base64 image (≤10 MB raw), so only those routes
+  // get the larger limit; everything else keeps this default. DM
   // attachments (base64 data URLs inside DirectMessage.body, up to 4 MiB
   // binary ≈ 5.6 MB of JSON) need a wider default than Express's 100kb —
   // everything else stays bounded by per-route validators.
@@ -40,8 +40,13 @@ export function createApp() {
   };
   const defaultJson = express.json({ verify: keepRawBody, limit: "6mb" });
   const receiptJson = express.json({ limit: "14mb" });
+  // Routes that accept a base64 receipt image: wallet transfer deposits and
+  // pack orders (POST /api/packs/:packKey/orders, transfer method).
+  const isReceiptUploadRoute = (req: express.Request) =>
+    req.method === "POST" &&
+    (req.path === "/api/wallet/transfer-deposits" || /^\/api\/packs\/[^/]+\/orders$/.test(req.path));
   app.use((req, res, next) =>
-    req.method === "POST" && req.path === "/api/wallet/transfer-deposits"
+    isReceiptUploadRoute(req)
       ? receiptJson(req, res, next)
       : defaultJson(req, res, next)
   );

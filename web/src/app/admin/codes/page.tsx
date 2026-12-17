@@ -13,6 +13,7 @@ import {
   ErrorState,
   LoadingSkeleton,
   PageShell,
+  PaginationControls,
 } from "@/components";
 import { Input, Select } from "@/components/Field";
 import type { Faculty, Year } from "@/lib/types";
@@ -36,6 +37,9 @@ interface CodesResponse {
 }
 
 const STATUSES = ["active", "redeemed", "expired", "revoked"] as const;
+const CODES_PAGE_SIZE = 20;
+
+type CodeFaculty = Pick<Faculty, "id" | "name" | "rolloutStatus">;
 
 function canSeeCodes(roles: string[] | undefined): boolean {
   if (!roles) return false;
@@ -47,19 +51,28 @@ export default function AdminCodesPage() {
   const { t } = useLanguage();
   const canFetch = isHydrated && !!user;
   const allowed = canSeeCodes(user?.roles);
+  // Admins get the unfiltered faculty list (incl. `planned`) via /admin/*;
+  // support agents can't reach /admin/faculties (admin-only router) and fall
+  // back to the public, beta/live-only endpoints.
+  const isAdmin = !!user?.roles?.some((r) => r === "admin" || r === "super_admin");
 
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [facultyFilter, setFacultyFilter] = useState<string>("");
+  const [page, setPage] = useState(1);
 
   const listPath = canFetch
     ? `/admin/activation-codes?${new URLSearchParams({
         ...(statusFilter ? { status: statusFilter } : {}),
         ...(facultyFilter ? { facultyId: facultyFilter } : {}),
-        limit: "20",
+        page: String(page),
+        limit: String(CODES_PAGE_SIZE),
       }).toString()}`
     : null;
   const { data, error, isLoading, refetch } = useApiResource<CodesResponse>(allowed ? listPath : null);
-  const { data: facultiesData } = useApiResource<{ faculties: Faculty[] }>(canFetch ? "/faculties" : null);
+  const { data: facultiesData } = useApiResource<{ faculties: CodeFaculty[] }>(
+    canFetch && allowed ? (isAdmin ? "/admin/faculties" : "/faculties") : null
+  );
+  const totalPages = data ? Math.max(1, Math.ceil(data.pagination.total / data.pagination.limit)) : 1;
 
   const [facultyId, setFacultyId] = useState("");
   const [yearId, setYearId] = useState("");
@@ -72,7 +85,11 @@ export default function AdminCodesPage() {
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [revokeError, setRevokeError] = useState<string | null>(null);
 
-  const yearsPath = facultyId ? `/faculties/${facultyId}/years` : null;
+  const yearsPath = facultyId
+    ? isAdmin
+      ? `/admin/faculties/${facultyId}/years`
+      : `/faculties/${facultyId}/years`
+    : null;
   const { data: yearsData } = useApiResource<{ years: Year[] }>(canFetch && facultyId ? yearsPath : null);
   const faculties = useMemo(() => facultiesData?.faculties ?? [], [facultiesData]);
   const years = useMemo(() => yearsData?.years ?? [], [yearsData]);
@@ -94,6 +111,7 @@ export default function AdminCodesPage() {
       // Shown once for operational copy — never persisted client-side beyond display.
       setIssuedCode(res.activationCode.code);
       setConfirmingIssue(false);
+      setPage(1);
       refetch();
     } catch (err) {
       setIssueError(err instanceof ApiError ? err.message : t("auth.genericError"));
@@ -133,7 +151,10 @@ export default function AdminCodesPage() {
               <Select id="admin-code-faculty" label={t("admin.codesFaculty")} value={facultyId} onChange={(e) => { setFacultyId(e.target.value); setYearId(""); }}>
                 <option value="">{t("admin.codesChoose")}</option>
                 {faculties.map((f) => (
-                  <option key={f.id} value={f.id}>{f.name}</option>
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                    {f.rolloutStatus === "planned" ? ` — ${t("admin.hiddenFacultyTag")}` : ""}
+                  </option>
                 ))}
               </Select>
               <Select id="admin-code-year" label={t("admin.codesYear")} value={yearId} onChange={(e) => setYearId(e.target.value)} disabled={!facultyId}>
@@ -159,13 +180,13 @@ export default function AdminCodesPage() {
 
           <h2 className="mt-section-gap font-display text-h3 font-semibold text-text-primary">{t("admin.codesList")}</h2>
           <div className="mt-4 flex flex-col gap-4">
-            <Select id="admin-code-status" label={t("admin.codesStatus")} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+            <Select id="admin-code-status" label={t("admin.codesStatus")} value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}>
               <option value="">{t("admin.codesAll")}</option>
               {STATUSES.map((s) => (
                 <option key={s} value={s}>{s}</option>
               ))}
             </Select>
-            <Select id="admin-code-status-faculty" label={t("admin.codesFaculty")} value={facultyFilter} onChange={(e) => setFacultyFilter(e.target.value)}>
+            <Select id="admin-code-status-faculty" label={t("admin.codesFaculty")} value={facultyFilter} onChange={(e) => { setFacultyFilter(e.target.value); setPage(1); }}>
               <option value="">{t("admin.codesAll")}</option>
               {faculties.map((f) => (
                 <option key={f.id} value={f.id}>{f.name}</option>
@@ -195,6 +216,18 @@ export default function AdminCodesPage() {
               </Card>
             ))}
           </ul>
+
+          {data && totalPages > 1 ? (
+            <div className="mt-4">
+              <PaginationControls
+                idPrefix="admin-codes"
+                page={page}
+                totalPages={totalPages}
+                disabled={isLoading}
+                onPageChange={setPage}
+              />
+            </div>
+          ) : null}
 
           <ConfirmDialog
             open={confirmingIssue}

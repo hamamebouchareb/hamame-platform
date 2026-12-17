@@ -8,11 +8,9 @@ import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type I18nKey, type UiLanguage } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
-import { PageShell, ButtonLink, Card, ErrorState, LoadingSkeleton, Icon } from "@/components";
+import { PageShell, ButtonLink, Card, ErrorState, LoadingSkeleton } from "@/components";
 import { PackCard } from "@/components/PackCard";
-import { accentText, accentVar, type AccentTone } from "@/components/FeatureCard";
 import { cx } from "@/lib/cx";
-import type { IconName } from "@/components/Icon";
 import type { Entitlements, PacksCatalogResponse, SessionHistoryEntry, Year } from "@/lib/types";
 
 interface HistoryResponse {
@@ -20,7 +18,6 @@ interface HistoryResponse {
   pagination: { page: number; limit: number; total: number };
 }
 
-type QcmTopView = "packs" | "custom";
 type StudyTrack = "medecine" | "dentaire" | "pharmacie";
 
 const STUDY_TRACKS: readonly { id: StudyTrack; labelKey: I18nKey; soon: boolean }[] = [
@@ -48,76 +45,6 @@ function formatDate(iso: string, lang: UiLanguage): string {
 function accuracy(answered: number, correct: number): string {
   if (answered === 0) return "—";
   return `${Math.round((correct / answered) * 100)} %`;
-}
-
-interface DecisionCardProps {
-  href: string;
-  title: string;
-  description: string;
-  points: string[];
-  cta: string;
-  tone: AccentTone;
-  icon: IconName;
-}
-
-function DecisionCard({ href, title, description, points, cta, tone, icon }: DecisionCardProps) {
-  const { t } = useLanguage();
-  return (
-    <Link
-      href={href}
-      className="group flex flex-col gap-4 rounded-card-lg border border-border bg-surface-1 p-card-padding shadow-card transition hover:border-border-strong hover:bg-surface-2 hover:shadow-glow-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:bg-surface-2"
-      style={{ borderTop: `3px solid ${accentVar(tone)}` }}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <span
-          className="inline-flex h-11 w-11 items-center justify-center rounded-control text-on-accent"
-          style={{ background: accentVar(tone) }}
-          aria-hidden
-        >
-          <Icon name={icon} size={22} />
-        </span>
-        <span className={cxBadge(tone)}>{t("qcm.freeBadge")}</span>
-      </div>
-      <h2 className={cxFont(tone)}>{title}</h2>
-      <p className="text-body text-text-secondary">{description}</p>
-      <ul className="flex flex-col gap-1.5">
-        {points.map((point) => (
-          <li key={point} className="flex items-center gap-2 text-meta text-text-secondary">
-            <span className="h-1.5 w-1.5 shrink-0 rounded-pill bg-current opacity-60" aria-hidden />
-            {point}
-          </li>
-        ))}
-      </ul>
-      <span className={cxCta(tone)}>
-        {cta}
-        <span aria-hidden className="transition-transform group-hover:translate-x-1">
-          →
-        </span>
-      </span>
-    </Link>
-  );
-}
-
-function cxFont(tone: AccentTone): string {
-  return cx(`font-display text-h3 font-semibold ${accentText(tone)}`);
-}
-
-function cxBadge(tone: AccentTone): string {
-  return cx(
-    "shrink-0 rounded-pill border px-2.5 py-0.5 text-caption font-medium",
-    tone === "secondary"
-      ? "border-accent-secondary/40 bg-accent-secondary/15 text-accent-soft"
-      : "border-accent-qcm/40 bg-accent-qcm/15 text-accent-soft"
-  );
-}
-
-function cxCta(tone: AccentTone): string {
-  const base =
-    "inline-flex min-h-touch-target w-fit items-center justify-center gap-2 rounded-control px-5 text-body font-semibold text-on-accent transition group-hover:brightness-110 active:scale-[0.98]";
-  return cx(
-    base,
-    tone === "secondary" ? "bg-accent-secondary shadow-glow-secondary" : "bg-accent-qcm shadow-glow-qcm"
-  );
 }
 
 function PacksCatalog({
@@ -206,7 +133,7 @@ function PacksCatalog({
         : t("onboard.trackMed");
 
   return (
-    <div className="mt-section-gap flex flex-col gap-section-gap">
+    <div id="packs-catalog" className="mt-section-gap flex flex-col gap-section-gap">
       {/* TRACK SWITCHER BAR */}
       <section aria-label={t("packs.trackSwitcherAria")}>
         <div className="-mx-1 flex flex-wrap gap-2 px-1">
@@ -459,8 +386,16 @@ function RecentSessions({ canFetch }: { canFetch: boolean }) {
       {error ? <ErrorState className="mt-4" message={error} onRetry={refetch} /> : null}
 
       {isEmpty ? (
-        <Card className="mt-4">
-          <ButtonLink href="/qcm/builder?mode=practice">{t("qcm.practiceCta")}</ButtonLink>
+        <Card className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-meta text-text-secondary">{t("qcm.emptyOpenPackHint")}</p>
+          <div className="flex flex-wrap gap-2">
+            <ButtonLink href="#packs-catalog" variant="primary">
+              {t("qcm.openPackCta")}
+            </ButtonLink>
+            <ButtonLink href="/qcm/packs/annales-national" variant="outline">
+              {t("rb.tryFreeAnnalesCta")}
+            </ButtonLink>
+          </div>
         </Card>
       ) : null}
 
@@ -517,17 +452,6 @@ export default function QcmPage() {
   const router = useRouter();
   const { user, isHydrated } = useRequireAuth();
   const { t } = useLanguage();
-  const [view, setView] = useState<QcmTopView>("packs");
-
-  /* eslint-disable react-hooks/set-state-in-effect */
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("view") === "custom") {
-      setView("custom");
-    }
-  }, []);
-  /* eslint-enable react-hooks/set-state-in-effect */
 
   function handleLogout() {
     logout();
@@ -545,62 +469,11 @@ export default function QcmPage() {
       titleSize="hero"
       description={t("qcm.subtitle")}
     >
-      {/* Top 2-pill switcher: Packs | Session personnalisée */}
-      <div
-        role="tablist"
-        aria-label={t("qcm.viewAria")}
-        className="mt-section-gap grid max-w-md grid-cols-2 gap-1 rounded-pill border border-border bg-surface-2 p-1"
-      >
-        {(["packs", "custom"] as const).map((tabKey) => {
-          const active = view === tabKey;
-          return (
-            <button
-              key={tabKey}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setView(tabKey)}
-              className={cx(
-                "min-h-touch-target truncate rounded-pill px-4 text-body font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                active
-                  ? "bg-accent-qcm text-white shadow-glow-qcm"
-                  : "text-text-secondary hover:text-text-primary"
-              )}
-            >
-              {t(tabKey === "packs" ? "qcm.tabPacks" : "qcm.tabCustom")}
-            </button>
-          );
-        })}
-      </div>
-
-      {view === "packs" ? (
-        <PacksCatalog
-          canFetch={isHydrated && !!user}
-          userFacultyId={user?.facultyId ?? null}
-          userYearId={user?.yearId ?? null}
-        />
-      ) : (
-        <section aria-label={t("qcm.modeAria")} className="mt-section-gap grid grid-cols-1 gap-card-gap md:grid-cols-2">
-          <DecisionCard
-            href="/qcm/builder?mode=practice"
-            title={t("qcm.practiceTitle")}
-            description={t("qcm.practiceDesc")}
-            points={[t("qcm.practiceP1"), t("qcm.practiceP2"), t("qcm.practiceP3")]}
-            cta={t("qcm.practiceCta")}
-            tone="qcm"
-            icon="qcm"
-          />
-          <DecisionCard
-            href="/qcm/builder?mode=exam"
-            title={t("builder.nameExam")}
-            description={t("qcm.examDesc")}
-            points={[t("qcm.examP1"), t("qcm.examP2"), t("qcm.examP3")]}
-            cta={t("qcm.examCta")}
-            tone="secondary"
-            icon="simulations"
-          />
-        </section>
-      )}
+      <PacksCatalog
+        canFetch={isHydrated && !!user}
+        userFacultyId={user?.facultyId ?? null}
+        userYearId={user?.yearId ?? null}
+      />
 
       <RecentSessions canFetch={isHydrated && !!user} />
 

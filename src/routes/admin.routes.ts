@@ -34,6 +34,7 @@ import {
 import { approvePackOrder } from "../lib/pack-orders";
 import { signedReceiptUrl } from "../lib/receipt-storage";
 import { createNotificationBestEffort } from "./notifications.routes";
+import { simulationStatusOf } from "./simulations.routes";
 
 // ============================================================================
 // SECURITY GAP CLOSED — role enforcement is now in place on this router.
@@ -185,16 +186,20 @@ async function getAdminAnalytics(req: Request, res: Response, next: NextFunction
 
 router.get("/analytics", requireAdmin, getAdminAnalytics);
 
-// GET /api/admin/users — list registered users (newest first) with exact total count.
-// Optional ?search= filters by fullName or email (case-insensitive). Strictly selects
-// safe display fields only — never passwordHash, reset/verification hashes, or tokens.
+// GET /api/admin/users — list registered users (newest first), paginated.
+// Optional ?search= filters by fullName or email (case-insensitive); `total` and
+// `pagination.total` reflect the active filter. ?page= (default 1) and ?limit=
+// (default 50, max 100) bound the result set. Strictly selects safe display
+// fields only — never passwordHash, reset/verification hashes, or tokens.
 const listAdminUsersQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).optional().default(1),
+  limit: z.coerce.number().int().min(1).max(100).optional().default(50),
 });
 
 async function listUsersForAdmin(req: Request, res: Response, next: NextFunction) {
   try {
-    const { search } = req.query as unknown as z.infer<typeof listAdminUsersQuerySchema>;
+    const { search, page, limit } = req.query as unknown as z.infer<typeof listAdminUsersQuerySchema>;
     const needle = search && search.length > 0 ? search : undefined;
 
     const where: Prisma.UserWhereInput = needle
@@ -207,11 +212,13 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
       : {};
 
     // Sequential awaits (pooler-safe).
-    const total = await prisma.user.count();
+    const total = await prisma.user.count({ where });
     const now = new Date();
     const rows = await prisma.user.findMany({
       where,
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      skip: (page - 1) * limit,
+      take: limit,
       select: {
         id: true,
         fullName: true,
@@ -262,7 +269,11 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
       };
     });
 
-    res.status(200).json({ total, users });
+    res.status(200).json({
+      total,
+      users,
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
   } catch (err) {
     next(err);
   }
@@ -294,6 +305,32 @@ async function listAllFacultiesForAdmin(req: Request, res: Response, next: NextF
 }
 
 router.get("/faculties", requireAdmin, listAllFacultiesForAdmin);
+
+// GET /api/admin/faculties/:id/years — years of ANY faculty (incl. `planned`).
+// The public GET /api/faculties/:id/years 404s for hidden faculties, so admin
+// forms (simulations, activation codes) could never target a planned faculty's
+// years without this. Same row shape as the public endpoint, minus module counts.
+async function listYearsForFacultyAdmin(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params;
+    const faculty = await prisma.faculty.findUnique({
+      where: { id },
+      select: { id: true, name: true, rolloutStatus: true },
+    });
+    if (!faculty) {
+      throw new ApiError(404, "FACULTY_NOT_FOUND", "No faculty exists with this id.");
+    }
+    const years = await prisma.year.findMany({
+      where: { facultyId: id },
+      orderBy: { orderIndex: "asc" },
+    });
+    res.status(200).json({ context: { faculty }, years });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get("/faculties/:id/years", requireAdmin, validateParams(uuidParam("id")), listYearsForFacultyAdmin);
 
 // PUT /api/admin/faculties/:id/rollout-status — FR-64, BR-15.
 //
@@ -841,6 +878,25 @@ async function grantRoleByName(
   return true;
 }
 
+// GET /api/admin/users/:id/roles — read-only lookup of a user's current roles, so the
+// /admin/roles UI can show the authoritative list as soon as a user is selected
+// (instead of only after the first grant/revoke). Same shape as the mutation responses.
+async function getUserRoles(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params;
+    const user = await prisma.user.findUnique({ where: { id }, select: { id: true, fullName: true, email: true } });
+    if (!user) {
+      throw new ApiError(404, "USER_NOT_FOUND", "No user exists with this id.");
+    }
+    const roles = await getRoleNames(id);
+    res.status(200).json({ user: { id, fullName: user.fullName, email: user.email, roles } });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get("/users/:id/roles", requireAdmin, validateParams(uuidParam("id")), getUserRoles);
+
 // POST /api/admin/users/:id/roles — grant a role.
 async function grantRole(req: Request, res: Response, next: NextFunction) {
   try {
@@ -1178,6 +1234,49 @@ function formatSimulationResponse(sim: {
 }) {
   return { simulation: sim };
 }
+
+// GET /api/admin/simulations — every simulation regardless of the faculty's
+// rolloutStatus. The public GET /api/simulations hides sims under `planned`
+// faculties (correct for students), which made them invisible — and therefore
+// unmanageable — in the admin UI. Same item shape as the public list, plus
+// faculty.rolloutStatus and cancelledAt; no per-viewer registration flag.
+async function listSimulationsForAdmin(_req: Request, res: Response, next: NextFunction) {
+  try {
+    const sims = await prisma.simulation.findMany({
+      include: {
+        faculty: { select: { id: true, name: true, rolloutStatus: true } },
+        year: { select: { id: true, label: true } },
+        _count: { select: { registrations: true } },
+      },
+      orderBy: { scheduledAt: "asc" },
+    });
+    const rank = { live: 0, scheduled: 1, completed: 2, cancelled: 3 } as const;
+    const items = sims
+      .map((sim) => {
+        const { status, endsAt } = simulationStatusOf(sim);
+        return {
+          id: sim.id,
+          title: sim.title,
+          description: sim.description,
+          faculty: sim.faculty,
+          year: sim.year,
+          scheduledAt: sim.scheduledAt,
+          endsAt,
+          durationMinutes: sim.durationMinutes,
+          questionCount: sim.questionCount,
+          status,
+          cancelledAt: sim.cancelledAt,
+          registeredCount: sim._count.registrations,
+        };
+      })
+      .sort((a, b) => rank[a.status] - rank[b.status] || a.scheduledAt.getTime() - b.scheduledAt.getTime());
+    res.status(200).json({ simulations: items });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get("/simulations", requireAdmin, listSimulationsForAdmin);
 
 // POST /api/admin/simulations — schedule a new simulation. Past datetimes are
 // allowed deliberately (backfills, and the verify harness builds live/past

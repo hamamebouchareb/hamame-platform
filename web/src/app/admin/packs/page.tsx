@@ -13,6 +13,7 @@ import {
   ErrorState,
   Input,
   LoadingSkeleton,
+  Modal,
   PageShell,
   Select,
   useToast,
@@ -108,6 +109,52 @@ function isAdminRole(roles: string[] | undefined): boolean {
   return roles.includes("admin") || roles.includes("super_admin");
 }
 
+const DEFAULT_PRICING_SETTINGS: PricingSettings = {
+  groupEnabled: true,
+  groupMinSize: 4,
+  groupDiscountPercent: 20,
+  referralEnabled: true,
+  referralDiscountPercent: 10,
+  referralRewardDays: 15,
+  referralRewardAiCredits: 20,
+};
+
+const NUMERIC_SETTING_KEYS = [
+  "groupMinSize",
+  "groupDiscountPercent",
+  "referralDiscountPercent",
+  "referralRewardDays",
+  "referralRewardAiCredits",
+] as const;
+type NumericSettingKey = (typeof NUMERIC_SETTING_KEYS)[number];
+
+// Mirrors updatePricingSettingsSchema in src/routes/admin.routes.ts.
+const NUMERIC_SETTING_BOUNDS: Record<NumericSettingKey, { min: number; max: number }> = {
+  groupMinSize: { min: 2, max: 50 },
+  groupDiscountPercent: { min: 1, max: 90 },
+  referralDiscountPercent: { min: 1, max: 90 },
+  referralRewardDays: { min: 0, max: 365 },
+  referralRewardAiCredits: { min: 0, max: 1000 },
+};
+
+const NUMERIC_SETTING_INPUT_IDS: Record<NumericSettingKey, string> = {
+  groupMinSize: "settings-group-min",
+  groupDiscountPercent: "settings-group-pct",
+  referralDiscountPercent: "settings-ref-pct",
+  referralRewardDays: "settings-ref-days",
+  referralRewardAiCredits: "settings-ref-ai",
+};
+
+function settingsToNumDraft(s: PricingSettings): Record<NumericSettingKey, string> {
+  return {
+    groupMinSize: String(s.groupMinSize),
+    groupDiscountPercent: String(s.groupDiscountPercent),
+    referralDiscountPercent: String(s.referralDiscountPercent),
+    referralRewardDays: String(s.referralRewardDays),
+    referralRewardAiCredits: String(s.referralRewardAiCredits),
+  };
+}
+
 function parseOptionalDzd(raw: string): number | null | "invalid" {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -137,15 +184,13 @@ export default function AdminPacksPage() {
   const [savedKeys, setSavedKeys] = useState<Record<string, boolean>>({});
 
   // 2. Group & Referral Settings
-  const [settingsDraft, setSettingsDraft] = useState<PricingSettings>({
-    groupEnabled: true,
-    groupMinSize: 4,
-    groupDiscountPercent: 20,
-    referralEnabled: true,
-    referralDiscountPercent: 10,
-    referralRewardDays: 15,
-    referralRewardAiCredits: 20,
-  });
+  const [settingsDraft, setSettingsDraft] = useState<PricingSettings>(DEFAULT_PRICING_SETTINGS);
+  // Numeric settings are edited as raw strings so clearing an input never
+  // silently submits 0 (or snaps back to a default) — validated on save
+  // against the same bounds as updatePricingSettingsSchema (admin.routes.ts).
+  const [settingsNumDraft, setSettingsNumDraft] = useState<Record<NumericSettingKey, string>>(
+    () => settingsToNumDraft(DEFAULT_PRICING_SETTINGS)
+  );
   const [savingSettings, setSavingSettings] = useState(false);
 
   // 3. Promos CRUD
@@ -165,6 +210,11 @@ export default function AdminPacksPage() {
     canFetch && allowed ? `/admin/orders?status=${orderStatusFilter}` : null
   );
   const [decidingOrderId, setDecidingOrderId] = useState<string | null>(null);
+  // Optional decision note per pending order (sent as { decisionNote } and
+  // included in the student's rejection notification).
+  const [orderNotes, setOrderNotes] = useState<Record<string, string>>({});
+  const [receiptModal, setReceiptModal] = useState<{ orderRef: string; url: string } | null>(null);
+  const [loadingReceiptId, setLoadingReceiptId] = useState<string | null>(null);
 
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
@@ -181,6 +231,7 @@ export default function AdminPacksPage() {
     setDrafts(next);
     if (data.pricingSettings) {
       setSettingsDraft(data.pricingSettings);
+      setSettingsNumDraft(settingsToNumDraft(data.pricingSettings));
     }
   }, [data]);
   /* eslint-enable react-hooks/set-state-in-effect */
@@ -252,11 +303,27 @@ export default function AdminPacksPage() {
 
   async function savePricingSettings(e: FormEvent) {
     e.preventDefault();
+    const parsed: Partial<Record<NumericSettingKey, number>> = {};
+    for (const key of NUMERIC_SETTING_KEYS) {
+      const raw = settingsNumDraft[key].trim();
+      const n = Number(raw);
+      const { min, max } = NUMERIC_SETTING_BOUNDS[key];
+      if (!raw || !Number.isInteger(n) || n < min || n > max) {
+        toast.error({ title: t("adminPacks.invalidSetting", { min: String(min), max: String(max) }) });
+        document.getElementById(NUMERIC_SETTING_INPUT_IDS[key])?.focus();
+        return;
+      }
+      parsed[key] = n;
+    }
     setSavingSettings(true);
     try {
       await apiFetch("/admin/pricing-settings", {
         method: "PUT",
-        body: JSON.stringify(settingsDraft),
+        body: JSON.stringify({
+          groupEnabled: settingsDraft.groupEnabled,
+          referralEnabled: settingsDraft.referralEnabled,
+          ...parsed,
+        }),
       });
       toast.success({ title: t("wal.adminSaved") });
       refetch();
@@ -324,10 +391,16 @@ export default function AdminPacksPage() {
 
   async function decideOrder(order: AdminOrderRow, action: "approve" | "reject") {
     setDecidingOrderId(order.id);
+    const decisionNote = (orderNotes[order.id] ?? "").trim();
     try {
       await apiFetch(`/admin/orders/${order.id}/${action}`, {
         method: "POST",
-        body: JSON.stringify({}),
+        body: JSON.stringify({ decisionNote: decisionNote || null }),
+      });
+      setOrderNotes((prev) => {
+        const copy = { ...prev };
+        delete copy[order.id];
+        return copy;
       });
       toast.success({ title: t("wal.adminDone") });
       ordersRes.refetch();
@@ -338,16 +411,19 @@ export default function AdminPacksPage() {
     }
   }
 
-  async function viewOrderReceipt(orderId: string) {
+  async function viewOrderReceipt(order: AdminOrderRow) {
+    setLoadingReceiptId(order.id);
     try {
-      const res = await apiFetch<{ url: string | null; note?: string }>(`/admin/orders/${orderId}/receipt`);
+      const res = await apiFetch<{ url: string | null; note?: string }>(`/admin/orders/${order.id}/receipt`);
       if (res.url) {
-        window.open(res.url, "_blank", "noopener,noreferrer");
+        setReceiptModal({ orderRef: order.orderRef, url: res.url });
       } else {
-        toast.info({ title: res.note ?? "Reçu enregistré (mode local)." });
+        toast.info({ title: res.note ?? t("adminPacks.receiptLocalOnly") });
       }
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
+    } finally {
+      setLoadingReceiptId(null);
     }
   }
 
@@ -706,9 +782,10 @@ export default function AdminPacksPage() {
                       min={2}
                       max={50}
                       label="Nombre minimum d'étudiants"
-                      value={String(settingsDraft.groupMinSize)}
+                      required
+                      value={settingsNumDraft.groupMinSize}
                       onChange={(e) =>
-                        setSettingsDraft((s) => ({ ...s, groupMinSize: Number(e.target.value) || 4 }))
+                        setSettingsNumDraft((s) => ({ ...s, groupMinSize: e.target.value }))
                       }
                     />
                     <Input
@@ -717,12 +794,10 @@ export default function AdminPacksPage() {
                       min={1}
                       max={90}
                       label="Remise groupe (%)"
-                      value={String(settingsDraft.groupDiscountPercent)}
+                      required
+                      value={settingsNumDraft.groupDiscountPercent}
                       onChange={(e) =>
-                        setSettingsDraft((s) => ({
-                          ...s,
-                          groupDiscountPercent: Number(e.target.value) || 20,
-                        }))
+                        setSettingsNumDraft((s) => ({ ...s, groupDiscountPercent: e.target.value }))
                       }
                     />
                   </div>
@@ -748,12 +823,10 @@ export default function AdminPacksPage() {
                       min={1}
                       max={90}
                       label="Remise filleul (%)"
-                      value={String(settingsDraft.referralDiscountPercent)}
+                      required
+                      value={settingsNumDraft.referralDiscountPercent}
                       onChange={(e) =>
-                        setSettingsDraft((s) => ({
-                          ...s,
-                          referralDiscountPercent: Number(e.target.value) || 10,
-                        }))
+                        setSettingsNumDraft((s) => ({ ...s, referralDiscountPercent: e.target.value }))
                       }
                     />
                     <Input
@@ -762,12 +835,10 @@ export default function AdminPacksPage() {
                       min={0}
                       max={365}
                       label="Bonus parrain (jours)"
-                      value={String(settingsDraft.referralRewardDays)}
+                      required
+                      value={settingsNumDraft.referralRewardDays}
                       onChange={(e) =>
-                        setSettingsDraft((s) => ({
-                          ...s,
-                          referralRewardDays: Number(e.target.value) || 0,
-                        }))
+                        setSettingsNumDraft((s) => ({ ...s, referralRewardDays: e.target.value }))
                       }
                     />
                     <Input
@@ -776,12 +847,10 @@ export default function AdminPacksPage() {
                       min={0}
                       max={1000}
                       label="Bonus parrain (Crédits IA)"
-                      value={String(settingsDraft.referralRewardAiCredits)}
+                      required
+                      value={settingsNumDraft.referralRewardAiCredits}
                       onChange={(e) =>
-                        setSettingsDraft((s) => ({
-                          ...s,
-                          referralRewardAiCredits: Number(e.target.value) || 0,
-                        }))
+                        setSettingsNumDraft((s) => ({ ...s, referralRewardAiCredits: e.target.value }))
                       }
                     />
                   </div>
@@ -996,15 +1065,35 @@ export default function AdminPacksPage() {
                         </div>
                       ) : null}
 
+                      {order.status !== "pending" && order.decisionNote ? (
+                        <p data-order-decision-note className="text-meta text-text-secondary">
+                          {t("adminPacks.decisionNoteShown", { note: order.decisionNote })}
+                        </p>
+                      ) : null}
+
+                      {order.status === "pending" ? (
+                        <Input
+                          id={`order-note-${order.id}`}
+                          data-order-note-input={order.orderRef}
+                          label={t("adminPacks.decisionNoteLabel")}
+                          maxLength={500}
+                          value={orderNotes[order.id] ?? ""}
+                          onChange={(e) =>
+                            setOrderNotes((prev) => ({ ...prev, [order.id]: e.target.value }))
+                          }
+                        />
+                      ) : null}
+
                       <div className="flex flex-wrap items-center gap-2">
                         {order.hasReceipt ? (
                           <Button
                             type="button"
                             size="sm"
                             variant="outline"
-                            onClick={() => void viewOrderReceipt(order.id)}
+                            disabled={loadingReceiptId === order.id}
+                            onClick={() => void viewOrderReceipt(order)}
                           >
-                            {t("wal.adminViewReceipt")}
+                            {loadingReceiptId === order.id ? t("common.loading") : t("wal.adminViewReceipt")}
                           </Button>
                         ) : null}
                         {order.status === "pending" ? (
@@ -1039,6 +1128,45 @@ export default function AdminPacksPage() {
           ) : null}
         </div>
       )}
+
+      <Modal
+        open={receiptModal !== null}
+        onClose={() => setReceiptModal(null)}
+        title={
+          receiptModal
+            ? t("adminPacks.receiptModalTitle", { ref: receiptModal.orderRef })
+            : t("wal.adminViewReceipt")
+        }
+        className="max-w-2xl"
+        footer={
+          receiptModal ? (
+            <>
+              <a
+                href={receiptModal.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-touch-target items-center justify-center rounded-pill border border-border bg-surface-2 px-4 text-meta font-semibold text-text-primary transition hover:bg-surface-3"
+              >
+                {t("adminPacks.openNewTab")}
+              </a>
+              <Button type="button" onClick={() => setReceiptModal(null)}>
+                {t("common.close")}
+              </Button>
+            </>
+          ) : null
+        }
+      >
+        {receiptModal ? (
+          <div data-receipt-modal-body className="flex justify-center overflow-hidden rounded-control border border-border bg-surface-2/60 p-2">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={receiptModal.url}
+              alt={t("adminPacks.receiptModalTitle", { ref: receiptModal.orderRef })}
+              className="max-h-[70vh] w-auto max-w-full rounded-control object-contain"
+            />
+          </div>
+        ) : null}
+      </Modal>
     </PageShell>
   );
 }

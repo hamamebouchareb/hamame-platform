@@ -18,8 +18,6 @@ import {
   Input,
   LoadingSkeleton,
   PageShell,
-  SessionBuilder,
-  type SessionConfig,
 } from "@/components";
 import {
   UNSPECIFIED_SITTING_FACULTY,
@@ -77,6 +75,9 @@ const TYPE_OPTIONS: { value: QuestionType; labelKey: I18nKey }[] = [
 ];
 
 const SESSION_SIZE_PRESETS = [20, 40, 60, 100];
+const EXAM_SECONDS_PER_QUESTION = 90;
+type ExamTimerChoice = "auto" | "none" | number;
+const EXAM_TIMER_PRESETS: readonly ExamTimerChoice[] = ["auto", 15, 30, 45, 60, 90, 120, "none"];
 
 function toggle<T>(list: T[], value: T): T[] {
   return list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
@@ -171,6 +172,11 @@ export default function PackDetailClient({
   const [examYears, setExamYears] = useState<number[]>([]);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [sessionSize, setSessionSize] = useState<number>(40);
+  const [sessionMode, setSessionMode] = useState<"practice" | "exam">("practice");
+  const [examTimerChoice, setExamTimerChoice] = useState<ExamTimerChoice>("auto");
+  const [customModules, setCustomModules] = useState<string[]>([]);
+  const [customCours, setCustomCours] = useState<string[]>([]);
+  const [customModuleSearch, setCustomModuleSearch] = useState("");
   const [search, setSearch] = useState("");
   const [expandedCategories, setExpandedCategories] = useState<string[]>([]);
 
@@ -422,6 +428,9 @@ export default function PackDetailClient({
     label?: string;
     categories?: string[];
     subcategory?: string;
+    subcategories?: string[];
+    mode?: "practice" | "exam";
+    timeLimitSeconds?: number | null;
     total: number;
     progress: PackProgress;
   }) {
@@ -432,8 +441,19 @@ export default function PackDetailClient({
     if (poolCount <= 0) return;
 
     const size = Math.max(1, Math.min(sessionSize, poolCount));
+    const effectiveMode = opts.mode ?? "practice";
+    const mergedSubcategories =
+      opts.subcategories && opts.subcategories.length > 0
+        ? opts.subcategories
+        : opts.subcategory
+          ? [opts.subcategory]
+          : [];
 
-    const nameParts = [packTitle, opts.label, opts.subcategory].filter(Boolean);
+    const nameParts = [
+      packTitle,
+      opts.label,
+      mergedSubcategories.length === 1 ? mergedSubcategories[0] : undefined,
+    ].filter(Boolean);
     setStartingKey(opts.targetKey);
     setStartError(null);
 
@@ -442,12 +462,15 @@ export default function PackDetailClient({
     const payload: Record<string, unknown> = {
       name: nameParts.join(" · "),
       packKey: pack.packKey,
-      mode: "practice",
+      mode: effectiveMode,
+      ...(effectiveMode === "exam" && opts.timeLimitSeconds && opts.timeLimitSeconds > 0
+        ? { timeLimitSeconds: opts.timeLimitSeconds }
+        : {}),
       questionTypes,
       size,
       ...(examYears.length > 0 ? { examYears } : {}),
       ...(opts.categories && opts.categories.length > 0 ? { categories: opts.categories } : {}),
-      ...(opts.subcategory ? { subcategories: [opts.subcategory] } : {}),
+      ...(mergedSubcategories.length > 0 ? { subcategories: mergedSubcategories } : {}),
       ...(canUseSmartFilters && useOnlyUnanswered ? { onlyUnanswered: true } : {}),
       ...(canUseSmartFilters && useOnlyIncorrect ? { onlyIncorrect: true } : {}),
     };
@@ -499,49 +522,93 @@ export default function PackDetailClient({
     }
   }
 
-  async function handleCustomSessionStart(config: SessionConfig) {
-    if (!pack || isPackLocked || startingKey !== null) return;
-    setStartingKey("__custom__");
-    setStartError(null);
-    try {
-      const { session } = await apiFetch<{ session: { id: string } }>("/sessions", {
-        method: "POST",
-        body: JSON.stringify({
-          name: config.name,
-          packKey: pack.packKey,
-          mode: config.mode,
-          yearLabel: config.yearLabel,
-          ...(pack.kind === "annales" ? { hasExamYear: true } : {}),
-          ...(config.facultyIds.length > 0 ? { facultyIds: config.facultyIds } : {}),
-          ...(lockedCollege && pack.kind === "externat"
-            ? { sittingFaculties: [lockedCollege] }
-            : config.sittingFaculties.length > 0
-              ? { sittingFaculties: config.sittingFaculties }
-              : {}),
-          ...(config.examYears.length > 0 ? { examYears: config.examYears } : {}),
-          ...(config.periods.length > 0 ? { periods: config.periods } : {}),
-          ...(config.categories.length > 0 ? { categories: config.categories } : {}),
-          ...(config.subcategories.length > 0 ? { subcategories: config.subcategories } : {}),
-          questionTypes: config.questionTypes,
-          size: config.size,
-          sort: config.resultSort,
-          showStats: config.showStats,
-          ...(config.mode === "exam" && config.timeLimitSeconds
-            ? { timeLimitSeconds: config.timeLimitSeconds }
-            : {}),
-        }),
-      });
-      router.push(`/sessions/${session.id}`);
-    } catch (err) {
-      if (err instanceof ApiError && err.code === "PACK_LOCKED") {
-        setStartError(t("packs.lockedFreeDesc"));
-        setQuotaKey((k) => k + 1);
-      } else {
-        setStartError(err instanceof ApiError ? err.message : t("qcmBuilder.startError"));
+  // Pack-scoped custom session derived state (strictly bounded to pack.modules).
+  const activeCustomModules = useMemo(() => {
+    if (!pack) return [];
+    const valid = new Set(pack.modules.map((m) => m.category));
+    return customModules.filter((c) => valid.has(c));
+  }, [pack, customModules]);
+
+  const availableCustomCours = useMemo(() => {
+    if (!pack || activeCustomModules.length === 0) return [];
+    const picked = new Set(activeCustomModules);
+    const out: { category: string; subcategory: string; total: number; progress: PackProgress }[] = [];
+    for (const mod of pack.modules) {
+      if (!picked.has(mod.category)) continue;
+      for (const c of mod.cours) {
+        out.push({ category: mod.category, subcategory: c.subcategory, total: c.total, progress: c.progress });
       }
-      setStartingKey(null);
     }
-  }
+    return out;
+  }, [pack, activeCustomModules]);
+
+  const activeCustomCours = useMemo(() => {
+    const valid = new Set(availableCustomCours.map((c) => c.subcategory));
+    return customCours.filter((c) => valid.has(c));
+  }, [availableCustomCours, customCours]);
+
+  const filteredCustomModuleList = useMemo(() => {
+    if (!pack) return [];
+    const needle = customModuleSearch.trim().toLowerCase();
+    if (!needle) return pack.modules;
+    return pack.modules.filter((m) => m.category.toLowerCase().includes(needle));
+  }, [pack, customModuleSearch]);
+
+  const customSelectionStats = useMemo(() => {
+    if (!pack || activeCustomModules.length === 0) {
+      return {
+        total: 0,
+        progress: { resolved: 0, correct: 0, incorrect: 0, unanswered: 0, accuracy: null } as PackProgress,
+        eligibleCount: 0,
+        launchCount: 0,
+      };
+    }
+    let total = 0;
+    let resolved = 0;
+    let correct = 0;
+    let incorrect = 0;
+    let unanswered = 0;
+    if (activeCustomCours.length > 0) {
+      const pickedCours = new Set(activeCustomCours);
+      for (const c of availableCustomCours) {
+        if (!pickedCours.has(c.subcategory)) continue;
+        total += c.total;
+        resolved += c.progress.resolved;
+        correct += c.progress.correct;
+        incorrect += c.progress.incorrect;
+        unanswered += c.progress.unanswered;
+      }
+    } else {
+      const pickedMods = new Set(activeCustomModules);
+      for (const m of pack.modules) {
+        if (!pickedMods.has(m.category)) continue;
+        total += m.total;
+        resolved += m.progress.resolved;
+        correct += m.progress.correct;
+        incorrect += m.progress.incorrect;
+        unanswered += m.progress.unanswered;
+      }
+    }
+    const progress: PackProgress = {
+      resolved,
+      correct,
+      incorrect,
+      unanswered,
+      accuracy: resolved > 0 ? Math.round((correct / resolved) * 100) : null,
+    };
+    const eligibleCount = eligibleCountFor(statusFilter, total, progress);
+    const launchCount = Math.min(eligibleCount, sessionSize);
+    return { total, progress, eligibleCount, launchCount };
+  }, [pack, activeCustomModules, activeCustomCours, availableCustomCours, statusFilter, sessionSize]);
+
+  const computedExamTimeLimitSeconds: number | null =
+    sessionMode !== "exam"
+      ? null
+      : examTimerChoice === "none"
+        ? null
+        : examTimerChoice === "auto"
+          ? Math.max(1, customSelectionStats.launchCount || sessionSize) * EXAM_SECONDS_PER_QUESTION
+          : examTimerChoice * 60;
 
   const packPct =
     pack && pack.totalQuestions > 0
@@ -772,6 +839,8 @@ export default function PackDetailClient({
                       setResTab(tabKey);
                       setPeriods([]);
                       setExamYears([]);
+                      setCustomModules([]);
+                      setCustomCours([]);
                       setExpandedAllFaculties(false);
                       if (tabKey === "externat_program") {
                         if (lockedCollege) {
@@ -909,28 +978,429 @@ export default function PackDetailClient({
                       </Link>
                     </div>
                   </Card>
-                ) : !entitlements.data ? (
-                  <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
                 ) : (
-                  <SessionBuilder
-                    embeddedInPack
-                    packKey={pack.packKey}
-                    lockedYearLabel={pack.kind === "externat" ? pack.yearLabel : "Résidanat"}
-                    lockedFacultyId={
-                      pack.kind === "residanat" && lockedCollege && pack.facultyId
-                        ? pack.facultyId
-                        : undefined
-                    }
-                    lockedSittingFaculty={
-                      pack.kind === "externat" && lockedCollege ? lockedCollege : undefined
-                    }
-                    allowAllFaculties={isPackFree || isUnrestricted}
-                    hasExamYear={pack.kind === "annales"}
-                    entitlements={entitlements.data}
-                    onStart={handleCustomSessionStart}
-                    isStarting={startingKey === "__custom__"}
-                    startError={startError}
-                  />
+                  <div data-pack-custom-builder className="flex flex-col gap-4">
+                    {/* 1. Mode (Entraînement / Examen chronométré) + Timer */}
+                    <Card className="flex flex-col gap-4">
+                      <div>
+                        <h2 className="font-display text-h3 font-semibold text-text-primary">
+                          {t("packs.customModeTitle")}
+                        </h2>
+                        <p className="mt-1 text-meta text-text-secondary">{t("packs.customModeSub")}</p>
+                      </div>
+
+                      <div
+                        role="radiogroup"
+                        aria-label={t("packs.customModeTitle")}
+                        className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                      >
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={sessionMode === "practice"}
+                          data-custom-mode="practice"
+                          onClick={() => setSessionMode("practice")}
+                          className={cx(
+                            "flex flex-col items-start gap-1 rounded-card border p-3.5 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                            sessionMode === "practice"
+                              ? "border-accent-qcm bg-accent-qcm/10"
+                              : "border-border bg-surface-2 hover:bg-surface-3"
+                          )}
+                        >
+                          <span className="font-display text-body font-semibold text-text-primary">
+                            {t("packs.modePractice")}
+                          </span>
+                          <span className="text-caption text-text-secondary">
+                            {t("packs.modePracticeDesc")}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={sessionMode === "exam"}
+                          data-custom-mode="exam"
+                          onClick={() => setSessionMode("exam")}
+                          className={cx(
+                            "flex flex-col items-start gap-1 rounded-card border p-3.5 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                            sessionMode === "exam"
+                              ? "border-accent-secondary bg-accent-secondary/10"
+                              : "border-border bg-surface-2 hover:bg-surface-3"
+                          )}
+                        >
+                          <span className="font-display text-body font-semibold text-text-primary">
+                            {t("packs.modeExam")}
+                          </span>
+                          <span className="text-caption text-text-secondary">
+                            {t("packs.modeExamDesc")}
+                          </span>
+                        </button>
+                      </div>
+
+                      {sessionMode === "exam" ? (
+                        <fieldset className="border-t border-border pt-3">
+                          <legend className="mb-2 text-meta font-medium text-text-secondary">
+                            {t("packs.examTimerLabel")}
+                          </legend>
+                          <div className="flex flex-wrap gap-2">
+                            {EXAM_TIMER_PRESETS.map((preset) => (
+                              <Pill
+                                key={String(preset)}
+                                selected={examTimerChoice === preset}
+                                onClick={() => setExamTimerChoice(preset)}
+                                disabled={startingKey !== null}
+                              >
+                                {preset === "auto"
+                                  ? t("packs.examTimerAuto", {
+                                      mins: Math.max(
+                                        1,
+                                        Math.round(
+                                          ((customSelectionStats.launchCount || sessionSize) *
+                                            EXAM_SECONDS_PER_QUESTION) /
+                                            60
+                                        )
+                                      ),
+                                    })
+                                  : preset === "none"
+                                    ? t("packs.examTimerNone")
+                                    : `${preset} min`}
+                              </Pill>
+                            ))}
+                          </div>
+                        </fieldset>
+                      ) : null}
+                    </Card>
+
+                    {/* 2. Multi-select Modules (& optional Cours) scoped strictly to this pack */}
+                    <Card className="flex flex-col gap-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h2 className="font-display text-h3 font-semibold text-text-primary">
+                            {t(
+                              (pack.kind === "residanat" && resTab === "annales") || pack.kind === "annales"
+                                ? "rb.stepSpecialties"
+                                : "rb.stepModules"
+                            )}
+                          </h2>
+                          <p className="mt-0.5 text-caption text-text-secondary">
+                            {t("packs.customModulesHint")}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={startingKey !== null || pack.modules.length === 0}
+                            onClick={() => setCustomModules(pack.modules.map((m) => m.category))}
+                          >
+                            {t("packs.selectAllModules")}
+                          </Button>
+                          {activeCustomModules.length > 0 ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={startingKey !== null}
+                              onClick={() => {
+                                setCustomModules([]);
+                                setCustomCours([]);
+                              }}
+                            >
+                              {t("packs.clearSelection")}
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {pack.modules.length > 8 ? (
+                        <Input
+                          id="custom-module-search"
+                          label={t("packs.searchModulePh")}
+                          placeholder={t("packs.searchModulePh")}
+                          value={customModuleSearch}
+                          onChange={(e) => setCustomModuleSearch(e.target.value)}
+                        />
+                      ) : null}
+
+                      <div className="flex flex-wrap gap-2">
+                        {filteredCustomModuleList.map((mod) => {
+                          const pool = eligibleCountFor(statusFilter, mod.total, mod.progress);
+                          return (
+                            <Pill
+                              key={mod.category}
+                              selected={activeCustomModules.includes(mod.category)}
+                              count={pool}
+                              disabled={startingKey !== null}
+                              onClick={() =>
+                                setCustomModules((prev) => toggle(prev, mod.category))
+                              }
+                            >
+                              {mod.category}
+                            </Pill>
+                          );
+                        })}
+                      </div>
+
+                      {availableCustomCours.length > 0 ? (
+                        <fieldset className="border-t border-border pt-3">
+                          <legend className="mb-2 text-meta font-medium text-text-secondary">
+                            {t("packs.customCoursOptional")}
+                          </legend>
+                          <div className="flex max-h-56 flex-wrap gap-2 overflow-y-auto pr-1">
+                            <Pill
+                              selected={activeCustomCours.length === 0}
+                              onClick={() => setCustomCours([])}
+                              disabled={startingKey !== null}
+                            >
+                              {t("packs.allCours")}
+                            </Pill>
+                            {availableCustomCours.map((c) => (
+                              <Pill
+                                key={`${c.category}::${c.subcategory}`}
+                                selected={activeCustomCours.includes(c.subcategory)}
+                                count={eligibleCountFor(statusFilter, c.total, c.progress)}
+                                disabled={startingKey !== null}
+                                onClick={() =>
+                                  setCustomCours((prev) => toggle(prev, c.subcategory))
+                                }
+                              >
+                                {c.subcategory}
+                              </Pill>
+                            ))}
+                          </div>
+                        </fieldset>
+                      ) : null}
+                    </Card>
+
+                    {/* 3. Pack Filters (Status, Types, Exam Years, Faculty/Paper, QCM Count) */}
+                    <Card className="flex flex-col gap-4">
+                      <fieldset>
+                        <legend className="mb-2 text-meta font-medium text-text-secondary">
+                          {t("packs.filterStatusAria")}
+                        </legend>
+                        <div className="flex flex-wrap gap-2">
+                          <Pill
+                            selected={statusFilter === "unanswered"}
+                            onClick={() => setStatusFilter("unanswered")}
+                            disabled={startingKey !== null}
+                          >
+                            {t("packs.filterUnanswered", {
+                              count: pack.progress.unanswered.toLocaleString(),
+                            })}
+                          </Pill>
+                          <Pill
+                            selected={statusFilter === "all"}
+                            onClick={() => setStatusFilter("all")}
+                            disabled={startingKey !== null}
+                          >
+                            {t("packs.filterAll", {
+                              count: pack.totalQuestions.toLocaleString(),
+                            })}
+                          </Pill>
+                          <Pill
+                            selected={statusFilter === "incorrect"}
+                            onClick={() => setStatusFilter("incorrect")}
+                            disabled={startingKey !== null}
+                          >
+                            {t("packs.filterIncorrect", {
+                              count: pack.progress.incorrect.toLocaleString(),
+                            })}
+                          </Pill>
+                        </div>
+                      </fieldset>
+
+                      <fieldset className="border-t border-border pt-3">
+                        <legend className="mb-2 text-meta font-medium text-text-secondary">
+                          {t("packs.customTypesLabel")}
+                        </legend>
+                        <div className="flex flex-wrap gap-2">
+                          {TYPE_OPTIONS.filter((opt) => opt.value !== "QROC" || hasQroc).map((opt) => (
+                            <Pill
+                              key={opt.value}
+                              selected={questionTypes.includes(opt.value)}
+                              title={t(opt.labelKey)}
+                              count={typeCountMap.get(opt.value) ?? 0}
+                              onClick={() => {
+                                const next = toggle(questionTypes, opt.value);
+                                if (next.length > 0) setQuestionTypes(next);
+                              }}
+                              disabled={startingKey !== null}
+                            >
+                              {opt.value}
+                            </Pill>
+                          ))}
+                        </div>
+                      </fieldset>
+
+                      {!lockedCollege && (isPackFree || isUnrestricted) && pack.bySittingFaculty.length > 0 ? (
+                        <fieldset className="border-t border-border pt-3">
+                          <legend className="mb-2 text-meta font-medium text-text-secondary">
+                            {t("rb.sittingFacultyLabel")}
+                          </legend>
+                          <div className="flex flex-wrap gap-2">
+                            <Pill
+                              selected={
+                                sittingFaculties.length === 0 &&
+                                (!isFacultyResidanatPack || resTab !== "externat_program" || expandedAllFaculties)
+                              }
+                              onClick={() => {
+                                setExpandedAllFaculties(true);
+                                setSittingFaculties([]);
+                              }}
+                              disabled={startingKey !== null}
+                            >
+                              {t("rb.allFaculties")}
+                            </Pill>
+                            {pack.bySittingFaculty.map((entry) => (
+                              <Pill
+                                key={entry.faculty}
+                                selected={sittingFaculties.includes(entry.faculty)}
+                                count={entry.count}
+                                onClick={() => {
+                                  const next = toggle(sittingFaculties, entry.faculty);
+                                  setSittingFaculties(next);
+                                  setExpandedAllFaculties(next.length === 0);
+                                }}
+                                disabled={startingKey !== null}
+                              >
+                                {entry.faculty === UNSPECIFIED_SITTING_FACULTY
+                                  ? t("rb.facultyUnspecified")
+                                  : entry.faculty}
+                              </Pill>
+                            ))}
+                          </div>
+                        </fieldset>
+                      ) : null}
+
+                      {pack.byPeriod.length > 0 ? (
+                        <fieldset className="border-t border-border pt-3">
+                          <legend className="mb-2 text-meta font-medium text-text-secondary">
+                            {t("rb.stepPaper")}
+                          </legend>
+                          <div className="flex flex-wrap gap-2">
+                            <Pill
+                              selected={periods.length === 0}
+                              onClick={() => setPeriods([])}
+                              disabled={startingKey !== null}
+                            >
+                              {t("rb.allPaper")}
+                            </Pill>
+                            {pack.byPeriod.map((entry) => (
+                              <Pill
+                                key={entry.period}
+                                selected={periods.includes(entry.period)}
+                                count={entry.count}
+                                onClick={() => setPeriods(toggle(periods, entry.period))}
+                                disabled={startingKey !== null}
+                              >
+                                {entry.period}
+                              </Pill>
+                            ))}
+                          </div>
+                        </fieldset>
+                      ) : null}
+
+                      {pack.byExamYear.length > 0 ? (
+                        <fieldset className="border-t border-border pt-3">
+                          <legend className="mb-2 text-meta font-medium text-text-secondary">
+                            {t("rb.examYearLabel")}
+                          </legend>
+                          <div className="flex flex-wrap gap-2">
+                            <Pill
+                              selected={examYears.length === 0}
+                              onClick={() => setExamYears([])}
+                              disabled={startingKey !== null}
+                            >
+                              {t("rb.allYears")}
+                            </Pill>
+                            {pack.byExamYear.map((entry) => (
+                              <Pill
+                                key={entry.examYear}
+                                selected={examYears.includes(entry.examYear)}
+                                count={entry.count}
+                                onClick={() => setExamYears(toggle(examYears, entry.examYear))}
+                                disabled={startingKey !== null}
+                              >
+                                {entry.examYear}
+                              </Pill>
+                            ))}
+                          </div>
+                        </fieldset>
+                      ) : null}
+
+                      <fieldset className="border-t border-border pt-3">
+                        <legend className="mb-2 text-meta font-medium text-text-secondary">
+                          {t("packs.sessionSizeLabel")}
+                        </legend>
+                        <div className="flex flex-wrap gap-2">
+                          {SESSION_SIZE_PRESETS.map((preset) => (
+                            <Pill
+                              key={preset}
+                              selected={sessionSize === preset}
+                              onClick={() => setSessionSize(preset)}
+                              disabled={startingKey !== null}
+                            >
+                              {preset}
+                            </Pill>
+                          ))}
+                        </div>
+                      </fieldset>
+                    </Card>
+
+                    {startError ? <ErrorState message={startError} /> : null}
+
+                    {/* 4. Launch bar */}
+                    <Card className="flex flex-col gap-3 border-border-strong sm:flex-row sm:items-center sm:justify-between">
+                      <div className="text-meta text-text-secondary">
+                        {activeCustomModules.length === 0 ? (
+                          <span>{t("packs.customPickOneModule")}</span>
+                        ) : (
+                          <span>
+                            {t("packs.customSummary", {
+                              modules: activeCustomModules.length,
+                              count: customSelectionStats.launchCount,
+                              pool: customSelectionStats.eligibleCount.toLocaleString(),
+                            })}
+                            {sessionMode === "exam" && computedExamTimeLimitSeconds
+                              ? ` · ${Math.round(computedExamTimeLimitSeconds / 60)} min`
+                              : ""}
+                          </span>
+                        )}
+                      </div>
+                      <Button
+                        type="button"
+                        size="lg"
+                        data-launch-custom-session-btn
+                        disabled={
+                          startingKey !== null ||
+                          activeCustomModules.length === 0 ||
+                          customSelectionStats.eligibleCount <= 0
+                        }
+                        onClick={() =>
+                          launchPackSession({
+                            targetKey: "__custom__",
+                            label:
+                              activeCustomModules.length === 1
+                                ? activeCustomModules[0]
+                                : t("packs.customSessionLabel", { count: activeCustomModules.length }),
+                            categories: activeCustomModules,
+                            subcategories: activeCustomCours,
+                            mode: sessionMode,
+                            timeLimitSeconds: computedExamTimeLimitSeconds,
+                            total: customSelectionStats.total,
+                            progress: customSelectionStats.progress,
+                          })
+                        }
+                        className="w-full shrink-0 rounded-pill sm:w-auto"
+                      >
+                        {startingKey === "__custom__"
+                          ? t("packs.starting")
+                          : sessionMode === "exam"
+                            ? t("packs.startCustomExam", { count: customSelectionStats.launchCount })
+                            : t("packs.startCustomPractice", { count: customSelectionStats.launchCount })}
+                      </Button>
+                    </Card>
+                  </div>
                 )
               ) : (
                 <>

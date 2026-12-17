@@ -118,7 +118,10 @@ export default function ReviewPage() {
 
   // AuthContext roles (from GET /users/me) — same gate as the dashboard link.
   // The 403 FORBIDDEN path covers the API rejecting the call regardless.
-  const canReview = user.roles.includes("academic_reviewer") || user.roles.includes("admin");
+  const canReview =
+    user.roles.includes("academic_reviewer") ||
+    user.roles.includes("admin") ||
+    user.roles.includes("super_admin");
 
   if (!canReview || errorCode === "FORBIDDEN") {
     return (

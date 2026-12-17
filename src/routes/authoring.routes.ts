@@ -18,7 +18,14 @@ const router = Router();
 
 router.use(requireAuth);
 
-const requireInstructorOrReviewer = requireRole("instructor", "academic_reviewer");
+// Must stay in sync with web/src/lib/nav.ts and web/src/app/authoring/page.tsx.
+const requireAuthoringRole = requireRole(
+  "instructor",
+  "content_author",
+  "academic_reviewer",
+  "admin",
+  "super_admin"
+);
 
 // Content lifecycle shared by Question.status and LessonVersion.status (BR-2 mandatory
 // validation gate): 'draft' -> 'pending_review' -> 'approved' | 'rejected'. 'rejected'
@@ -90,7 +97,7 @@ async function createLessonDraft(req: Request, res: Response, next: NextFunction
   }
 }
 
-router.post("/lessons", requireInstructorOrReviewer, validateBody(draftLessonSchema), createLessonDraft);
+router.post("/lessons", requireAuthoringRole, validateBody(draftLessonSchema), createLessonDraft);
 
 // POST /api/authoring/questions — draft a question, FR-48. Mirrors questions/
 // question_options/clinical_case_parts in prisma/schema.prisma.
@@ -172,7 +179,7 @@ async function createQuestionDraft(req: Request, res: Response, next: NextFuncti
   }
 }
 
-router.post("/questions", requireInstructorOrReviewer, validateBody(draftQuestionSchema), createQuestionDraft);
+router.post("/questions", requireAuthoringRole, validateBody(draftQuestionSchema), createQuestionDraft);
 
 // POST /api/authoring/:type/:id/submit — submit for review, FR-49. `:id` is a
 // LessonVersion id for type 'lesson' (Lesson itself carries no status) and a Question
@@ -238,7 +245,7 @@ async function submitForReview(req: Request, res: Response, next: NextFunction) 
 
 router.post(
   "/:type/:id/submit",
-  requireInstructorOrReviewer,
+  requireAuthoringRole,
   validateParams(submitParamsSchema),
   submitForReview
 );
@@ -378,7 +385,7 @@ async function editContent(req: Request, res: Response, next: NextFunction) {
   }
 }
 
-router.put("/:type/:id", requireInstructorOrReviewer, validateParams(submitParamsSchema), editContent);
+router.put("/:type/:id", requireAuthoringRole, validateParams(submitParamsSchema), editContent);
 
 // GET /api/authoring/me/drafts — the author's own content list. requireAuth-only
 // like /me/stats: a user may always inspect their own rows, whatever roles they hold.

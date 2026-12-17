@@ -1843,6 +1843,11 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
     let receiptUrl: string | null = null;
     let receiptMime: string | null = null;
     if (body.receiptBase64) {
+      // Never accept a receipt we cannot persist: a placeholder URL without the
+      // image bytes would leave admins with an unverifiable order.
+      if (!isReceiptStorageConfigured()) {
+        throw new ApiError(503, "RECEIPT_STORAGE_NOT_CONFIGURED", "Le stockage des reçus n'est pas configuré.");
+      }
       const base64 = body.receiptBase64.replace(/^data:[^;]+;base64,/, "");
       const bytes = Buffer.from(base64, "base64");
       if (bytes.length === 0 || bytes.length > RECEIPT_MAX_BYTES) {
@@ -1855,17 +1860,12 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
       receiptMime = mime;
       const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
       const storagePath = `pack-orders/${userId}/${randomUUID()}.${ext}`;
-      if (isReceiptStorageConfigured()) {
-        try {
-          await uploadReceipt(storagePath, bytes, mime);
-          receiptUrl = storagePath;
-        } catch (err) {
-          console.error("[pack-orders] receipt upload failed:", err instanceof Error ? err.message : err);
-          throw new ApiError(502, "RECEIPT_UPLOAD_FAILED", "Impossible d'enregistrer le reçu. Veuillez réessayer.");
-        }
-      } else {
-        // Local/dev fallback when Supabase Storage service key is unset
-        receiptUrl = `inline-receipt:${storagePath}`;
+      try {
+        await uploadReceipt(storagePath, bytes, mime);
+        receiptUrl = storagePath;
+      } catch (err) {
+        console.error("[pack-orders] receipt upload failed:", err instanceof Error ? err.message : err);
+        throw new ApiError(502, "RECEIPT_UPLOAD_FAILED", "Impossible d'enregistrer le reçu. Veuillez réessayer.");
       }
     }
 

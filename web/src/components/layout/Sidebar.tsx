@@ -7,7 +7,14 @@ import { cx } from "@/lib/cx";
 import { useLanguage } from "@/context/LanguageContext";
 import { BrandLockup } from "@/components/BrandMark";
 import { Icon } from "@/components/Icon";
-import { NAV_GROUPS, PRIMARY_NAV, isNavActive, type NavGroup, type NavKeyEntry } from "@/lib/nav";
+import {
+  NAV_GROUPS,
+  PRIMARY_NAV,
+  groupAdminNav,
+  isNavActive,
+  type NavGroup,
+  type NavKeyEntry,
+} from "@/lib/nav";
 
 const STORAGE_KEY = "hamame_sidebar";
 const GROUPS_KEY = "hamame_nav_groups";
@@ -260,17 +267,35 @@ export function Sidebar({ adminNav = [] }: { adminNav?: NavKeyEntry[] }) {
         {adminNav.length > 0 ? (
           <div className="mt-2 border-t border-border pt-2">
             {collapsed ? (
-              <p className="sr-only">{t("admin.section")}</p>
+              <>
+                <p className="sr-only">{t("admin.section")}</p>
+                <nav className="flex flex-col gap-0.5">
+                  {adminNav.map((item) => (
+                    <NavRow key={item.href} item={item} collapsed dense />
+                  ))}
+                </nav>
+              </>
             ) : (
-              <p className="px-2.5 pb-1 text-caption font-medium uppercase tracking-wide text-text-tertiary">
-                {t("admin.section")}
-              </p>
+              <>
+                <p className="px-2.5 pb-1 text-caption font-medium uppercase tracking-wide text-text-tertiary">
+                  {t("admin.section")}
+                </p>
+                <div className="flex flex-col gap-2">
+                  {groupAdminNav(adminNav).map((group) => (
+                    <div key={group.id}>
+                      <p className="px-2.5 pb-0.5 pt-1 text-[11px] font-semibold text-text-tertiary/80">
+                        {t(group.labelKey)}
+                      </p>
+                      <nav className="flex flex-col gap-0.5">
+                        {group.items.map((item) => (
+                          <NavRow key={item.href} item={item} collapsed={false} dense />
+                        ))}
+                      </nav>
+                    </div>
+                  ))}
+                </div>
+              </>
             )}
-            <nav className="flex flex-col gap-0.5">
-              {adminNav.map((item) => (
-                <NavRow key={item.href} item={item} collapsed={collapsed} dense />
-              ))}
-            </nav>
           </div>
         ) : null}
       </div>

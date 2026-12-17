@@ -12,12 +12,12 @@ import { createNotificationBestEffort } from "./notifications.routes";
 
 // docs/hamame_api_contract.md — "Content Authoring & Validation (Instructor/Reviewer)".
 // These act on the Academic Reviewer's queue (PRD Section 6, BR-2). Every route below
-// requires requireAuth (identity) AND requireRole('academic_reviewer', 'admin') (role).
+// requires requireAuth (identity) AND requireRole('academic_reviewer', 'admin', 'super_admin') (role).
 const router = Router();
 
 router.use(requireAuth);
 
-const requireReviewerOrAdmin = requireRole("academic_reviewer", "admin");
+const requireReviewerOrAdmin = requireRole("academic_reviewer", "admin", "super_admin");
 
 const SNIPPET_MAX_LENGTH = 160;
 

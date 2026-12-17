@@ -1,10 +1,8 @@
-import QcmBuilderClient from "./QcmBuilderClient";
+import { redirect } from "next/navigation";
 
-export default async function QcmBuilderPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ mode?: string }>;
-}) {
-  const { mode } = await searchParams;
-  return <QcmBuilderClient initialMode={mode === "exam" ? "exam" : "practice"} />;
+// Standalone /qcm/builder is retired: custom sessions now live inside each
+// unlocked Pack workspace (/qcm/packs/[slug]) so pack entitlements are never
+// bypassed at the navigation layer (and are still enforced server-side).
+export default function QcmBuilderRedirectPage() {
+  redirect("/qcm");
 }

@@ -91,21 +91,56 @@ export const ACCOUNT_NAV: NavKeyEntry[] = [
  * — never in PRIMARY_NAV / SECONDARY_NAV, so non-holders see no admin
  * entries anywhere. Labels resolve via useLanguage like every other entry.
  */
-export const ADMIN_NAV: NavKeyEntry[] = [
-  { href: "/admin/users", labelKey: "admin.users", icon: "profile" },
-  { href: "/admin/packs", labelKey: "admin.packs", icon: "offers" },
-  { href: "/admin/wallet", labelKey: "admin.wallet", icon: "wallet" },
-  { href: "/admin/codes", labelKey: "admin.codes", icon: "key" },
-  { href: "/admin/faculties", labelKey: "admin.faculties", icon: "building" },
-  { href: "/admin/roles", labelKey: "admin.roles", icon: "shield" },
-  { href: "/admin/reports", labelKey: "admin.reports", icon: "flag" },
-  { href: "/admin/payouts", labelKey: "admin.payouts", icon: "payout" },
-  { href: "/admin/simulations", labelKey: "admin.simulations", icon: "simulations" },
-  { href: "/admin/limits", labelKey: "admin.limits", icon: "settings" },
-  { href: "/admin/points", labelKey: "admin.points", icon: "points" },
-  { href: "/review", labelKey: "admin.review", icon: "revision" },
-  { href: "/authoring", labelKey: "admin.authoring", icon: "notes" },
+export interface AdminNavGroup {
+  id: "sales" | "content" | "users";
+  labelKey: I18nKey;
+  items: NavKeyEntry[];
+}
+
+export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
+  {
+    id: "sales",
+    labelKey: "admin.groupSales",
+    items: [
+      { href: "/admin/packs", labelKey: "admin.packs", icon: "offers" },
+      { href: "/admin/wallet", labelKey: "admin.wallet", icon: "wallet" },
+      { href: "/admin/codes", labelKey: "admin.codes", icon: "key" },
+      { href: "/admin/payouts", labelKey: "admin.payouts", icon: "payout" },
+      { href: "/admin/points", labelKey: "admin.points", icon: "points" },
+    ],
+  },
+  {
+    id: "content",
+    labelKey: "admin.groupContent",
+    items: [
+      { href: "/admin/faculties", labelKey: "admin.faculties", icon: "building" },
+      { href: "/admin/simulations", labelKey: "admin.simulations", icon: "simulations" },
+      { href: "/review", labelKey: "admin.review", icon: "revision" },
+      { href: "/authoring", labelKey: "admin.authoring", icon: "notes" },
+    ],
+  },
+  {
+    id: "users",
+    labelKey: "admin.groupUsers",
+    items: [
+      { href: "/admin/users", labelKey: "admin.users", icon: "profile" },
+      { href: "/admin/roles", labelKey: "admin.roles", icon: "shield" },
+      { href: "/admin/reports", labelKey: "admin.reports", icon: "flag" },
+      { href: "/admin/limits", labelKey: "admin.limits", icon: "settings" },
+    ],
+  },
 ];
+
+export const ADMIN_NAV: NavKeyEntry[] = ADMIN_NAV_GROUPS.flatMap((group) => group.items);
+
+/** Groups a role-filtered admin nav list into non-empty sidebar sections. */
+export function groupAdminNav(entries: NavKeyEntry[]): AdminNavGroup[] {
+  const allowed = new Set(entries.map((e) => e.href));
+  return ADMIN_NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => allowed.has(item.href)),
+  })).filter((group) => group.items.length > 0);
+}
 // NOTE: admin.applications / admin.promos / admin.notifications / admin.jobs
 // keys stay in i18n for the pages when they are built; only entries with a
 // real page.tsx may appear here (every href below must resolve to a page).

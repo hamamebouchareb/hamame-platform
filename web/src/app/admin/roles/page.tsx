@@ -38,6 +38,8 @@ function canManageRoles(roles: string[] | undefined): boolean {
   return roles.includes("admin") || roles.includes("super_admin");
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export default function AdminRolesPage() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { t } = useLanguage();
@@ -65,6 +67,16 @@ export default function AdminRolesPage() {
   const [working, setWorking] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  // Load the selected user's current roles as soon as a valid UUID is selected or
+  // typed (GET /admin/users/:id/roles), rather than showing "—" until a mutation.
+  const isUuid = UUID_RE.test(userId);
+  const lookup = useApiResource<{
+    user: { id: string; fullName: string | null; email: string | null; roles: string[] };
+  }>(allowed && canFetch && isUuid ? `/admin/users/${userId}/roles` : null);
+  // A grant/revoke response is the freshest state; otherwise use the lookup.
+  const currentRoles: string[] | null = roles ?? lookup.data?.user.roles ?? null;
+  const displayName = pickedName ?? lookup.data?.user.fullName ?? lookup.data?.user.email ?? null;
+
   const isSelf = !!user && userId === user.id;
   const selfAdminBlocked =
     isSelf && revokeName !== null && (revokeName === "admin" || revokeName === "super_admin");
@@ -87,6 +99,7 @@ export default function AdminRolesPage() {
       });
       setRoles(res.user.roles);
       setConfirmGrant(false);
+      void lookup.refetch();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : t("auth.genericError"));
     } finally {
@@ -106,6 +119,7 @@ export default function AdminRolesPage() {
       setRoles(res.user.roles);
       setRevokeName(null);
       setConfirmRevoke(false);
+      void lookup.refetch();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : t("auth.genericError"));
     } finally {
@@ -173,12 +187,22 @@ export default function AdminRolesPage() {
 
           {userId && (
             <Card className="mt-4">
-              <p className="text-body font-medium text-text-primary">{pickedName ?? userId}</p>
+              <p className="text-body font-medium text-text-primary">{displayName ?? userId}</p>
               <p className="mt-1 font-mono text-meta text-text-tertiary">{userId}</p>
-              <p className="mt-2 text-meta text-text-secondary">
-                {t("admin.rolesCurrent")}: {roles === null ? "—" : roles.length === 0 ? "—" : roles.join(", ")}
+              <p data-current-roles className="mt-2 text-meta text-text-secondary">
+                {t("admin.rolesCurrent")}:{" "}
+                {currentRoles === null
+                  ? lookup.isLoading
+                    ? t("common.loading")
+                    : "—"
+                  : currentRoles.length === 0
+                    ? "—"
+                    : currentRoles.join(", ")}
               </p>
-              {roles === null && <p className="mt-1 text-meta text-text-tertiary">{t("admin.rolesAfterAction")}</p>}
+              {!isUuid && <p className="mt-1 text-meta text-text-tertiary">{t("admin.rolesUuidHint")}</p>}
+              {isUuid && lookup.error && currentRoles === null && (
+                <ErrorState message={lookup.error} onRetry={() => void lookup.refetch()} className="mt-2" />
+              )}
 
               <div className="mt-4 flex flex-col gap-4">
                 <Select id="admin-roles-grant" label={t("admin.rolesGrant")} value={grantName} onChange={(e) => setGrantName(e.target.value)}>
@@ -190,7 +214,7 @@ export default function AdminRolesPage() {
                   {t("admin.rolesGrantGo")}
                 </Button>
 
-                {roles !== null && roles.length > 0 && (
+                {currentRoles !== null && currentRoles.length > 0 && (
                   <Select
                     id="admin-roles-revoke"
                     label={t("admin.rolesRevoke")}
@@ -198,7 +222,7 @@ export default function AdminRolesPage() {
                     onChange={(e) => setRevokeName(e.target.value || null)}
                   >
                     <option value="">{t("admin.codesChoose")}</option>
-                    {roles.map((r) => (
+                    {currentRoles.map((r) => (
                       <option key={r} value={r}>{r}</option>
                     ))}
                   </Select>

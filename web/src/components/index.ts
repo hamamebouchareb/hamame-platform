@@ -50,3 +50,4 @@ export { LanguageToggle } from "@/components/LanguageToggle";
 export { GoogleSignInButton } from "@/components/GoogleSignInButton";
 export { NetworkStatusBanner } from "@/components/NetworkStatusBanner";
 export { RewardedQcmAdCard } from "@/components/RewardedQcmAdCard";
+export { PaginationControls } from "@/components/PaginationControls";

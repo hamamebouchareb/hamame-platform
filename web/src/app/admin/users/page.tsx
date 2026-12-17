@@ -14,6 +14,7 @@ import {
   Input,
   LoadingSkeleton,
   PageShell,
+  PaginationControls,
 } from "@/components";
 
 interface AdminUserRow {
@@ -37,7 +38,10 @@ interface AdminUserRow {
 interface AdminUsersResponse {
   total: number;
   users: AdminUserRow[];
+  pagination?: { page: number; limit: number; total: number; totalPages: number };
 }
+
+const USERS_PAGE_SIZE = 50;
 
 function formatSignupDate(iso: string, lang: UiLanguage): string {
   return new Date(iso).toLocaleString(localeFor(lang), {
@@ -72,6 +76,7 @@ export default function AdminUsersPage() {
 
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [page, setPage] = useState(1);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -80,15 +85,14 @@ export default function AdminUsersPage() {
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
-  const endpoint = isAdmin
-    ? debouncedSearch
-      ? `/admin/users?search=${encodeURIComponent(debouncedSearch)}`
-      : "/admin/users"
-    : null;
+  const query = new URLSearchParams({ page: String(page), limit: String(USERS_PAGE_SIZE) });
+  if (debouncedSearch) query.set("search", debouncedSearch);
+  const endpoint = isAdmin ? `/admin/users?${query.toString()}` : null;
 
   const usersRes = useApiResource<AdminUsersResponse>(endpoint);
   const total = usersRes.data?.total ?? 0;
   const users = usersRes.data?.users ?? [];
+  const totalPages = usersRes.data?.pagination?.totalPages ?? 1;
 
   function statusLabel(status: string): string {
     if (status === "active") return t("adminUsers.statusActive");
@@ -150,7 +154,11 @@ export default function AdminUsersPage() {
                   label={t("adminUsers.searchLabel")}
                   placeholder={t("adminUsers.searchPh")}
                   value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
+                  onChange={(e) => {
+                    setSearchInput(e.target.value);
+                    // A new search always starts from page 1.
+                    setPage(1);
+                  }}
                 />
               </div>
               <Button
@@ -295,6 +303,15 @@ export default function AdminUsersPage() {
                 </div>
               </Card>
             )}
+            {usersRes.data && totalPages > 1 ? (
+              <PaginationControls
+                idPrefix="admin-users"
+                page={page}
+                totalPages={totalPages}
+                disabled={usersRes.isLoading}
+                onPageChange={setPage}
+              />
+            ) : null}
           </section>
         </div>
       )}

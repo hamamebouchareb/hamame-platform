@@ -856,18 +856,57 @@ export default function PackCheckoutClient({
                 <label htmlFor="checkout-receipt-file" className="text-meta font-semibold text-text-primary">
                   {t("checkout.receiptUploadLabel")}
                 </label>
-                <input
-                  id="checkout-receipt-file"
-                  data-receipt-input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={(e) => void handleReceiptChange(e.target.files?.[0] ?? null)}
-                  className="text-meta text-text-secondary file:mr-3 file:rounded-pill file:border-0 file:bg-surface-2 file:px-4 file:py-2 file:text-meta file:font-semibold file:text-text-primary hover:file:bg-surface-3"
-                />
-                {receiptName ? (
-                  <p className="text-caption font-medium text-success">✓ {receiptName}</p>
+                {paymentMethods && !paymentMethods.receiptUpload ? (
+                  // Server has no receipt storage configured (POST would 503) —
+                  // same gate as /wallet. The order can still be placed without a
+                  // receipt and verified manually by an admin.
+                  <p data-receipt-unavailable className="text-meta text-text-secondary">
+                    {t("checkout.receiptUploadDisabled")}
+                  </p>
                 ) : (
-                  <p className="text-caption text-text-tertiary">{t("checkout.receiptOptionalHint")}</p>
+                  <>
+                    <input
+                      id="checkout-receipt-file"
+                      data-receipt-input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={(e) => void handleReceiptChange(e.target.files?.[0] ?? null)}
+                      className="text-meta text-text-secondary file:mr-3 file:rounded-pill file:border-0 file:bg-surface-2 file:px-4 file:py-2 file:text-meta file:font-semibold file:text-text-primary hover:file:bg-surface-3"
+                    />
+                    {receiptName && receiptBase64 ? (
+                      <div
+                        data-receipt-preview
+                        className="flex items-center gap-3 rounded-control border border-border bg-surface-2/60 p-2.5"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={receiptBase64}
+                          alt={receiptName}
+                          className="h-16 w-16 shrink-0 rounded-control border border-border object-cover"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-caption font-medium text-success">✓ {receiptName}</p>
+                          <p className="mt-0.5 text-caption text-text-tertiary">
+                            {t("checkout.receiptPreviewReady")}
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={submitBusy}
+                          onClick={() => {
+                            setReceiptName(null);
+                            setReceiptBase64(null);
+                          }}
+                        >
+                          {t("checkout.removeReceipt")}
+                        </Button>
+                      </div>
+                    ) : (
+                      <p className="text-caption text-text-tertiary">{t("checkout.receiptOptionalHint")}</p>
+                    )}
+                  </>
                 )}
                 <div className="pt-2">
                   <Button
@@ -884,9 +923,12 @@ export default function PackCheckoutClient({
             </div>
           ) : null}
 
-          {/* Tab 2: Edahabia / CIB (Chargily) */}
+          {/* Tab 2: Edahabia / CIB (Chargily Pay) */}
           {paymentTab === "online" ? (
             <Card className="flex flex-col gap-3">
+              <h3 className="font-display text-body font-semibold text-text-primary">
+                {t("checkout.tabOnline")}
+              </h3>
               {paymentMethods?.online ? (
                 <>
                   <p className="text-meta text-text-secondary">{t("wal.onlineNote")}</p>
@@ -902,7 +944,21 @@ export default function PackCheckoutClient({
                   </div>
                 </>
               ) : (
-                <p className="text-meta text-text-secondary">{t("checkout.onlineUnavailable")}</p>
+                <>
+                  <p data-online-unavailable className="text-meta text-text-secondary">
+                    {t("checkout.onlineUnavailable")}
+                  </p>
+                  <div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setPaymentTab("transfer")}
+                    >
+                      {t("checkout.switchToTransfer")}
+                    </Button>
+                  </div>
+                </>
               )}
             </Card>
           ) : null}

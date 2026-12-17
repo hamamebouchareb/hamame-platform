@@ -26,7 +26,7 @@ interface SimulationRow {
   id: string;
   title: string;
   description: string | null;
-  faculty: { id: string; name: string };
+  faculty: { id: string; name: string; rolloutStatus?: string };
   year: { id: string; label: string } | null;
   scheduledAt: string;
   endsAt: string;
@@ -35,6 +35,8 @@ interface SimulationRow {
   status: SimulationStatus;
   registeredCount: number;
 }
+
+type AdminFaculty = Pick<Faculty, "id" | "name" | "slug" | "rolloutStatus">;
 
 function canManageSimulations(roles: string[] | undefined): boolean {
   if (!roles) return false;
@@ -84,11 +86,14 @@ export default function AdminSimulationsPage() {
   const canFetch = isHydrated && !!user;
   const allowed = canManageSimulations(user?.roles);
 
+  // Admin endpoints: list every simulation/faculty regardless of rolloutStatus, so
+  // sims scheduled on `planned` faculties stay visible and manageable here (the
+  // public /simulations and /faculties hide them).
   const { data, error, isLoading, refetch } = useApiResource<{ simulations: SimulationRow[] }>(
-    canFetch && allowed ? "/simulations" : null
+    canFetch && allowed ? "/admin/simulations" : null
   );
-  const { data: facultiesData } = useApiResource<{ faculties: Faculty[] }>(
-    canFetch && allowed ? "/faculties" : null
+  const { data: facultiesData } = useApiResource<{ faculties: AdminFaculty[] }>(
+    canFetch && allowed ? "/admin/faculties" : null
   );
 
   // Create form state
@@ -110,7 +115,7 @@ export default function AdminSimulationsPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const { data: yearsData } = useApiResource<{ years: Year[] }>(
-    canFetch && allowed && facultyId ? `/faculties/${facultyId}/years` : null
+    canFetch && allowed && facultyId ? `/admin/faculties/${facultyId}/years` : null
   );
 
   const faculties = useMemo(() => facultiesData?.faculties ?? [], [facultiesData]);
@@ -255,6 +260,7 @@ export default function AdminSimulationsPage() {
                   {faculties.map((f) => (
                     <option key={f.id} value={f.id}>
                       {f.name}
+                      {f.rolloutStatus === "planned" ? ` — ${t("admin.hiddenFacultyTag")}` : ""}
                     </option>
                   ))}
                 </Select>
@@ -357,6 +363,7 @@ export default function AdminSimulationsPage() {
 
                   <p className="mt-2 text-meta text-text-secondary">
                     {sim.faculty.name}
+                    {sim.faculty.rolloutStatus === "planned" ? ` (${t("admin.hiddenFacultyTag")})` : ""}
                     {sim.year ? ` — ${sim.year.label}` : ""} · {formatWhen(sim.scheduledAt, lang)}
                   </p>
                   <p className="mt-1 text-caption text-text-tertiary">
