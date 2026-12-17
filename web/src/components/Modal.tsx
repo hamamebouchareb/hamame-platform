@@ -34,6 +34,15 @@ export function Modal({ open, onClose, title, children, footer, className }: Mod
     };
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") onClose();
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (
@@ -50,11 +59,11 @@ export function Modal({ open, onClose, title, children, footer, className }: Mod
         aria-labelledby="hamame-dialog-title"
         tabIndex={-1}
         className={cx(
-          "hamame-dialog-enter w-full max-w-sm rounded-card-lg border border-border bg-surface-2 p-card-padding shadow-card-lg focus:outline-none",
+          "hamame-dialog-enter flex max-h-[calc(100dvh-2rem)] w-full max-w-sm flex-col overflow-hidden rounded-card-lg border border-border bg-surface-2 p-card-padding shadow-card-lg focus:outline-none",
           className
         )}
       >
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex shrink-0 items-start justify-between gap-3">
           <h2 id="hamame-dialog-title" className="font-display text-h2 font-semibold text-text-primary">
             {title}
           </h2>
@@ -69,8 +78,10 @@ export function Modal({ open, onClose, title, children, footer, className }: Mod
             </svg>
           </button>
         </div>
-        <div className="mt-3 text-body text-text-secondary">{children}</div>
-        {footer ? <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-end">{footer}</div> : null}
+        <div className="mt-3 min-h-0 flex-1 overflow-y-auto overscroll-contain text-body text-text-secondary">
+          {children}
+        </div>
+        {footer ? <div className="mt-5 flex shrink-0 flex-col gap-2 sm:flex-row sm:justify-end">{footer}</div> : null}
       </div>
     </div>
   );

@@ -408,7 +408,7 @@ export default function PackCheckoutClient({
     >
       {/* 3-Step Stepper Header */}
       <nav aria-label="Checkout steps" className="mt-section-gap" data-checkout-stepper>
-        <ol className="grid grid-cols-3 gap-2 rounded-card border border-border bg-surface-1 p-2">
+        <ol className="grid grid-cols-3 gap-1 rounded-card border border-border bg-surface-1 p-1.5 sm:gap-2 sm:p-2">
           {([1, 2, 3] as const).map((s) => {
             const active = step === s;
             const done = step > s;
@@ -420,7 +420,7 @@ export default function PackCheckoutClient({
                 data-step-indicator={s}
                 aria-current={active ? "step" : undefined}
                 className={cx(
-                  "flex min-h-touch-target items-center justify-center rounded-pill px-3 text-center text-meta font-semibold transition",
+                  "flex min-h-touch-target items-center justify-center rounded-pill px-1.5 text-center text-caption font-semibold leading-tight transition sm:px-3 sm:text-meta",
                   active
                     ? "bg-accent-primary text-on-accent shadow-sm"
                     : done

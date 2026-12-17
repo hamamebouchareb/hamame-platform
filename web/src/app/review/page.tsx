@@ -110,7 +110,7 @@ export default function ReviewPage() {
 
   if (!isHydrated || !user) {
     return (
-      <main className="flex min-h-screen items-center justify-center px-card-padding">
+      <main className="flex min-h-dvh items-center justify-center px-card-padding">
         <p className="text-meta text-text-secondary">{t("common.loadingMore")}</p>
       </main>
     );

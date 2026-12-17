@@ -100,6 +100,8 @@ export function AppHeader({
   // focus cannot leak into the page content behind it.
   useEffect(() => {
     if (!drawerOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         setDrawerOpen(false);
@@ -132,6 +134,7 @@ export function AppHeader({
       drawerRef.current?.querySelector<HTMLElement>("a[href], button")?.focus();
     });
     return () => {
+      document.body.style.overflow = previousOverflow;
       document.removeEventListener("keydown", onKeyDown);
       cancelAnimationFrame(raf);
     };
@@ -140,8 +143,8 @@ export function AppHeader({
   return (
     <>
     <header className="sticky top-0 z-20 border-b border-border bg-surface-1/95 backdrop-blur">
-      <div className="flex w-full items-center justify-between gap-1.5 px-3 py-2.5 sm:px-card-padding lg:gap-3">
-        <div className="flex min-w-0 items-center gap-1 lg:hidden">
+      <div className="flex w-full items-center justify-between gap-1 px-2.5 py-2.5 sm:gap-1.5 sm:px-card-padding lg:gap-3">
+        <div className="flex min-w-0 items-center gap-0.5 sm:gap-1 lg:hidden">
           <BrandLockup href={brandHref} size={28} />
           {resolvedNav.length > 0 ? (
             <button
@@ -164,7 +167,7 @@ export function AppHeader({
           <div className="hidden min-w-0 flex-1 md:block" />
         )}
 
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-0 sm:gap-0.5">
           {resolvedNav.length > 0 ? (
             <button
               type="button"
@@ -177,7 +180,11 @@ export function AppHeader({
             </button>
           ) : null}
           <AskHamameButton />
-          {resolvedNav.length > 0 ? <NotesDrawerButton /> : null}
+          {resolvedNav.length > 0 ? (
+            <div className="hidden sm:block">
+              <NotesDrawerButton />
+            </div>
+          ) : null}
           {resolvedNav.length > 0 ? (
             <div className="hidden sm:block">
               <MessengerDock userId={user.id} />
@@ -204,8 +211,8 @@ export function AppHeader({
           role="navigation"
           aria-label={t("nav.mobileAria")}
           className={cx(
-            "border-t border-border bg-surface-1 px-card-padding lg:hidden",
-            drawerOpen ? "block pb-4" : "hidden"
+            "max-h-[calc(100dvh-3.75rem)] overflow-y-auto overscroll-contain border-t border-border bg-surface-1 px-card-padding lg:hidden",
+            drawerOpen ? "block pb-[calc(5.5rem+env(safe-area-inset-bottom))]" : "hidden"
           )}
         >
           <nav className="flex flex-col gap-1 pt-2">
@@ -284,6 +291,14 @@ export function AppHeader({
               </div>
             ) : null}
             <div className="mt-2 border-t border-border pt-2 sm:hidden">
+              <Link
+                href="/notes"
+                onClick={() => setDrawerOpen(false)}
+                className="inline-flex min-h-touch-target w-full items-center gap-3 rounded-control px-3 text-meta font-medium text-text-secondary transition hover:bg-surface-2 hover:text-text-primary"
+              >
+                <Icon name="notes" size={18} />
+                <span>{t("notes.openDrawer")}</span>
+              </Link>
               <button
                 type="button"
                 onClick={() => setTheme(THEME_CYCLE[theme].next)}

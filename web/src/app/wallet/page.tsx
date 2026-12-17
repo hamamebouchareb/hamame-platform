@@ -443,7 +443,7 @@ function WalletContent() {
                     aria-selected={activeTab === item.id}
                     onClick={() => setTab(item.id)}
                     className={cx(
-                      "min-h-touch-target rounded-control px-2 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                      "min-h-touch-target rounded-control px-1.5 text-caption font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:px-3 sm:text-meta",
                       activeTab === item.id ? "bg-surface-1 text-text-primary shadow-card" : "text-text-secondary hover:text-text-primary"
                     )}
                   >
@@ -753,7 +753,7 @@ export default function WalletPage() {
   return (
     <Suspense
       fallback={
-        <main className="flex min-h-screen items-center justify-center px-card-padding">
+        <main className="flex min-h-dvh items-center justify-center px-card-padding">
           <LoadingSkeleton className="h-8 w-48" ariaLabel={t("common.loading")} />
         </main>
       }
