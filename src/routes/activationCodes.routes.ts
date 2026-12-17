@@ -9,6 +9,7 @@ import { requireRole } from "../middleware/requireRole";
 import { limitWalletActions } from "../middleware/rateLimit";
 import { ApiError } from "../lib/errors";
 import { normalizeYearScope } from "../lib/pack-scope";
+import { ACTIVATION_GRANT_DAYS, redeemActivationCodeGrantTx } from "../lib/pack-orders";
 import { prisma } from "../lib/prisma";
 import { createNotificationBestEffort } from "./notifications.routes";
 
@@ -24,12 +25,10 @@ import { createNotificationBestEffort } from "./notifications.routes";
 //
 // Grant duration: the PRD fixes no per-code duration, so redemption grants a
 // fixed 30-day premium period (one monthly billing period — the premium plan's
-// billingPeriod). Change ACTIVATION_GRANT_DAYS here if pricing later needs it.
+// billingPeriod). ACTIVATION_GRANT_DAYS lives in lib/pack-orders.ts.
 
 // Sequential awaits throughout — Supabase session pooler concurrency limit
 // (see HAMAME_MASTER_HANDOFF.md Section 1).
-
-const ACTIVATION_GRANT_DAYS = 30;
 
 const router = Router();
 router.use(requireAuth);
@@ -38,12 +37,6 @@ router.use(requireAuth);
 // casing works via the same normalization the admin issue path applies.
 function normalizeCode(code: string): string {
   return code.trim().toUpperCase();
-}
-
-function addDays(date: Date, days: number): Date {
-  const result = new Date(date);
-  result.setDate(result.getDate() + days);
-  return result;
 }
 
 function serializeDecimal(value: { toNumber: () => number } | null): number | null {
@@ -105,103 +98,21 @@ async function redeemActivationCode(req: Request, res: Response, next: NextFunct
       throw new ApiError(500, "ACTIVATION_PLAN_MISSING", "No active premium plan is configured.");
     }
 
-    const { subscription, payment } = await prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`subscription:${userId}`}))`;
-
-      const profile = await tx.user.findUnique({ where: { id: userId }, select: { yearId: true } });
-      const activeSubscription = await tx.subscription.findFirst({
-        where: { userId, status: "active" },
-        orderBy: { currentPeriodEnd: "desc" },
-        include: { plan: { select: { priceDzd: true } } },
-      });
-
-      const runningPaid =
-        activeSubscription !== null &&
-        activeSubscription.plan.priceDzd !== null &&
-        activeSubscription.plan.priceDzd.toNumber() > 0 &&
-        activeSubscription.currentPeriodEnd > now;
-      if (runningPaid) {
-        const runningYearId = activeSubscription.yearId ?? profile?.yearId ?? null;
-        if (runningYearId !== null && runningYearId !== activationCode.yearId) {
-          throw new ApiError(409, "PREMIUM_OTHER_YEAR", "Your current Premium covers another year. Wait until it ends.", {
-            yearId: runningYearId,
-            currentPeriodEnd: activeSubscription.currentPeriodEnd.toISOString(),
-          });
-        }
-      }
-
-      // Atomic claim — must be the first write so a lost race aborts everything below.
-      const claimed = await tx.activationCode.updateMany({
-        where: { id: activationCode.id, status: "active" },
-        data: { status: "redeemed", redeemedBy: userId, redeemedAt: now },
-      });
-      if (claimed.count !== 1) {
-        throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "This code has already been redeemed.");
-      }
-
-      // Extend from max(currentPeriodEnd, now) — same stacking rule as promo-code
-      // redemption: a healthy future expiry extends from itself; a stale
-      // still-'active' row still gets a full period instead of a negative one.
-      // When the active row is NOT on the premium plan (e.g. a free-plan row),
-      // switch it onto the premium plan as well — extending the date alone
-      // would leave the user on the wrong plan with Premium never granted.
-      let subscriptionResult;
-      if (activeSubscription) {
-        // A free-plan row's currentPeriodEnd is ~100 years out; only a running
-        // Premium period is extended from.
-        const base =
-          activeSubscription.planId === premiumPlan.id && activeSubscription.currentPeriodEnd > now
-            ? activeSubscription.currentPeriodEnd
-            : now;
-        subscriptionResult = await tx.subscription.update({
-          where: { id: activeSubscription.id },
-          data: {
-            ...(activeSubscription.planId !== premiumPlan.id ? { planId: premiumPlan.id } : {}),
-            currentPeriodEnd: addDays(base, ACTIVATION_GRANT_DAYS),
-            facultyId: activationCode.facultyId,
-            yearId: activationCode.yearId,
-            autoRenew: false,
-            cancelledAt: null,
-          },
-          include: { plan: true },
-        });
-      } else {
-        subscriptionResult = await tx.subscription.create({
-          data: {
-            userId,
-            planId: premiumPlan.id,
-            status: "active",
-            startedAt: now,
-            currentPeriodEnd: addDays(now, ACTIVATION_GRANT_DAYS),
-            autoRenew: false,
-            cancelledAt: null,
-            facultyId: activationCode.facultyId,
-            yearId: activationCode.yearId,
-          },
-          include: { plan: true },
-        });
-      }
-
-      // BR-18/NFR-10: the redemption is logged alongside the payment record it
-      // corresponds to. The money moved off-platform, so the in-system record is a
-      // zero-amount succeeded manual_assisted payment on the granted subscription.
-      const createdPayment = await tx.payment.create({
-        data: {
-          subscriptionId: subscriptionResult.id,
-          amountDzd: 0,
-          method: "manual_assisted",
-          status: "succeeded",
-        },
-      });
-
-      await tx.activationCode.update({
-        where: { id: activationCode.id },
-        data: { paymentId: createdPayment.id },
-      });
-
-      return { subscription: subscriptionResult, payment: createdPayment };
+    // Multi-pack: a code for an owned pack extends it; a code for another
+    // (faculty, year) activates alongside the running packs, never replacing them.
+    const { subscription, payment } = await prisma.$transaction(
+      (tx) =>
+        redeemActivationCodeGrantTx(tx, {
+          userId,
+          activationCodeId: activationCode.id,
+          facultyId: activationCode.facultyId,
+          yearId: activationCode.yearId,
+          premiumPlanId: premiumPlan.id,
+          now,
+        }),
       // Explicit budget (same P2034-under-latency class as submit/redeem).
-    }, { maxWait: 10000, timeout: 20000 });
+      { maxWait: 10000, timeout: 20000 }
+    );
 
     // Billing notification for the redeemer (best-effort, never fails redemption).
     await createNotificationBestEffort({

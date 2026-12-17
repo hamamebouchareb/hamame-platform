@@ -1605,6 +1605,7 @@ async function confirmPackOrder(req: Request, res: Response, next: NextFunction)
           orderId: order.id,
           deciderId: null,
           decisionNote: "Paid via Chargily (Edahabia/CIB)",
+          paymentCaptured: true,
         });
         return res.status(200).json({ order: result.order });
       }

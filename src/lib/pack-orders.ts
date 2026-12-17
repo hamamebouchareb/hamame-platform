@@ -38,6 +38,39 @@ export async function grantStrictPackSubscriptionTx(
     now: Date;
   }
 ) {
+  const subscription = await upsertStrictPackSubscriptionTx(tx, {
+    ...opts,
+    computeEnd: (base) => computeDurationEndDate(base, opts.duration),
+  });
+
+  await tx.payment.create({
+    data: {
+      subscriptionId: subscription.id,
+      amountDzd: opts.amountDzd,
+      method: opts.method,
+      status: "succeeded",
+      externalRef: opts.externalRef,
+    },
+  });
+
+  return subscription;
+}
+
+/**
+ * Multi-pack subscription upsert (no payment row). `computeEnd` receives the running
+ * same-pack end date when extending, otherwise `now`.
+ */
+export async function upsertStrictPackSubscriptionTx(
+  tx: TxClient,
+  opts: {
+    userId: string;
+    premiumPlanId: string;
+    facultyId: string;
+    yearId: string;
+    now: Date;
+    computeEnd: (base: Date) => Date;
+  }
+) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`subscription:${opts.userId}`}))`;
 
   const activeSubs = await tx.subscription.findMany({
@@ -60,7 +93,7 @@ export async function grantStrictPackSubscriptionTx(
   const isRunningSamePack = samePack !== undefined && isLivePaid(samePack);
 
   const baseDate = isRunningSamePack ? samePack!.currentPeriodEnd : opts.now;
-  const currentPeriodEnd = computeDurationEndDate(baseDate, opts.duration);
+  const currentPeriodEnd = opts.computeEnd(baseDate);
 
   const scope = {
     planId: opts.premiumPlanId,
@@ -88,17 +121,66 @@ export async function grantStrictPackSubscriptionTx(
         },
       });
 
-  await tx.payment.create({
+  return subscription;
+}
+
+export const ACTIVATION_GRANT_DAYS = 30;
+
+/**
+ * Transaction body of POST /api/activation-codes/redeem: claims the code atomically,
+ * then grants ACTIVATION_GRANT_DAYS on the code's (faculty, year) pack alongside any
+ * other active packs (same multi-pack rule as pack orders).
+ */
+export async function redeemActivationCodeGrantTx(
+  tx: TxClient,
+  opts: {
+    userId: string;
+    activationCodeId: string;
+    facultyId: string;
+    yearId: string;
+    premiumPlanId: string;
+    now: Date;
+  }
+) {
+  // Atomic claim — must be the first write so a lost race aborts everything below.
+  const claimed = await tx.activationCode.updateMany({
+    where: { id: opts.activationCodeId, status: "active" },
+    data: { status: "redeemed", redeemedBy: opts.userId, redeemedAt: opts.now },
+  });
+  if (claimed.count !== 1) {
+    throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "This code has already been redeemed.");
+  }
+
+  const granted = await upsertStrictPackSubscriptionTx(tx, {
+    userId: opts.userId,
+    premiumPlanId: opts.premiumPlanId,
+    facultyId: opts.facultyId,
+    yearId: opts.yearId,
+    now: opts.now,
+    computeEnd: (base) => addDays(base, ACTIVATION_GRANT_DAYS),
+  });
+
+  // BR-18/NFR-10: the money moved off-platform, so the in-system record is a
+  // zero-amount succeeded manual_assisted payment on the granted subscription.
+  const payment = await tx.payment.create({
     data: {
-      subscriptionId: subscription.id,
-      amountDzd: opts.amountDzd,
-      method: opts.method,
+      subscriptionId: granted.id,
+      amountDzd: 0,
+      method: "manual_assisted",
       status: "succeeded",
-      externalRef: opts.externalRef,
     },
   });
 
-  return subscription;
+  await tx.activationCode.update({
+    where: { id: opts.activationCodeId },
+    data: { paymentId: payment.id },
+  });
+
+  const subscription = await tx.subscription.findUniqueOrThrow({
+    where: { id: granted.id },
+    include: { plan: true },
+  });
+  return { subscription, payment };
 }
 
 const CHARGILY_TERMINAL_FAILURE_STATUSES: ReadonlySet<ChargilyCheckoutStatus> = new Set([
@@ -139,13 +221,21 @@ export async function approvePackOrder(
     orderId: string;
     deciderId: string | null;
     decisionNote?: string | null;
-  }
+    /**
+     * Set ONLY when Chargily has confirmed the checkout as `paid`. An exhausted promo
+     * cap then no longer blocks approval of an online order the student already paid.
+     */
+    paymentCaptured?: boolean;
+  },
+  deps: { notify?: typeof createNotificationBestEffort } = {}
 ) {
+  const notify = deps.notify ?? createNotificationBestEffort;
   const existing = await prisma.packOrder.findUnique({
     where: { id: opts.orderId },
     include: {
       faculty: { select: { id: true, name: true, slug: true } },
       year: { select: { id: true, label: true } },
+      promoCode: { select: { code: true } },
     },
   });
   if (!existing) {
@@ -226,7 +316,12 @@ export async function approvePackOrder(
           },
           data: { usedCount: { increment: 1 } },
         });
-        if (claimedPromo.count !== 1) {
+        const paidOnline = opts.paymentCaptured === true && existing.paymentMethod === "edahabia_cib";
+        if (claimedPromo.count !== 1 && paidOnline) {
+          console.warn(
+            `[pack-orders] promo maxUses reached after Chargily payment was captured; approving anyway (order=${existing.id}, promoCode=${existing.promoCode?.code ?? existing.promoCodeId})`
+          );
+        } else if (claimedPromo.count !== 1) {
           throw new ApiError(
             409,
             "PROMO_CODE_EXHAUSTED",
@@ -317,7 +412,7 @@ export async function approvePackOrder(
 
   // Best-effort notifications (outside transaction)
   for (const granted of txResult.grantedSubscriptions) {
-    await createNotificationBestEffort({
+    await notify({
       userId: granted.userId,
       category: "prix",
       title: "Pack activé !",
@@ -325,7 +420,7 @@ export async function approvePackOrder(
     });
   }
   if (txResult.referrerRewarded && existing.referralUserId) {
-    await createNotificationBestEffort({
+    await notify({
       userId: existing.referralUserId,
       category: "prix",
       title: "Récompense de parrainage créditée !",

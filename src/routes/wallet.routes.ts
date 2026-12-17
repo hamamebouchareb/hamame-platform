@@ -220,6 +220,7 @@ async function chargilyWebhook(req: Request, res: Response, next: NextFunction) 
               orderId: packOrder.id,
               deciderId: null,
               decisionNote: "Paid via Chargily webhook (Edahabia/CIB)",
+              paymentCaptured: true,
             });
           } else {
             await rejectFailedChargilyPackOrder(prisma, packOrder.id, checkout.status);
