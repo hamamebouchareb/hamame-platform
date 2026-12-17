@@ -233,21 +233,14 @@ export function PackCard({
           </>
         ) : null}
 
-        {/* Two clear action buttons on the front of the card */}
-        <div className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <Link
-            href={detailHref}
-            data-pack-details-btn
-            className="inline-flex min-h-touch-target items-center justify-center rounded-pill border border-border bg-surface-2 px-3.5 text-meta font-semibold text-text-primary transition hover:border-border-strong hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-          >
-            {t("packs.viewDetails")}
-          </Link>
+        {/* Single primary CTA: unlocked -> Accéder au pack, locked -> Acheter directly */}
+        <div className="mt-3.5">
           {isUnlocked ? (
             <Link
               href={detailHref}
               data-pack-access-btn
               className={cx(
-                "inline-flex min-h-touch-target items-center justify-center gap-1 rounded-pill px-3.5 text-meta font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                "inline-flex min-h-touch-target w-full items-center justify-center gap-1 rounded-pill px-4 text-meta font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                 isFree ? "bg-success" : tone === "secondary" ? "bg-accent-secondary" : "bg-accent-qcm"
               )}
             >
@@ -257,7 +250,7 @@ export function PackCard({
             <Link
               href={buyHref}
               data-pack-buy-btn
-              className="inline-flex min-h-touch-target items-center justify-center gap-1 rounded-pill bg-accent-primary px-3.5 text-meta font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+              className="inline-flex min-h-touch-target w-full items-center justify-center gap-1 rounded-pill bg-accent-primary px-4 text-meta font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               {t("packs.buyPack")}
             </Link>

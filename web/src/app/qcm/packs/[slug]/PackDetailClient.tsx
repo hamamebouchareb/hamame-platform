@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
-import type { I18nKey } from "@/lib/i18n";
+import { localeFor, type I18nKey } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
@@ -160,7 +160,7 @@ export default function PackDetailClient({
   const router = useRouter();
   const { logout } = useAuth();
   const { user, isHydrated } = useRequireAuth();
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
 
   const [packView, setPackView] = useState<"modules" | "custom">("modules");
   const [resTab, setResTab] = useState<ResidanatTab>(initialResTab);
@@ -324,15 +324,27 @@ export default function PackDetailClient({
 
   const access = entitlements.data?.access;
   const packAccess = entitlements.data?.premium?.packAccess ?? null;
+  // Decoupled from dailyQuestions.isUnlimited: only admin/super_admin or full-pro
+  // bypass pack locking.
   const isUnrestricted = Boolean(
-    entitlements.data?.dailyQuestions.isUnlimited === true ||
-      entitlements.data?.premium?.unrestricted === true ||
-      access?.isFullPro === true
+    entitlements.data?.premium?.unrestricted === true || access?.isFullPro === true
   );
 
   const isPackFree = Boolean(pack && (pack.access === "free" || pack.isFree));
   const isPackLocked = Boolean(!isUnrestricted && pack && pack.access === "locked");
   const lockedCollege = !isUnrestricted ? (pack?.lockedToSittingFaculty ?? null) : null;
+  // Multi-faculty filter chips are ONLY shown on explicitly national multi-faculty packs,
+  // never on faculty-specific packs or Externat packs with a selected faculty.
+  const isNationalMultiFacultyPack = Boolean(
+    pack && (pack.packKey === "annales-national" || pack.packKey === "residanat-national")
+  );
+  const canPickSittingFaculties = Boolean(
+    isNationalMultiFacultyPack &&
+      !lockedCollege &&
+      (isPackFree || isUnrestricted) &&
+      pack &&
+      pack.bySittingFaculty.length > 0
+  );
 
   // Enforce lockedCollege in state whenever the backend locks this unlocked Premium pack to one college.
   /* eslint-disable react-hooks/set-state-in-effect */
@@ -380,43 +392,10 @@ export default function PackDetailClient({
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const activeExtraFiltersCount =
-    (lockedCollege ? 0 : sittingFaculties.length) +
+    (canPickSittingFaculties ? sittingFaculties.length : 0) +
     periods.length +
     (examYears.length > 0 ? 1 : 0) +
     (questionTypes.length !== 2 || !questionTypes.includes("QCS") || !questionTypes.includes("QCM") ? 1 : 0);
-
-  // Determine whether "Ma faculté" toggle is currently active for this pack + tab
-  const isMyFacultyActive = useMemo(() => {
-    if (!myFaculty || !pack) return false;
-    if (pack.kind === "externat") {
-      return sittingFaculties.length === 1 && sittingFaculties[0] === myFaculty.sittingFaculty;
-    }
-    if (pack.kind === "residanat" && resTab === "externat_program") {
-      if (sittingFaculties.length > 0) {
-        return sittingFaculties.length === 1 && sittingFaculties[0] === myFaculty.sittingFaculty;
-      }
-      return isFacultyResidanatPack && !expandedAllFaculties && pack.facultySlug === myFaculty.slug;
-    }
-    return pack.facultySlug === myFaculty.slug;
-  }, [myFaculty, pack, resTab, sittingFaculties, isFacultyResidanatPack, expandedAllFaculties]);
-
-  function handleScopeToggle(targetScope: "mine" | "all") {
-    if (!myFaculty || !pack) return;
-    if (pack.kind === "externat" || (pack.kind === "residanat" && resTab === "externat_program")) {
-      setExpandedAllFaculties(targetScope === "all");
-      setSittingFaculties(targetScope === "mine" ? [myFaculty.sittingFaculty] : []);
-      return;
-    }
-    if (pack.kind === "residanat") {
-      const nextKey = targetScope === "mine" ? `residanat-${myFaculty.slug}` : "residanat-national";
-      if (nextKey !== packKey) router.push(`/qcm/packs/${nextKey}`);
-      return;
-    }
-    if (pack.kind === "annales") {
-      const nextKey = targetScope === "mine" ? `annales-${myFaculty.slug}` : "annales-national";
-      if (nextKey !== packKey) router.push(`/qcm/packs/${nextKey}`);
-    }
-  }
 
   const filteredModules = useMemo(
     () => (pack ? filterModuleList(pack.modules, search) : []),
@@ -782,44 +761,104 @@ export default function PackDetailClient({
       back={{ href: "/qcm", label: t("packs.backToPacks") }}
       title={packTitle || t("qcm.tabPacks")}
     >
-      {() => (
-        <>
-          {/* LOCK BANNER for locked Premium packs (ZERO 20 Q/day backdoor) */}
-          {isPackLocked ? (
+      {() => {
+        if (packRes.isLoading && !pack) {
+          return (
+            <div className="mt-section-gap flex flex-col gap-3" aria-busy="true">
+              <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
+              <LoadingSkeleton className="h-24 w-full rounded-card" />
+              <LoadingSkeleton className="h-24 w-full rounded-card" />
+            </div>
+          );
+        }
+
+        if (packRes.error) {
+          return (
+            <ErrorState className="mt-section-gap" message={packRes.error} onRetry={packRes.refetch} />
+          );
+        }
+
+        if (!pack) return null;
+
+        // Direct-URL paywall for locked Premium packs: never render the study
+        // workspace, modules launcher, filters, or Session personnalisée.
+        if (isPackLocked) {
+          const fmt = (n: number) => new Intl.NumberFormat(localeFor(lang)).format(n);
+          const startingPriceDzd =
+            pack.pricing?.startingPriceDzd ?? (pack.kind === "residanat" ? 700 : 500);
+          return (
             <Card
               data-pack-lock-banner
-              className="mt-section-gap border-accent-qcm/40 bg-accent-qcm/5"
+              className="mt-section-gap flex flex-col gap-5 border-accent-qcm/40 bg-accent-qcm/5"
             >
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <h2 className="font-display text-body font-semibold text-text-primary">
-                    🔒 {t("packs.lockedPackTitle")}
-                  </h2>
-                  <p className="mt-1 text-meta text-text-secondary">
-                    {packAccessLabel
-                      ? t("packs.lockedOtherSubDesc", { scope: packAccessLabel })
-                      : t("packs.lockedFreeDesc")}
+              <div>
+                <span className="inline-flex rounded-pill border border-accent-qcm/40 bg-accent-qcm/15 px-3 py-1 text-caption font-semibold text-accent-soft">
+                  🔒 {t("packs.lockedPackTitle")}
+                </span>
+                <h2 className="mt-3 font-display text-h2 font-semibold text-text-primary">
+                  {packTitle}
+                </h2>
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-meta text-text-secondary tabular-nums">
+                  <span className="rounded-pill bg-surface-2 px-2.5 py-0.5 font-semibold text-text-primary">
+                    {t("packs.totalQcm", { count: pack.totalQuestions.toLocaleString() })}
+                  </span>
+                  <span aria-hidden>·</span>
+                  <span>
+                    {t(
+                      pack.kind === "residanat" || pack.kind === "annales"
+                        ? "packs.specialtiesCount"
+                        : "packs.modulesCount",
+                      { count: pack.modules.length }
+                    )}
+                  </span>
+                </div>
+                <p className="mt-3 text-meta text-text-secondary">
+                  {packAccessLabel
+                    ? t("packs.lockedOtherSubDesc", { scope: packAccessLabel })
+                    : t("packs.lockedFreeDesc")}
+                </p>
+              </div>
+
+              <div className="rounded-control border border-border bg-surface-1 px-4 py-3">
+                <p className="font-display text-h3 font-bold text-text-primary tabular-nums">
+                  {t("packs.fromPricePerMonth", { price: fmt(startingPriceDzd) })}
+                </p>
+                {pack.pricing?.durations ? (
+                  <p className="mt-1 text-caption text-text-secondary tabular-nums">
+                    1 mois : {fmt(pack.pricing.durations["1m"].finalDzd)} DA · 3 mois :{" "}
+                    {fmt(pack.pricing.durations["3m"].finalDzd)} DA · 1 an :{" "}
+                    {fmt(pack.pricing.durations["1y"].finalDzd)} DA
                   </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Link
-                    href={upgradeHref}
-                    data-pack-detail-buy-cta
-                    className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill bg-accent-qcm px-5 text-meta font-semibold text-white transition hover:opacity-95"
-                  >
-                    {t("packs.buyPack")}
-                  </Link>
-                  <Link
-                    href="/qcm/packs/annales-national"
-                    className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-text-primary transition hover:bg-surface-2"
-                  >
-                    {t("rb.tryFreeAnnalesCta")}
-                  </Link>
-                </div>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  href={upgradeHref}
+                  data-pack-detail-buy-cta
+                  className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill bg-accent-primary px-6 text-body font-semibold text-on-accent transition hover:brightness-110"
+                >
+                  {t("packs.buyPack")}
+                </Link>
+                <Link
+                  href="/qcm"
+                  className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-text-primary transition hover:bg-surface-2"
+                >
+                  {t("packs.backToPacks")}
+                </Link>
+                <Link
+                  href="/qcm/packs/annales-national"
+                  className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-text-secondary transition hover:bg-surface-2 hover:text-text-primary"
+                >
+                  {t("rb.tryFreeAnnalesCta")}
+                </Link>
               </div>
             </Card>
-          ) : null}
+          );
+        }
 
+        return (
+        <>
           {/* SUPER RÉSIDANAT 2-TAB SWITCHER */}
           {isResidanatPack ? (
             <div
@@ -868,63 +907,17 @@ export default function PackDetailClient({
             </div>
           ) : null}
 
-          {/* FACULTY SCOPE: Static locked badge on unlocked Premium packs; switcher ONLY on Free packs or Admins */}
-          {pack && lockedCollege ? (
+          {/* FACULTY SCOPE: Static locked badge on unlocked Premium packs */}
+          {lockedCollege ? (
             <div
               data-locked-college-badge
               className="mt-3 inline-flex min-h-touch-target items-center gap-2 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-3.5 text-meta font-semibold text-accent-soft"
             >
               <span>{t("packs.includedFacultyBadge", { faculty: lockedCollege })}</span>
             </div>
-          ) : myFaculty && pack && (isPackFree || isUnrestricted) ? (
-            <div
-              role="group"
-              aria-label={t("packs.scopeToggleAria")}
-              className="mt-3 inline-flex max-w-full flex-wrap items-center gap-1 rounded-pill border border-border bg-surface-2 p-1"
-            >
-              <button
-                type="button"
-                aria-pressed={isMyFacultyActive}
-                onClick={() => handleScopeToggle("mine")}
-                className={cx(
-                  "min-h-touch-target rounded-pill px-3.5 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                  isMyFacultyActive
-                    ? "bg-accent-qcm text-white"
-                    : "text-text-secondary hover:text-text-primary"
-                )}
-              >
-                {t("packs.scopeMyFaculty", { faculty: myFaculty.shortName })}
-              </button>
-              <button
-                type="button"
-                aria-pressed={!isMyFacultyActive}
-                onClick={() => handleScopeToggle("all")}
-                className={cx(
-                  "min-h-touch-target rounded-pill px-3.5 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                  !isMyFacultyActive
-                    ? "bg-accent-qcm text-white"
-                    : "text-text-secondary hover:text-text-primary"
-                )}
-              >
-                {t("packs.scopeAllFaculties")}
-              </button>
-            </div>
           ) : null}
 
-          {packRes.isLoading && !pack ? (
-            <div className="mt-section-gap flex flex-col gap-3" aria-busy="true">
-              <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
-              <LoadingSkeleton className="h-24 w-full rounded-card" />
-              <LoadingSkeleton className="h-24 w-full rounded-card" />
-            </div>
-          ) : null}
-
-          {packRes.error ? (
-            <ErrorState className="mt-section-gap" message={packRes.error} onRetry={packRes.refetch} />
-          ) : null}
-
-          {pack ? (
-            <div className="mt-4 flex flex-col gap-4">
+          <div className="mt-4 flex flex-col gap-4">
               {/* PACK WORKSPACE VIEW SWITCHER: Modules & Cours | Session personnalisée */}
               <div
                 role="tablist"
@@ -1232,7 +1225,7 @@ export default function PackDetailClient({
                         </div>
                       </fieldset>
 
-                      {!lockedCollege && (isPackFree || isUnrestricted) && pack.bySittingFaculty.length > 0 ? (
+                      {canPickSittingFaculties ? (
                         <fieldset className="border-t border-border pt-3">
                           <legend className="mb-2 text-meta font-medium text-text-secondary">
                             {t("rb.sittingFacultyLabel")}
@@ -1664,7 +1657,7 @@ export default function PackDetailClient({
                           {t("packs.includedFacultyBadge", { faculty: lockedCollege })}
                         </span>
                       </div>
-                    ) : !lockedCollege && (isPackFree || isUnrestricted) && pack.bySittingFaculty.length > 0 ? (
+                    ) : canPickSittingFaculties ? (
                       <fieldset>
                         <legend className="mb-2 text-meta font-medium text-text-secondary">
                           {t("rb.sittingFacultyLabel")}
@@ -1905,9 +1898,9 @@ export default function PackDetailClient({
                 </>
               )}
             </div>
-          ) : null}
         </>
-      )}
+        );
+      }}
     </PageShell>
   );
 }

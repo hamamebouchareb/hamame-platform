@@ -1,11 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
-import { cx } from "@/lib/cx";
 import {
   Button,
   Card,
@@ -18,9 +18,6 @@ import {
 import { Input } from "@/components/Field";
 
 interface PlanFeatures {
-  dailyQuestionLimit?: number;
-  unlimitedFreeAccess?: boolean;
-  residanatAllFaculties?: boolean;
   aiCredits?: { dailyAllowance: number; monthlyAllowance: number };
   [key: string]: unknown;
 }
@@ -58,22 +55,6 @@ function canManageLimits(roles: string[] | undefined): boolean {
   return roles.includes("admin") || roles.includes("super_admin");
 }
 
-function StatusPill({ active }: { active: boolean }) {
-  const { t } = useLanguage();
-  return (
-    <span
-      className={cx(
-        "rounded-pill border px-2.5 py-0.5 text-caption font-semibold",
-        active
-          ? "border-success/50 bg-success/10 text-success"
-          : "border-border bg-surface-2 text-text-secondary"
-      )}
-    >
-      {active ? t("admin.limOn") : t("admin.limOff")}
-    </span>
-  );
-}
-
 export default function AdminLimitsPage() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { t } = useLanguage();
@@ -93,20 +74,14 @@ export default function AdminLimitsPage() {
     [plansData]
   );
 
-  const [freeQcmInput, setFreeQcmInput] = useState("20");
   const [freeAiInput, setFreeAiInput] = useState("5");
   const [premAiInput, setPremAiInput] = useState("30");
   const [savingGlobal, setSavingGlobal] = useState(false);
 
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    if (freePlan?.features) {
-      if (typeof freePlan.features.dailyQuestionLimit === "number") {
-        setFreeQcmInput(String(freePlan.features.dailyQuestionLimit));
-      }
-      if (typeof freePlan.features.aiCredits?.dailyAllowance === "number") {
-        setFreeAiInput(String(freePlan.features.aiCredits.dailyAllowance));
-      }
+    if (freePlan?.features?.aiCredits && typeof freePlan.features.aiCredits.dailyAllowance === "number") {
+      setFreeAiInput(String(freePlan.features.aiCredits.dailyAllowance));
     }
     if (paidPlan?.features?.aiCredits && typeof paidPlan.features.aiCredits.dailyAllowance === "number") {
       setPremAiInput(String(paidPlan.features.aiCredits.dailyAllowance));
@@ -114,35 +89,17 @@ export default function AdminLimitsPage() {
   }, [freePlan, paidPlan]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
-  async function patchPlanFeatures(planId: string, features: PlanFeatures) {
-    setSavingGlobal(true);
-    try {
-      await apiFetch(`/admin/plans/${planId}`, {
-        method: "PATCH",
-        body: JSON.stringify({ features }),
-      });
-      toast.success({ title: t("admin.limSaved") });
-      refetchPlans();
-    } catch (err) {
-      toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
-    } finally {
-      setSavingGlobal(false);
-    }
-  }
-
   async function handleSaveGlobalNumbers() {
     if (!freePlan || !paidPlan) return;
-    const freeQcm = Number.parseInt(freeQcmInput, 10);
     const freeAi = Number.parseInt(freeAiInput, 10);
     const premAi = Number.parseInt(premAiInput, 10);
-    if (![freeQcm, freeAi, premAi].every((n) => Number.isInteger(n) && n >= 0)) return;
+    if (![freeAi, premAi].every((n) => Number.isInteger(n) && n >= 0)) return;
     setSavingGlobal(true);
     try {
       await apiFetch(`/admin/plans/${freePlan.id}`, {
         method: "PATCH",
         body: JSON.stringify({
           features: {
-            dailyQuestionLimit: freeQcm,
             aiCredits: { dailyAllowance: freeAi, monthlyAllowance: freeAi * 30 },
           },
         }),
@@ -190,33 +147,21 @@ export default function AdminLimitsPage() {
     allowed && canFetch && isUuid ? `/admin/users/${selectedUserId.trim()}/limits` : null
   );
 
-  const [userQcmInput, setUserQcmInput] = useState("");
   const [userAiInput, setUserAiInput] = useState("");
-  const [userUnlimited, setUserUnlimited] = useState(false);
   const [savingUser, setSavingUser] = useState(false);
 
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     if (!userLimitsData) return;
-    setUserQcmInput(
-      userLimitsData.user.dailyQuestionLimitOverride !== null
-        ? String(userLimitsData.user.dailyQuestionLimitOverride)
-        : ""
-    );
     setUserAiInput(
       userLimitsData.user.aiDailyAllowanceOverride !== null
         ? String(userLimitsData.user.aiDailyAllowanceOverride)
         : ""
     );
-    setUserUnlimited(userLimitsData.user.unlimitedQuestionsOverride);
   }, [userLimitsData]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
-  async function patchUserLimits(payload: {
-    dailyQuestionLimitOverride?: number | null;
-    unlimitedQuestionsOverride?: boolean;
-    aiDailyAllowanceOverride?: number | null;
-  }) {
+  async function patchUserLimits(payload: { aiDailyAllowanceOverride?: number | null }) {
     if (!isUuid) return;
     setSavingUser(true);
     try {
@@ -232,9 +177,6 @@ export default function AdminLimitsPage() {
       setSavingUser(false);
     }
   }
-
-  const unlimitedFreeActive = freePlan?.features?.unlimitedFreeAccess === true;
-  const residanatAllActive = paidPlan?.features?.residanatAllFaculties === true;
 
   return (
     <PageShell
@@ -253,7 +195,21 @@ export default function AdminLimitsPage() {
         />
       ) : (
         <>
-          <Card className="mt-section-gap">
+          <Card className="mt-section-gap border-accent-qcm/30 bg-accent-qcm/5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="min-w-0 flex-1 text-meta text-text-secondary">
+                {t("admin.limPacksSyncNote")}
+              </p>
+              <Link
+                href="/admin/packs"
+                className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-accent-soft transition hover:bg-surface-2"
+              >
+                {t("admin.limManagePacksCta")} →
+              </Link>
+            </div>
+          </Card>
+
+          <Card className="mt-4">
             <h2 className="font-display text-h3 font-semibold text-text-primary">
               {t("admin.limGlobalTitle")}
             </h2>
@@ -268,72 +224,7 @@ export default function AdminLimitsPage() {
 
             {!plansLoading && !plansError ? (
               <div className="mt-4 flex flex-col gap-4">
-                {freePlan ? (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-border bg-surface-2 p-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <p className="text-body font-semibold text-text-primary">
-                          {t("admin.limFreeAllTitle")}
-                        </p>
-                        <StatusPill active={unlimitedFreeActive} />
-                      </div>
-                      <p className="mt-1 text-meta text-text-secondary">
-                        {t("admin.limFreeAllDesc")}
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant={unlimitedFreeActive ? "outline" : "primary"}
-                      disabled={savingGlobal}
-                      onClick={() =>
-                        patchPlanFeatures(freePlan.id, {
-                          unlimitedFreeAccess: !unlimitedFreeActive,
-                        })
-                      }
-                    >
-                      {unlimitedFreeActive ? t("admin.limToggleOff") : t("admin.limToggleOn")}
-                    </Button>
-                  </div>
-                ) : null}
-
-                {paidPlan ? (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-border bg-surface-2 p-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <p className="text-body font-semibold text-text-primary">
-                          {t("admin.limResidanatAllTitle")}
-                        </p>
-                        <StatusPill active={residanatAllActive} />
-                      </div>
-                      <p className="mt-1 text-meta text-text-secondary">
-                        {t("admin.limResidanatAllDesc")}
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant={residanatAllActive ? "outline" : "primary"}
-                      disabled={savingGlobal}
-                      onClick={() =>
-                        patchPlanFeatures(paidPlan.id, {
-                          residanatAllFaculties: !residanatAllActive,
-                        })
-                      }
-                    >
-                      {residanatAllActive ? t("admin.limToggleOff") : t("admin.limToggleOn")}
-                    </Button>
-                  </div>
-                ) : null}
-
-                <div className="grid gap-4 sm:grid-cols-3">
-                  <Input
-                    id="lim-free-qcm"
-                    label={t("admin.limFreeDailyQcm")}
-                    type="number"
-                    min={0}
-                    max={5000}
-                    value={freeQcmInput}
-                    onChange={(e) => setFreeQcmInput(e.target.value)}
-                  />
+                <div className="grid gap-4 sm:grid-cols-2">
                   <Input
                     id="lim-free-ai"
                     label={t("admin.limFreeDailyAi")}
@@ -441,35 +332,13 @@ export default function AdminLimitsPage() {
                   {pickedName ?? userLimitsData.user.fullName ?? userLimitsData.user.email ?? userLimitsData.user.id}
                 </p>
                 <p className="text-meta text-text-secondary">
-                  {t("admin.limEffective", {
-                    qcm: userLimitsData.effective.dailyQuestions.isUnlimited
-                      ? t("admin.limEffectiveUnlimited")
-                      : String(userLimitsData.effective.dailyQuestions.limit),
-                    ai: String(userLimitsData.effective.aiCredits.dailyAllowance),
+                  {t("admin.limEffectiveAi", {
+                    daily: String(userLimitsData.effective.aiCredits.dailyAllowance),
+                    monthly: String(userLimitsData.effective.aiCredits.monthlyAllowance),
                   })}
                 </p>
 
-                <label className="flex items-center justify-between gap-3 rounded-panel border border-border bg-surface-2 px-3 py-2.5">
-                  <span className="text-body text-text-primary">{t("admin.limUserUnlimited")}</span>
-                  <input
-                    type="checkbox"
-                    checked={userUnlimited}
-                    onChange={(e) => setUserUnlimited(e.target.checked)}
-                    className="h-4 w-4 accent-[var(--color-accent-primary)]"
-                  />
-                </label>
-
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <Input
-                    id="lim-user-qcm"
-                    label={t("admin.limUserQcm")}
-                    type="number"
-                    min={0}
-                    max={5000}
-                    placeholder="20"
-                    value={userQcmInput}
-                    onChange={(e) => setUserQcmInput(e.target.value)}
-                  />
+                <div className="max-w-sm">
                   <Input
                     id="lim-user-ai"
                     label={t("admin.limUserAi")}
@@ -487,14 +356,11 @@ export default function AdminLimitsPage() {
                     type="button"
                     disabled={savingUser}
                     onClick={() => {
-                      const qcmVal = userQcmInput.trim() === "" ? null : Number.parseInt(userQcmInput, 10);
                       const aiVal = userAiInput.trim() === "" ? null : Number.parseInt(userAiInput, 10);
-                      if ((qcmVal !== null && (!Number.isInteger(qcmVal) || qcmVal < 0)) || (aiVal !== null && (!Number.isInteger(aiVal) || aiVal < 0))) {
+                      if (aiVal !== null && (!Number.isInteger(aiVal) || aiVal < 0)) {
                         return;
                       }
                       patchUserLimits({
-                        dailyQuestionLimitOverride: qcmVal,
-                        unlimitedQuestionsOverride: userUnlimited,
                         aiDailyAllowanceOverride: aiVal,
                       });
                     }}
@@ -507,8 +373,6 @@ export default function AdminLimitsPage() {
                     disabled={savingUser}
                     onClick={() =>
                       patchUserLimits({
-                        dailyQuestionLimitOverride: null,
-                        unlimitedQuestionsOverride: false,
                         aiDailyAllowanceOverride: null,
                       })
                     }

@@ -18,7 +18,6 @@ import {
   getUserEntitlements,
   hasFullFacultyAccess,
   isQuestionEntitled,
-  resolveDailyQuestionPolicy,
   resolvePremiumScope,
 } from "../lib/entitlements";
 import {
@@ -426,13 +425,12 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
   });
   const viewerUniversityId = viewerRow?.universityId ?? null;
   const premiumScope = enforceDailyLimit ? await resolvePremiumScope(prisma, userId) : null;
-  const dailyPolicy = enforceDailyLimit ? await resolveDailyQuestionPolicy(prisma, userId) : null;
   const packAccess = premiumScope?.packAccess ?? null;
 
-  const isUnrestricted =
-    !enforceDailyLimit ||
-    Boolean(premiumScope?.unrestricted) ||
-    Boolean(dailyPolicy?.isUnlimited);
+  // Pack entitlements are strictly decoupled from dailyPolicy.isUnlimited:
+  // only simulations (!enforceDailyLimit) and admin/super_admin
+  // (premiumScope.unrestricted) bypass PACK_LOCKED checks.
+  const isUnrestricted = !enforceDailyLimit || Boolean(premiumScope?.unrestricted);
 
   const needsStrictPackCheck = enforceDailyLimit && !isUnrestricted;
   const configsMap = needsStrictPackCheck ? await loadPackConfigsMap(prisma) : null;

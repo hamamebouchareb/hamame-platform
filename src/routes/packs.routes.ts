@@ -13,7 +13,7 @@ import {
   UNSPECIFIED_SITTING_FACULTY,
 } from "../lib/question-filters";
 import { resolveViewerUniversityId } from "../lib/university-scope";
-import { resolveDailyQuestionPolicy, resolvePremiumScope } from "../lib/entitlements";
+import { resolvePremiumScope } from "../lib/entitlements";
 import {
   facultyShortName,
   loadPackConfigsMap,
@@ -789,11 +789,12 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
     }
 
     const premiumScope = userId ? await resolvePremiumScope(prisma, userId) : null;
-    const dailyPolicy = userId ? await resolveDailyQuestionPolicy(prisma, userId) : null;
     const configsMap = await loadPackConfigsMap(prisma);
     const pricingSettings = await loadPricingSettings(prisma);
     const packAccess = premiumScope?.packAccess ?? null;
-    const isUnrestricted = Boolean(premiumScope?.unrestricted || dailyPolicy?.isUnlimited);
+    // Only admin/super_admin (`premiumScope.unrestricted`) bypass pack locking —
+    // NEVER `dailyPolicy.isUnlimited`, which is unrelated to pack entitlements.
+    const isUnrestricted = Boolean(premiumScope?.unrestricted);
     const selectedFacObj = catalog.selectedFaculty
       ? catalog.faculties.find((f) => f.slug === catalog.selectedFaculty) ?? null
       : null;
@@ -1262,10 +1263,10 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
     const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
 
     const premiumScope = userId ? await resolvePremiumScope(prisma, userId) : null;
-    const dailyPolicy = userId ? await resolveDailyQuestionPolicy(prisma, userId) : null;
     const configsMap = await loadPackConfigsMap(prisma);
     const packAccess = premiumScope?.packAccess ?? null;
-    const isUnrestricted = Boolean(premiumScope?.unrestricted || dailyPolicy?.isUnlimited);
+    // Only admin/super_admin (`premiumScope.unrestricted`) bypass pack locking.
+    const isUnrestricted = Boolean(premiumScope?.unrestricted);
 
     const requestedSittingSlug =
       scope.kind === "externat" && query.sittingFaculties && query.sittingFaculties.length === 1
