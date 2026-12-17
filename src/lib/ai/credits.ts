@@ -58,29 +58,62 @@ export function applyAiAllowanceOverride(
   return planAllowances;
 }
 
+const ACTIVE_PLANS_TTL_MS = 60_000;
+
+interface CachedActivePlan {
+  name: string;
+  features: Prisma.JsonValue;
+}
+
+let activePlansCache: { at: number; plans: CachedActivePlan[] } | null = null;
+
+export function invalidateActivePlansCache(): void {
+  activePlansCache = null;
+}
+
+async function getActivePlansCached(client: PrismaClient): Promise<CachedActivePlan[]> {
+  const now = Date.now();
+  if (activePlansCache && now - activePlansCache.at < ACTIVE_PLANS_TTL_MS) {
+    return activePlansCache.plans;
+  }
+  const plans = await client.plan.findMany({
+    where: { isActive: true },
+    select: { name: true, features: true },
+  });
+  activePlansCache = { at: now, plans };
+  return plans;
+}
+
 export async function resolveAiCreditAllowances(
   client: PrismaClient,
   userId: string
 ): Promise<AiCreditAllowances> {
-  const subscription = await client.subscription.findFirst({
-    where: { userId, status: "active", currentPeriodEnd: { gt: new Date() } },
-    orderBy: { currentPeriodEnd: "desc" },
-    select: { plan: { select: { features: true } } },
-  });
+  const [subscription, user] = await Promise.all([
+    client.subscription.findFirst({
+      where: { userId, status: "active", currentPeriodEnd: { gt: new Date() } },
+      orderBy: { currentPeriodEnd: "desc" },
+      select: { plan: { select: { features: true } } },
+    }),
+    client.user.findUnique({
+      where: { id: userId },
+      select: { aiDailyAllowanceOverride: true },
+    }),
+  ]);
 
   let planAllowances = parseAiCreditAllowances(subscription?.plan.features);
   if (!planAllowances) {
-    const freePlan = await client.plan.findFirst({
-      where: { name: "free", isActive: true },
-      select: { features: true },
-    });
-    planAllowances = parseAiCreditAllowances(freePlan?.features) ?? { ...FALLBACK_AI_CREDITS };
+    if (typeof client.plan?.findMany === "function") {
+      const plans = await getActivePlansCached(client);
+      const freePlan = plans.find((p) => p.name === "free");
+      planAllowances = parseAiCreditAllowances(freePlan?.features) ?? { ...FALLBACK_AI_CREDITS };
+    } else {
+      const freePlan = await client.plan.findFirst({
+        where: { name: "free", isActive: true },
+        select: { features: true },
+      });
+      planAllowances = parseAiCreditAllowances(freePlan?.features) ?? { ...FALLBACK_AI_CREDITS };
+    }
   }
-
-  const user = await client.user.findUnique({
-    where: { id: userId },
-    select: { aiDailyAllowanceOverride: true },
-  });
 
   return applyAiAllowanceOverride(planAllowances, user?.aiDailyAllowanceOverride);
 }
@@ -97,10 +130,7 @@ export async function findAiCreditUpgrade(
   client: PrismaClient,
   currentDailyAllowance: number
 ): Promise<AiCreditUpgrade | null> {
-  const plans = await client.plan.findMany({
-    where: { isActive: true },
-    select: { name: true, features: true },
-  });
+  const plans = await getActivePlansCached(client);
   let best: AiCreditUpgrade | null = null;
   for (const plan of plans) {
     const allowances = parseAiCreditAllowances(plan.features);
@@ -299,39 +329,82 @@ export async function getAiCreditBalance(
   client: PrismaClient,
   userId: string
 ): Promise<AiCreditBalanceView> {
-  if (await hasUnrestrictedAccess(client, userId)) {
+  const now = new Date();
+  const [unrestricted, subscription, user, existingBalance, activePlans] = await Promise.all([
+    hasUnrestrictedAccess(client, userId),
+    client.subscription.findFirst({
+      where: { userId, status: "active", currentPeriodEnd: { gt: now } },
+      orderBy: { currentPeriodEnd: "desc" },
+      select: { plan: { select: { features: true } } },
+    }),
+    client.user.findUnique({
+      where: { id: userId },
+      select: { aiDailyAllowanceOverride: true },
+    }),
+    client.aiCreditBalance.findUnique({ where: { userId } }),
+    getActivePlansCached(client),
+  ]);
+
+  if (unrestricted) {
     return {
       dailyAllowance: 1_000_000,
       usedToday: 0,
       remainingToday: 1_000_000,
       purchasedCredits: 0,
-      resetAt: nextUtcMidnight(new Date()),
+      resetAt: nextUtcMidnight(now),
     };
   }
 
-  const allowances = await resolveAiCreditAllowances(client, userId);
-  await ensureAiCreditBalance(client, userId, allowances);
+  let planAllowances = parseAiCreditAllowances(subscription?.plan.features);
+  if (!planAllowances) {
+    const freePlan = activePlans.find((p) => p.name === "free");
+    planAllowances = parseAiCreditAllowances(freePlan?.features) ?? { ...FALLBACK_AI_CREDITS };
+  }
+  const allowances = applyAiAllowanceOverride(planAllowances, user?.aiDailyAllowanceOverride);
 
-  // Mirrors the reset half of reserveAiCredit's atomic UPDATE (same CASE expressions,
-  // same UTC midnight roll), but sets counters to 0 on a crossed boundary rather than
-  // to 1. Kept as its own statement rather than shared with reserve on purpose: reserve
-  // must stay a single conditional UPDATE so two concurrent last-credit requests can
-  // never both succeed — factoring the reset out of that path would reopen that race.
-  await client.$executeRaw`
-    UPDATE "ai_credit_balances" SET
-      "used_today" = CASE WHEN "reset_at" <= now() THEN 0 ELSE "used_today" END,
-      "used_this_month" = CASE
-          WHEN "reset_at" <= now()
-           AND date_trunc('month', "reset_at" - interval '1 day') <> date_trunc('month', now())
-          THEN 0
-          ELSE "used_this_month"
-        END,
-      "reset_at" = CASE
-          WHEN "reset_at" <= now()
-          THEN (date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day') AT TIME ZONE 'UTC'
-          ELSE "reset_at"
-        END
-    WHERE "user_id" = ${userId}::uuid`;
+  const needsAllowanceSync =
+    !existingBalance ||
+    existingBalance.dailyAllowance !== allowances.dailyAllowance ||
+    existingBalance.monthlyAllowance !== allowances.monthlyAllowance;
+  const needsDailyReset = existingBalance !== null && existingBalance.resetAt <= now;
+
+  // Fast path: row exists, allowance caps match, and resetAt is still in the future.
+  // Execute zero writes on normal already-current GET /api/ai/credits requests.
+  if (!needsAllowanceSync && !needsDailyReset && existingBalance) {
+    return {
+      dailyAllowance: existingBalance.dailyAllowance,
+      usedToday: existingBalance.usedToday,
+      remainingToday: Math.max(existingBalance.dailyAllowance - existingBalance.usedToday, 0),
+      purchasedCredits: existingBalance.purchasedCredits,
+      resetAt: existingBalance.resetAt,
+    };
+  }
+
+  if (needsAllowanceSync) {
+    await ensureAiCreditBalance(client, userId, allowances);
+  }
+
+  if (needsDailyReset) {
+    // Mirrors the reset half of reserveAiCredit's atomic UPDATE (same CASE expressions,
+    // same UTC midnight roll), but sets counters to 0 on a crossed boundary rather than
+    // to 1. Only executed when resetAt has actually passed.
+    await client.$executeRaw`
+      UPDATE "ai_credit_balances" SET
+        "used_today" = CASE WHEN "reset_at" <= now() THEN 0 ELSE "used_today" END,
+        "used_this_month" = CASE
+            WHEN "reset_at" <= now()
+             AND date_trunc('month', "reset_at" - interval '1 day') <> date_trunc('month', now())
+            THEN 0
+            ELSE "used_this_month"
+          END,
+        "reset_at" = CASE
+            WHEN "reset_at" <= now()
+            THEN (date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day') AT TIME ZONE 'UTC'
+            ELSE "reset_at"
+          END
+      WHERE "user_id" = ${userId}::uuid
+        AND "reset_at" <= now()`;
+  }
 
   const balance = await client.aiCreditBalance.findUniqueOrThrow({ where: { userId } });
   return {

@@ -61,31 +61,10 @@ export interface DailyGoalProgress {
   sessionsWithoutTimeLimit: number;
 }
 
-// Sums today's completed sessions, clamping each session's contribution to its own
-// declared time limit.
-//
-// Why clamp: startedAt is stamped at session *creation*, not at first answer, so a
-// session left open in a background tab for three hours and then submitted would
-// otherwise book three hours of "study". Clamping to timeLimitSeconds bounds each
-// session by the limit the student actually agreed to.
-//
-// Sessions with a null timeLimitSeconds (e.g. untimed practice mode) have no bound
-// to clamp to, so they fall back to the raw elapsed duration and remain inflatable
-// by an idle tab. That gap is tracked via sessionsWithoutTimeLimit.
-export async function getDailyGoalProgress(userId: string): Promise<DailyGoalProgress> {
-  const streak = await prisma.streak.findUnique({ where: { userId } });
-  const dailyGoalMinutes = streak?.dailyGoalMinutes ?? DEFAULT_DAILY_GOAL_MINUTES;
-
-  const dayStart = startOfUtcDay(new Date());
-  const dayEnd = addUtcDays(dayStart, 1);
-
-  // Attributed by completedAt, not startedAt: a session counts toward the day it was
-  // finished, which is the same day that extends the streak.
-  const sessions = await prisma.studySession.findMany({
-    where: { userId, completedAt: { gte: dayStart, lt: dayEnd } },
-    select: { startedAt: true, completedAt: true, timeLimitSeconds: true },
-  });
-
+export function computeDailyGoalProgress(
+  dailyGoalMinutes: number,
+  sessions: { startedAt: Date; completedAt: Date | null; timeLimitSeconds: number | null }[]
+): DailyGoalProgress {
   let totalSeconds = 0;
   let sessionsWithoutTimeLimit = 0;
 
@@ -118,4 +97,35 @@ export async function getDailyGoalProgress(userId: string): Promise<DailyGoalPro
     sessionsCountedToday: sessions.length,
     sessionsWithoutTimeLimit,
   };
+}
+
+// Sums today's completed sessions, clamping each session's contribution to its own
+// declared time limit.
+//
+// Why clamp: startedAt is stamped at session *creation*, not at first answer, so a
+// session left open in a background tab for three hours and then submitted would
+// otherwise book three hours of "study". Clamping to timeLimitSeconds bounds each
+// session by the limit the student actually agreed to.
+//
+// Sessions with a null timeLimitSeconds (e.g. untimed practice mode) have no bound
+// to clamp to, so they fall back to the raw elapsed duration and remain inflatable
+// by an idle tab. That gap is tracked via sessionsWithoutTimeLimit.
+export async function getDailyGoalProgress(
+  userId: string,
+  existingStreak?: { dailyGoalMinutes: number } | null
+): Promise<DailyGoalProgress> {
+  const streak = existingStreak !== undefined ? existingStreak : await prisma.streak.findUnique({ where: { userId } });
+  const dailyGoalMinutes = streak?.dailyGoalMinutes ?? DEFAULT_DAILY_GOAL_MINUTES;
+
+  const dayStart = startOfUtcDay(new Date());
+  const dayEnd = addUtcDays(dayStart, 1);
+
+  // Attributed by completedAt, not startedAt: a session counts toward the day it was
+  // finished, which is the same day that extends the streak.
+  const sessions = await prisma.studySession.findMany({
+    where: { userId, completedAt: { gte: dayStart, lt: dayEnd } },
+    select: { startedAt: true, completedAt: true, timeLimitSeconds: true },
+  });
+
+  return computeDailyGoalProgress(dailyGoalMinutes, sessions);
 }

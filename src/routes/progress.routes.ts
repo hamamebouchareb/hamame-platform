@@ -4,7 +4,7 @@ import { uuidParam } from "../lib/common-schemas";
 import { requireAuth } from "../middleware/auth";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { getDailyGoalProgress } from "../lib/daily-goal";
+import { computeDailyGoalProgress, DEFAULT_DAILY_GOAL_MINUTES, startOfUtcDay } from "../lib/daily-goal";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 
 // docs/hamame_api_contract.md — "Progress & Dashboard" section.
@@ -43,96 +43,99 @@ function readinessLabel(score: number): "Needs work" | "On track" | "Exam ready"
 // does NOT apply the "newest attempt per session_question" dedup that
 // /qcm-stats and /by-module apply.
 export async function buildProgressSummary(userId: string) {
-  // Sequential, not Promise.all — same pooler-concurrency fix already applied to
-    // GET /api/users/me/export (see that handler's comment in users.routes.ts): firing
-    // all of these concurrently can trip the Supabase session pooler's ~10-connection
-    // limit (P1001). This isn't a hot path, so trading a little latency for reliability
-    // is the right call. All of these are independent read-only queries on the plain
-    // client (no shared transaction), so sequencing them changes nothing but timing.
-    const streak = await prisma.streak.findUnique({ where: { userId } });
+  const dayStart = startOfUtcDay(new Date());
+  const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
 
-    const totalCompletedSessions = await prisma.studySession.count({
+  const [
+    streak,
+    sessionStats,
+    attemptAggRows,
+    recentSessions,
+    recentProgress,
+    todaySessions,
+  ] = await Promise.all([
+    prisma.streak.findUnique({ where: { userId } }),
+    prisma.studySession.aggregate({
       where: { userId, completedAt: { not: null } },
-    });
-
-    const scoreAgg = await prisma.studySession.aggregate({
-      where: { userId, completedAt: { not: null }, score: { not: null } },
+      _count: { _all: true },
       _avg: { score: true },
-    });
-
-    const totalGradableAttempts = await prisma.attempt.count({
-      where: {
-        sessionQuestion: {
-          session: { userId, completedAt: { not: null } },
-          question: { type: { in: [...AUTO_GRADABLE_TYPES] } },
-        },
-      },
-    });
-
-    const correctGradableAttempts = await prisma.attempt.count({
-      where: {
-        isCorrect: true,
-        sessionQuestion: {
-          session: { userId, completedAt: { not: null } },
-          question: { type: { in: [...AUTO_GRADABLE_TYPES] } },
-        },
-      },
-    });
-
-    const recentSessions = await prisma.studySession.findMany({
+    }),
+    prisma.$queryRaw<{ total: number; correct: number }[]>`
+      SELECT
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE a.is_correct IS TRUE)::int AS correct
+      FROM attempts a
+      JOIN session_questions sq ON sq.id = a.session_question_id
+      JOIN study_sessions s ON s.id = sq.session_id
+      JOIN questions q ON q.id = sq.question_id
+      WHERE s.user_id = ${userId}::uuid
+        AND s.completed_at IS NOT NULL
+        AND q.type IN ('QCM', 'QCS')`,
+    prisma.studySession.findMany({
       where: { userId, completedAt: { not: null } },
       orderBy: { completedAt: "desc" },
       take: 5,
       select: { id: true, name: true, mode: true, score: true, completedAt: true },
-    });
-
-    const recentProgress = await prisma.progress.findMany({
+    }),
+    prisma.progress.findMany({
       where: { userId, lessonId: { not: null } },
       orderBy: { lastStudiedAt: "desc" },
       take: 5,
       select: { lessonId: true, lastStudiedAt: true, lesson: { select: { title: true } } },
-    });
+    }),
+    prisma.studySession.findMany({
+      where: { userId, completedAt: { gte: dayStart, lt: dayEnd } },
+      select: { startedAt: true, completedAt: true, timeLimitSeconds: true },
+    }),
+  ]);
 
-    const accuracy =
-      totalGradableAttempts > 0 ? Math.round((correctGradableAttempts / totalGradableAttempts) * 100) : null;
+  const totalCompletedSessions = sessionStats._count._all;
+  const totalGradableAttempts = attemptAggRows[0]?.total ?? 0;
+  const correctGradableAttempts = attemptAggRows[0]?.correct ?? 0;
 
-    const dailyGoal = await getDailyGoalProgress(userId);
+  const accuracy =
+    totalGradableAttempts > 0 ? Math.round((correctGradableAttempts / totalGradableAttempts) * 100) : null;
 
-    const averageScore = toNumberOrNull(scoreAgg._avg.score);
-    const roundedAverageScore = averageScore === null ? null : Math.round(averageScore);
+  const dailyGoal = computeDailyGoalProgress(
+    streak?.dailyGoalMinutes ?? DEFAULT_DAILY_GOAL_MINUTES,
+    todaySessions
+  );
 
-    const recentActivity = [
-      ...recentSessions.map((session) => ({
-        type: "session" as const,
-        id: session.id,
-        name: session.name,
-        mode: session.mode,
-        score: toNumberOrNull(session.score),
-        at: session.completedAt as Date,
-      })),
-      ...recentProgress.map((progress) => ({
-        type: "lesson" as const,
-        lessonId: progress.lessonId as string,
-        title: progress.lesson?.title ?? "Lesson",
-        at: progress.lastStudiedAt,
-      })),
-    ].sort((a, b) => b.at.getTime() - a.at.getTime());
+  const averageScore = toNumberOrNull(sessionStats._avg.score);
+  const roundedAverageScore = averageScore === null ? null : Math.round(averageScore);
 
-    return {
-      streak: {
-        currentStreakDays: streak?.currentStreakDays ?? 0,
-        longestStreakDays: streak?.longestStreakDays ?? 0,
-      },
-      dailyGoal: {
-        dailyGoalMinutes: dailyGoal.dailyGoalMinutes,
-        minutesStudiedToday: dailyGoal.minutesStudiedToday,
-        goalMet: dailyGoal.goalMet,
-      },
-      totalCompletedSessions,
-      averageScore: roundedAverageScore,
-      accuracy,
-      recentActivity,
-    };
+  const recentActivity = [
+    ...recentSessions.map((session) => ({
+      type: "session" as const,
+      id: session.id,
+      name: session.name,
+      mode: session.mode,
+      score: toNumberOrNull(session.score),
+      at: session.completedAt as Date,
+    })),
+    ...recentProgress.map((progress) => ({
+      type: "lesson" as const,
+      lessonId: progress.lessonId as string,
+      title: progress.lesson?.title ?? "Lesson",
+      at: progress.lastStudiedAt,
+    })),
+  ].sort((a, b) => b.at.getTime() - a.at.getTime());
+
+  return {
+    streak: {
+      currentStreakDays: streak?.currentStreakDays ?? 0,
+      longestStreakDays: streak?.longestStreakDays ?? 0,
+    },
+    dailyGoal: {
+      dailyGoalMinutes: dailyGoal.dailyGoalMinutes,
+      minutesStudiedToday: dailyGoal.minutesStudiedToday,
+      goalMet: dailyGoal.goalMet,
+    },
+    totalCompletedSessions,
+    averageScore: roundedAverageScore,
+    accuracy,
+    recentActivity,
+  };
 }
 
 // Thin HTTP adapter over buildProgressSummary().
@@ -157,40 +160,50 @@ async function getExamReadiness(req: Request, res: Response, next: NextFunction)
   try {
     const userId = req.auth!.userId;
 
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { yearId: true },
-    });
+    const [user, recentAttempts, streak] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: { yearId: true },
+      }),
+      // Last ~20 auto-gradable attempts from completed sessions, newest first. Same
+      // QCM/QCS gate and completed-session restriction as GET /api/progress/me's accuracy
+      // field — QROC/clinical-case attempts stay out of both numerator and denominator.
+      prisma.attempt.findMany({
+        where: {
+          sessionQuestion: {
+            session: { userId, completedAt: { not: null } },
+            question: { type: { in: [...AUTO_GRADABLE_TYPES] } },
+          },
+        },
+        orderBy: { answeredAt: "desc" },
+        take: READINESS_RECENT_WINDOW,
+        select: {
+          isCorrect: true,
+          sessionQuestion: { select: { question: { select: { unitId: true } } } },
+        },
+      }),
+      prisma.streak.findUnique({ where: { userId } }),
+    ]);
+
     if (!user) {
       throw new ApiError(404, "USER_NOT_FOUND", "User not found.");
     }
 
-    // Last ~20 auto-gradable attempts from completed sessions, newest first. Same
-    // QCM/QCS gate and completed-session restriction as GET /api/progress/me's accuracy
-    // field — QROC/clinical-case attempts stay out of both numerator and denominator.
-    const recentAttempts = await prisma.attempt.findMany({
-      where: {
-        sessionQuestion: {
-          session: { userId, completedAt: { not: null } },
-          question: { type: { in: [...AUTO_GRADABLE_TYPES] } },
-        },
-      },
-      orderBy: { answeredAt: "desc" },
-      take: READINESS_RECENT_WINDOW,
-      select: {
-        isCorrect: true,
-        sessionQuestion: { select: { question: { select: { unitId: true } } } },
-      },
-    });
-
     const gradableAttemptCount = recentAttempts.length;
+    const currentStreakDays = streak?.currentStreakDays ?? 0;
+    const consistency = Math.round(
+      (Math.min(currentStreakDays, READINESS_STREAK_CAP_DAYS) / READINESS_STREAK_CAP_DAYS) * 100
+    );
 
-    // Curriculum coverage: published lessons in the student's year, university-scoped
-    // the same way listLessonsForUnit is (FR-10a), that the student has a Progress row
-    // for (i.e. opened at least once — same "viewed == attempted" convention as
-    // GET /api/lessons/:id's progress upsert). No year on the profile → nothing in
-    // curriculum → coverage 0, not an error.
+    // Curriculum coverage + recommendedNextSession share the same yearId &
+    // viewerUniversityId scope, so resolve university once and run all year-scoped
+    // queries concurrently.
     let curriculumCoverage = 0;
+    let recommendedNextSession:
+      | { unitId: string; unitName: string; moduleName: string; source: "recent_incorrect" }
+      | null = null;
+    const firstRecentMiss = recentAttempts.find((attempt) => attempt.isCorrect === false);
+
     if (user.yearId) {
       const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
       const lessonScope = {
@@ -199,9 +212,9 @@ async function getExamReadiness(req: Request, res: Response, next: NextFunction)
         AND: [universityScopeFilter(viewerUniversityId)],
       };
 
-      const lessonsInCurriculum = await prisma.lesson.count({ where: lessonScope });
-      if (lessonsInCurriculum > 0) {
-        const attemptedLessons = await prisma.progress.findMany({
+      const [lessonsInCurriculum, attemptedLessons, unitRow] = await Promise.all([
+        prisma.lesson.count({ where: lessonScope }),
+        prisma.progress.findMany({
           where: {
             userId,
             lessonId: { not: null },
@@ -209,40 +222,24 @@ async function getExamReadiness(req: Request, res: Response, next: NextFunction)
           },
           select: { lessonId: true },
           distinct: ["lessonId"],
-        });
+        }),
+        firstRecentMiss
+          ? prisma.unit.findFirst({
+              where: {
+                id: firstRecentMiss.sessionQuestion.question.unitId,
+                module: { yearId: user.yearId, year: { faculty: { rolloutStatus: { in: ["beta", "live"] } } } },
+                questions: { some: { status: "approved", AND: [universityScopeFilter(viewerUniversityId)] } },
+              },
+              select: { name: true, module: { select: { name: true } } },
+            })
+          : Promise.resolve(null),
+      ]);
+
+      if (lessonsInCurriculum > 0) {
         curriculumCoverage = Math.round((attemptedLessons.length / lessonsInCurriculum) * 100);
       }
-    }
 
-    const streak = await prisma.streak.findUnique({ where: { userId } });
-    const currentStreakDays = streak?.currentStreakDays ?? 0;
-    const consistency = Math.round(
-      (Math.min(currentStreakDays, READINESS_STREAK_CAP_DAYS) / READINESS_STREAK_CAP_DAYS) * 100
-    );
-
-    // recommendedNextSession — the unit of the student's most recent incorrect
-    // gradable answer, the most actionable revisit target among data this handler
-    // already fetched. Deliberately re-validated against the same visibility gates
-    // (student's year, faculty rollout beta/live, approved questions only, FR-10a
-    // university layering) so a recommendation can never point at content the
-    // student can no longer see. null when there is nothing recent to remediate —
-    // never a guessed unit ("suggest less" over "suggest badly"). Sequential await
-    // per the pooler-concurrency rule above.
-    let recommendedNextSession:
-      | { unitId: string; unitName: string; moduleName: string; source: "recent_incorrect" }
-      | null = null;
-    const firstRecentMiss = recentAttempts.find((attempt) => attempt.isCorrect === false);
-    if (firstRecentMiss && user.yearId) {
-      const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
-      const unitRow = await prisma.unit.findFirst({
-        where: {
-          id: firstRecentMiss.sessionQuestion.question.unitId,
-          module: { yearId: user.yearId, year: { faculty: { rolloutStatus: { in: ["beta", "live"] } } } },
-          questions: { some: { status: "approved", AND: [universityScopeFilter(viewerUniversityId)] } },
-        },
-        select: { name: true, module: { select: { name: true } } },
-      });
-      if (unitRow) {
+      if (firstRecentMiss && unitRow) {
         recommendedNextSession = {
           unitId: firstRecentMiss.sessionQuestion.question.unitId,
           unitName: unitRow.name,

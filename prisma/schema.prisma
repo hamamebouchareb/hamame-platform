@@ -644,6 +644,7 @@ model StudySession {
   sessionQuestions SessionQuestion[]
 
   @@index([userId, startedAt(sort: Desc)])
+  @@index([userId, completedAt])
   @@map("study_sessions")
 }
 
@@ -799,6 +800,7 @@ model ReviewQueueItem {
   @@unique([userId, lessonId])
   @@unique([userId, questionId])
   @@unique([userId, flashcardId])
+  @@index([userId, dueAt])
   @@map("review_queue_items")
 }
 
@@ -1003,6 +1005,7 @@ model Subscription {
   year     Year?     @relation(fields: [yearId], references: [id])
   payments Payment[]
 
+  @@index([userId])
   @@map("subscriptions")
 }
 

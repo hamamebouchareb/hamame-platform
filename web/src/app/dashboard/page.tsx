@@ -368,7 +368,7 @@ export default function DashboardPage() {
                   };
                 })}
                 loading={progress.isLoading}
-                error={progress.error ? t("dashboard.activityError", { error: progress.error }) : null}
+                error={progress.error}
                 onRetry={progress.refetch}
                 emptyTitle={t("dashboard.noActivityTitle")}
                 emptyDescription={t("dashboard.noActivityDesc")}
