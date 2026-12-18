@@ -41,13 +41,16 @@ const leaderboardQuerySchema = z.object({
 async function getLeaderboard(req: Request, res: Response, next: NextFunction) {
   try {
     const { facultyId, yearId, type } = req.query as z.infer<typeof leaderboardQuerySchema>;
+    const currentUserId = req.auth!.userId;
 
     const rows = await prisma.leaderboardSnapshot.findMany({
       where: { facultyId, yearId, period: PERIOD_BY_TYPE[type] },
       orderBy: { rank: "asc" },
       select: {
+        userId: true,
         rank: true,
         score: true,
+        generatedAt: true,
         user: { select: { fullName: true } },
       },
     });
@@ -57,7 +60,9 @@ async function getLeaderboard(req: Request, res: Response, next: NextFunction) {
         rank: row.rank,
         score: row.score.toNumber(),
         fullName: row.user.fullName,
+        isCurrentUser: row.userId === currentUserId,
       })),
+      generatedAt: rows[0]?.generatedAt?.toISOString() ?? null,
     });
   } catch (err) {
     next(err);

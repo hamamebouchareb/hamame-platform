@@ -453,6 +453,8 @@ export interface LeaderboardEntry {
   /** Score board: average score %; contributors board: sessions completed. */
   score: number;
   fullName: string;
+  /** True only for the authenticated viewer's own row (boolean, never exposes userId). */
+  isCurrentUser?: boolean;
 }
 
 export interface SessionSummary {
@@ -512,6 +514,12 @@ export interface ExamReadiness {
   };
   gradableAttemptCount: number;
   minAttemptsRequired: number;
+  recommendedNextSession?: {
+    unitId: string;
+    unitName: string;
+    moduleName: string;
+    source: "recent_incorrect";
+  } | null;
 }
 
 // GET /api/ai/credits

@@ -36,6 +36,7 @@ export async function generateLeaderboardSnapshots(): Promise<number | null> {
     });
 
     let insertedRows = 0;
+    const activePairs: Array<{ facultyId: string; yearId: string }> = [];
 
     for (const pair of pairs) {
       const { facultyId, yearId } = pair;
@@ -83,6 +84,21 @@ export async function generateLeaderboardSnapshots(): Promise<number | null> {
       ]);
 
       insertedRows += ranked.length;
+      activePairs.push({ facultyId, yearId });
+    }
+
+    // Remove stale snapshots for cohorts that no longer have activity in the 30-day window.
+    if (activePairs.length === 0) {
+      await prisma.leaderboardSnapshot.deleteMany({ where: { period: PERIOD } });
+    } else {
+      await prisma.leaderboardSnapshot.deleteMany({
+        where: {
+          period: PERIOD,
+          NOT: {
+            OR: activePairs.map(({ facultyId, yearId }) => ({ facultyId, yearId })),
+          },
+        },
+      });
     }
 
     console.log(`[cron] Generated ${insertedRows} leaderboard snapshot rows`);
