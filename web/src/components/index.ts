@@ -44,6 +44,8 @@ export { NoteComposer } from "@/components/NoteComposer";
 export { NotesDrawer, NotesDrawerButton } from "@/components/NotesDrawer";
 export { RichNoteEditor } from "@/components/RichNoteEditor";
 export { MarkdownContent } from "@/components/MarkdownContent";
+export { NoteEditorModal } from "@/components/NoteEditorModal";
+export { NotesFlashcardModal } from "@/components/NotesFlashcardModal";
 export { AiExplainPanel } from "@/components/AiExplainPanel";
 export { AskHamameProvider, AskHamameButton, useAskHamame } from "@/components/AskHamame";
 export { AiUpgradePrompt } from "@/components/AiUpgradePrompt";

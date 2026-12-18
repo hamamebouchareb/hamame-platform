@@ -153,3 +153,130 @@ export async function saveOrAppendQuestionNote(
   emitNotesChanged({ action: "create", note });
   return { note, mode: "created" };
 }
+
+const LEADING_HEADING_RE = /^#{1,4}\s+(.+)$/;
+
+/**
+ * Derive a display title and body-without-title from a note.
+ * Priority: leading Markdown heading -> linked question/lesson label -> first plain line.
+ */
+export function extractNoteTitle(note: Note): {
+  title: string;
+  hasExplicitHeading: boolean;
+  bodyWithoutHeading: string;
+} {
+  const { content } = parseNoteAccent(note.bodyText);
+  const lines = content.split(/\r?\n/);
+  const firstNonEmptyIdx = lines.findIndex((l) => l.trim().length > 0);
+  if (firstNonEmptyIdx !== -1) {
+    const firstLine = lines[firstNonEmptyIdx]!.trim();
+    const match = LEADING_HEADING_RE.exec(firstLine);
+    if (match) {
+      const rest = lines.slice(firstNonEmptyIdx + 1).join("\n").replace(/^\r?\n+/, "");
+      return {
+        title: match[1]!.replace(/[*_`~]/g, "").trim(),
+        hasExplicitHeading: true,
+        bodyWithoutHeading: rest,
+      };
+    }
+  }
+
+  if (note.question?.label) {
+    return {
+      title: note.question.label,
+      hasExplicitHeading: false,
+      bodyWithoutHeading: content,
+    };
+  }
+  if (note.lesson?.title) {
+    return {
+      title: note.lesson.title,
+      hasExplicitHeading: false,
+      bodyWithoutHeading: content,
+    };
+  }
+
+  const plainFirst =
+    (firstNonEmptyIdx !== -1 ? lines[firstNonEmptyIdx]! : "")
+      .replace(/^>\s*/, "")
+      .replace(/^[-*•]\s+/, "")
+      .replace(/[*_`~]/g, "")
+      .trim();
+  const title = plainFirst.length > 72 ? `${plainFirst.slice(0, 72)}…` : plainFirst || "Fiche";
+  return {
+    title,
+    hasExplicitHeading: false,
+    bodyWithoutHeading: content,
+  };
+}
+
+/** Combine an optional title with a Markdown body (as a leading ### heading). */
+export function composeNoteWithTitle(title: string, body: string): string {
+  const cleanTitle = title.trim();
+  const cleanBody = body.trim();
+  if (!cleanTitle) return cleanBody;
+  return cleanBody ? `### ${cleanTitle}\n\n${cleanBody}` : `### ${cleanTitle}`;
+}
+
+const LOCAL_NOTES_PREFIX = "hamame_personal_fiches_";
+
+export function isLocalNoteId(id: string): boolean {
+  return id.startsWith("local-");
+}
+
+export function loadLocalNotes(userId: string): Note[] {
+  if (typeof window === "undefined" || !userId) return [];
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_NOTES_PREFIX}${userId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as Note[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalNotes(userId: string, notes: Note[]): void {
+  if (typeof window === "undefined" || !userId) return;
+  try {
+    window.localStorage.setItem(`${LOCAL_NOTES_PREFIX}${userId}`, JSON.stringify(notes));
+  } catch {
+    // Ignore quota/storage errors
+  }
+}
+
+/** Compile filtered notes into a clean Markdown study sheet (stripping accent comments). */
+export function buildNotesMarkdownExport(
+  notes: Note[],
+  options: { heading: string; exportedAtLabel: string; t: (key: I18nKey) => string }
+): string {
+  const sections: string[] = [
+    `# ${options.heading}`,
+    `_${options.exportedAtLabel}_`,
+    "",
+  ];
+
+  notes.forEach((note, index) => {
+    const { title, bodyWithoutHeading } = extractNoteTitle(note);
+    const body = bodyWithoutHeading.trim() || parseNoteAccent(note.bodyText).content.trim();
+    const metaParts: string[] = [];
+    if (note.isFavorite) metaParts.push("★");
+    if (note.question) metaParts.push(`QCM: ${note.question.label}`);
+    if (note.lesson) metaParts.push(`Cours: ${note.lesson.title}`);
+    if (note.tags.length > 0) {
+      metaParts.push(note.tags.map((slug) => tagLabel(slug, options.t)).join(" · "));
+    }
+
+    sections.push(`## ${index + 1}. ${title}`);
+    if (metaParts.length > 0) {
+      sections.push(`_${metaParts.join(" — ")}_`);
+    }
+    sections.push("");
+    sections.push(body);
+    sections.push("");
+    sections.push("---");
+    sections.push("");
+  });
+
+  return sections.join("\n");
+}

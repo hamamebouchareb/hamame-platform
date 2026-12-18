@@ -110,3 +110,29 @@ body {
   background-size: 200% 100%;
   animation: hamame-shimmer 1.6s var(--ease-standard, ease-in-out) infinite;
 }
+
+@media print {
+  header,
+  footer,
+  nav,
+  [data-hamame-sidebar],
+  [data-hamame-bottom-nav] {
+    display: none !important;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    padding-left: 0 !important;
+    padding-bottom: 0 !important;
+  }
+
+  .hamame-print-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+    box-shadow: none !important;
+  }
+}
