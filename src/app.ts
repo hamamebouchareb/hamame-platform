@@ -1,6 +1,7 @@
 import cors from "cors";
 import express from "express";
 import apiRoutes from "./routes";
+import { isSentryEnabled, Sentry } from "./lib/sentry";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler";
 
 // Allowed browser origins for the API, read from the ALLOWED_ORIGINS env var as a
@@ -53,6 +54,9 @@ export function createApp() {
   app.use("/api", apiRoutes);
 
   app.use(notFoundHandler);
+  if (isSentryEnabled()) {
+    Sentry.setupExpressErrorHandler(app);
+  }
   app.use(errorHandler);
 
   return app;

@@ -1,6 +1,9 @@
 import "dotenv/config";
+import { initSentry } from "./lib/sentry";
 import cron from "node-cron";
 import { createApp } from "./app";
+
+initSentry();
 import { expireSubscriptions } from "./jobs/expireSubscriptions";
 import { unsuspendUsers } from "./jobs/unsuspendUsers";
 import { generateLeaderboardSnapshots } from "./jobs/generateLeaderboardSnapshots";
