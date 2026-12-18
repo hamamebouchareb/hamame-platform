@@ -5,9 +5,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
-import { localeFor, readinessLabel, type UiLanguage } from "@/lib/i18n";
+import { localeFor, readinessLabel, type I18nKey, type UiLanguage } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
+import { cx } from "@/lib/cx";
 import {
   ActivationCodeCard,
   AppHeader,
@@ -18,6 +19,7 @@ import {
   MetricCard,
   PremiumCard,
   ProfileHero,
+  ProgressBar,
   ResumeBar,
   VerifyEmailBanner,
   WeeklyActivity,
@@ -36,23 +38,67 @@ interface QuickAction {
   id: string;
   href: string;
   icon: IconName;
-  titleKey: "nav.qcm" | "nav.library" | "nav.revision" | "nav.simulations" | "nav.progress" | "nav.notes";
-  descKey:
-    | "dashboard.quickQcmDesc"
-    | "dashboard.quickLibraryDesc"
-    | "dashboard.quickRevisionDesc"
-    | "dashboard.quickSimulationsDesc"
-    | "dashboard.quickSuiviDesc"
-    | "dashboard.quickNotesDesc";
+  titleKey: I18nKey;
+  descKey: I18nKey;
+  hoverBorder: string;
+  iconBg: string;
 }
 
 const STUDY_ACTIONS: readonly QuickAction[] = [
-  { id: "qcm", href: "/qcm", icon: "qcm", titleKey: "nav.qcm", descKey: "dashboard.quickQcmDesc" },
-  { id: "library", href: "/faculties", icon: "library", titleKey: "nav.library", descKey: "dashboard.quickLibraryDesc" },
-  { id: "revision", href: "/revision", icon: "revision", titleKey: "nav.revision", descKey: "dashboard.quickRevisionDesc" },
-  { id: "simulations", href: "/simulations", icon: "simulations", titleKey: "nav.simulations", descKey: "dashboard.quickSimulationsDesc" },
-  { id: "suivi", href: "/suivi", icon: "progress", titleKey: "nav.progress", descKey: "dashboard.quickSuiviDesc" },
-  { id: "notes", href: "/notes", icon: "notes", titleKey: "nav.notes", descKey: "dashboard.quickNotesDesc" },
+  {
+    id: "qcm",
+    href: "/qcm",
+    icon: "qcm",
+    titleKey: "dashboard.quickQcmTitle",
+    descKey: "dashboard.quickQcmDesc",
+    hoverBorder: "hover:border-accent-qcm/60",
+    iconBg: "group-hover:bg-accent-qcm",
+  },
+  {
+    id: "revision",
+    href: "/revision",
+    icon: "revision",
+    titleKey: "dashboard.quickRevisionTitle",
+    descKey: "dashboard.quickRevisionDesc",
+    hoverBorder: "hover:border-accent-revision/60",
+    iconBg: "group-hover:bg-accent-revision",
+  },
+  {
+    id: "notes",
+    href: "/notes",
+    icon: "notes",
+    titleKey: "dashboard.quickNotesTitle",
+    descKey: "dashboard.quickNotesDesc",
+    hoverBorder: "hover:border-accent-library/60",
+    iconBg: "group-hover:bg-accent-library",
+  },
+  {
+    id: "suivi",
+    href: "/suivi",
+    icon: "progress",
+    titleKey: "dashboard.quickSuiviTitle",
+    descKey: "dashboard.quickSuiviDesc",
+    hoverBorder: "hover:border-accent-suivi/60",
+    iconBg: "group-hover:bg-accent-suivi",
+  },
+  {
+    id: "classement",
+    href: "/classement",
+    icon: "trophy",
+    titleKey: "nav.leaderboard",
+    descKey: "dashboard.quickLeaderboardDesc",
+    hoverBorder: "hover:border-warning/60",
+    iconBg: "group-hover:bg-warning group-hover:text-background",
+  },
+  {
+    id: "ai",
+    href: "/ai-chat",
+    icon: "ai",
+    titleKey: "dashboard.quickAiTitle",
+    descKey: "dashboard.quickAiDesc",
+    hoverBorder: "hover:border-accent-secondary/60",
+    iconBg: "group-hover:bg-accent-secondary",
+  },
 ];
 
 // Interrupted-session marker written by /sessions/[id] (see that page's persistence
@@ -76,17 +122,6 @@ function readActiveSession(): ActiveSession | null {
   }
 }
 
-function readinessTone(label: ExamReadiness["label"]): "primary" | "success" | "warning" {
-  switch (label) {
-    case "Exam ready":
-      return "success";
-    case "On track":
-      return "primary";
-    default:
-      return "warning";
-  }
-}
-
 function firstName(fullName?: string | null): string {
   const trimmed = (fullName ?? "").trim();
   if (!trimmed) return "";
@@ -95,7 +130,13 @@ function firstName(fullName?: string | null): string {
 
 function formatActivity(
   item: RecentActivityItem,
-  t: (key: "dashboard.unscored" | "dashboard.sessionPractice" | "dashboard.sessionExam" | "dashboard.lessonViewed") => string
+  t: (
+    key:
+      | "dashboard.unscored"
+      | "dashboard.sessionPractice"
+      | "dashboard.sessionExam"
+      | "dashboard.lessonViewed"
+  ) => string
 ): { title: string; subtitle: string; href: string } {
   if (item.type === "session") {
     const scoreLabel = item.score === null ? t("dashboard.unscored") : `${item.score}%`;
@@ -133,16 +174,19 @@ export default function DashboardPage() {
   const progress = useApiResource<ProgressSummary>(canFetch ? "/progress/me" : null);
   const readiness = useApiResource<ExamReadiness>(canFetch ? "/progress/readiness" : null);
   const credits = useApiResource<AiCredits>(canFetch ? "/ai/credits" : null);
-  const dueReviews = useApiResource<{ items: { id: string; dueAt: string }[] }>(canFetch ? "/reviews/due" : null);
-  const subscription = useApiResource<{ subscription: Subscription | null; packAccess?: PackAccess | null }>(
-    canFetch ? "/subscriptions/me" : null
+  const dueReviews = useApiResource<{ items: { id: string; dueAt: string }[] }>(
+    canFetch ? "/reviews/due" : null
   );
+  const subscription = useApiResource<{
+    subscription: Subscription | null;
+    packAccess?: PackAccess | null;
+  }>(canFetch ? "/subscriptions/me" : null);
 
   const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
+  const [showActivationToggle, setShowActivationToggle] = useState(false);
 
   // Sync-with-external-system read: localStorage is unavailable during SSR, so the
-  // resume marker can only be picked up once the client hydrates. Same convention as
-  // the notes page / useApiResource.
+  // resume marker can only be picked up once the client hydrates.
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     setActiveSession(readActiveSession());
@@ -186,20 +230,36 @@ export default function DashboardPage() {
     );
   }
 
+  const totalSessions = progress.data?.totalCompletedSessions ?? 0;
   const hasAnyActivity =
-    (progress.data?.totalCompletedSessions ?? 0) > 0 || (progress.data?.recentActivity.length ?? 0) > 0;
+    totalSessions > 0 || (progress.data?.recentActivity.length ?? 0) > 0;
   const recentItems = (progress.data?.recentActivity ?? []).slice(0, 3);
   const readinessData = readiness.data && !readiness.data.insufficientData ? readiness.data : null;
+  const recommendedNext = readiness.data?.recommendedNextSession ?? null;
   const dueReviewCount = dueReviews.data?.items?.length ?? 0;
+
+  const dailyGoal = progress.data?.dailyGoal;
+  const dailyGoalPct =
+    dailyGoal && dailyGoal.dailyGoalMinutes > 0
+      ? Math.min(100, Math.round((dailyGoal.minutesStudiedToday / dailyGoal.dailyGoalMinutes) * 100))
+      : 0;
+
+  const creditsPct =
+    credits.data && credits.data.dailyAllowance > 0
+      ? Math.min(100, Math.max(0, Math.round((credits.data.remainingToday / credits.data.dailyAllowance) * 100)))
+      : 0;
 
   const isStaff = user.roles.some((role) => role === "admin" || role === "super_admin");
   const currentSubscription = subscription.data?.subscription ?? null;
   const activePackAccess = subscription.data?.packAccess ?? null;
+  const hasActivePack = Boolean(currentSubscription && !currentSubscription.cancelledAt);
   const coveredPackLabel = activePackAccess
     ? activePackAccess.kind === "residanat"
       ? t("prem.packResidanatShort", { faculty: activePackAccess.sittingFaculty })
       : t("prem.packExternatShort", {
-          year: activePackAccess.yearNumber ? `${activePackAccess.yearNumber}ème année` : activePackAccess.yearLabel,
+          year: activePackAccess.yearNumber
+            ? `${activePackAccess.yearNumber}ème année`
+            : activePackAccess.yearLabel,
           faculty: activePackAccess.sittingFaculty,
         })
     : undefined;
@@ -223,16 +283,23 @@ export default function DashboardPage() {
         primaryHref: `/sessions/${activeSession.id}`,
       }
     : hasAnyActivity
-      ? {
-          title: t("dashboard.continueTitle"),
-          subtitle:
-            dueReviewCount > 0
-              ? t("dashboard.reviewsWaiting")
-              : t("dashboard.keepStreak"),
-          meta: dueReviewCount > 0 ? t(dueReviewCount === 1 ? "dashboard.dueOne" : "dashboard.dueMany", { count: dueReviewCount }) : undefined,
-          primaryLabel: t("dashboard.resume"),
-          primaryHref: "/qcm",
-        }
+      ? dueReviewCount > 0
+        ? {
+            title: t("dashboard.continueTitle"),
+            subtitle: t("dashboard.reviewsWaiting"),
+            meta: t(dueReviewCount === 1 ? "dashboard.dueOne" : "dashboard.dueMany", {
+              count: dueReviewCount,
+            }),
+            primaryLabel: t("dashboard.reviewNow"),
+            primaryHref: "/revision",
+          }
+        : {
+            title: t("dashboard.continueTitle"),
+            subtitle: t("dashboard.keepStreak"),
+            meta: undefined,
+            primaryLabel: t("dashboard.resume"),
+            primaryHref: "/qcm",
+          }
       : {
           title: t("dashboard.startTitle"),
           subtitle: t("dashboard.startSubtitle"),
@@ -247,7 +314,7 @@ export default function DashboardPage() {
       <main className="mx-auto w-full max-w-6xl flex-1 px-card-padding py-section-gap">
         <div className="grid gap-section-gap lg:grid-cols-[minmax(0,1fr)_300px] lg:items-start">
           <div className="flex min-w-0 flex-col gap-section-gap">
-            {/* 0. Email-verification nudge (warn-only: renders nothing when verified) */}
+            {/* 0. Email-verification nudge */}
             <VerifyEmailBanner />
 
             {/* 1. Resume bar — top, before everything else */}
@@ -262,7 +329,7 @@ export default function DashboardPage() {
               dismissLabel={t("dashboard.dismissSession")}
             />
 
-            {/* 2. Hero / welcome */}
+            {/* 2. Hero / welcome + Exam Readiness */}
             <ProfileHero
               greeting={t("dashboard.greeting", { name: firstName(user.fullName) })}
               score={readinessData ? readinessData.score : null}
@@ -278,52 +345,142 @@ export default function DashboardPage() {
               onRetry={readiness.refetch}
             />
 
-            {/* 3. KPI row — max 3 */}
-            <section aria-label={t("dashboard.kpiAria")} className="grid grid-cols-2 gap-card-gap md:grid-cols-3">
+            {/* 2b. Actionable "À revoir en priorité" banner */}
+            {recommendedNext ? (
+              <section
+                aria-label={t("dashboard.priorityTitle")}
+                className="flex flex-col items-start justify-between gap-3 rounded-card border border-accent-qcm/45 bg-gradient-to-r from-accent-qcm/12 via-surface-1 to-surface-1 px-4 py-3.5 shadow-card sm:flex-row sm:items-center"
+              >
+                <div className="min-w-0">
+                  <p className="text-caption font-semibold uppercase tracking-wide text-accent-soft">
+                    ✦ {t("dashboard.priorityTitle")}
+                  </p>
+                  <p className="mt-0.5 truncate font-display text-body font-semibold text-text-primary">
+                    {recommendedNext.moduleName}{" "}
+                    <span className="font-normal text-text-tertiary">·</span>{" "}
+                    <span className="text-text-secondary">{recommendedNext.unitName}</span>
+                  </p>
+                </div>
+                <Link
+                  href="/qcm"
+                  className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-control bg-accent-qcm px-4 text-meta font-semibold text-on-accent shadow-glow-qcm transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                >
+                  {t("dashboard.priorityCta")}
+                </Link>
+              </section>
+            ) : null}
+
+            {/* 3. De-duplicated 3-KPI Row: Streak, Global Accuracy, Daily Study Goal */}
+            <section
+              aria-label={t("dashboard.kpiAria")}
+              className="grid grid-cols-2 gap-card-gap md:grid-cols-3"
+            >
               <MetricCard
-                label={t("dashboard.streakDays")}
+                label={t("dashboard.streakCurrent")}
                 value={progress.data?.streak.currentStreakDays ?? 0}
+                subtitle={t("suivi.streakRecord", {
+                  days: progress.data?.streak.longestStreakDays ?? 0,
+                })}
                 loading={progress.isLoading}
                 error={progress.error ? t("dashboard.streakError") : null}
                 onRetry={progress.refetch}
                 tone="primary"
               />
               <MetricCard
-                label={
-                  progress.data?.accuracy === null || progress.data?.accuracy === undefined
-                    ? t("dashboard.noGrades")
-                    : t("dashboard.accuracy")
-                }
+                label={t("dashboard.accuracyGlobal")}
                 value={
-                  progress.data?.accuracy === null || progress.data?.accuracy === undefined ? "—" : `${progress.data.accuracy}%`
+                  progress.data?.accuracy === null || progress.data?.accuracy === undefined
+                    ? "—"
+                    : `${progress.data.accuracy}%`
                 }
+                subtitle={t(
+                  totalSessions === 1
+                    ? "dashboard.sessionsCompletedOne"
+                    : "dashboard.sessionsCompletedMany",
+                  { count: totalSessions }
+                )}
                 loading={progress.isLoading}
                 error={progress.error ? t("dashboard.accuracyError") : null}
                 onRetry={progress.refetch}
                 tone="suivi"
               />
-              <MetricCard
-                className="col-span-2 md:col-span-1"
-                label={readinessData ? readinessLabel(lang, readinessData.label) : t("dashboard.upcomingPrep")}
-                value={readinessData ? readinessData.score : "—"}
-                loading={readiness.isLoading}
-                error={readiness.error}
-                onRetry={readiness.refetch}
-                tone={readinessData ? readinessTone(readinessData.label) : "neutral"}
-              />
+              <article
+                className={cx(
+                  "col-span-2 flex flex-col justify-between rounded-card border bg-surface-1 p-card-padding shadow-card md:col-span-1",
+                  dailyGoal?.goalMet ? "border-success/50" : "border-border"
+                )}
+              >
+                {progress.isLoading ? (
+                  <LoadingSkeleton
+                    className="h-12 w-24"
+                    ariaLabel={t("metric.loading", { label: t("dashboard.dailyGoalLabel") })}
+                  />
+                ) : progress.error ? (
+                  <div>
+                    <p className="text-meta text-danger">{t("dashboard.streakError")}</p>
+                    <button
+                      type="button"
+                      onClick={progress.refetch}
+                      className="mt-2 inline-flex min-h-touch-target items-center justify-center rounded-control border border-border px-3 text-meta font-medium text-text-primary transition hover:bg-surface-2"
+                    >
+                      {t("common.retry")}
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <p
+                        className={cx(
+                          "font-display text-kpi font-bold leading-tight tabular-nums",
+                          dailyGoal?.goalMet ? "text-success" : "text-text-primary"
+                        )}
+                      >
+                        {dailyGoal ? `${dailyGoal.minutesStudiedToday}` : "0"}
+                        <span className="ml-1 text-meta font-medium text-text-tertiary">
+                          / {dailyGoal?.dailyGoalMinutes ?? 30} min
+                        </span>
+                      </p>
+                      {dailyGoal?.goalMet ? (
+                        <span className="shrink-0 rounded-pill border border-success/50 bg-success/15 px-2 py-0.5 text-[11px] font-bold text-success">
+                          {t("dashboard.dailyGoalReached")}
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="mt-1 text-meta font-medium text-text-secondary">
+                      {t("dashboard.dailyGoalLabel")}
+                    </p>
+                    <ProgressBar
+                      className="mt-2"
+                      value={dailyGoalPct}
+                      label={t("dashboard.dailyGoalLabel")}
+                      tone={dailyGoal?.goalMet ? "success" : "primary"}
+                    />
+                  </>
+                )}
+              </article>
             </section>
 
-            {/* 4. Study Space quick-action grid */}
+            {/* 4. Visual Study-Space Quick-Launch Hub */}
             <section aria-label={t("dashboard.studySpace")} data-testid="study-space-grid">
-              <h2 className="mb-3 font-display text-h2 font-semibold text-text-primary">{t("dashboard.studySpace")}</h2>
-              <div className="grid grid-cols-1 gap-card-gap sm:grid-cols-2 xl:grid-cols-3">
+              <h2 className="mb-3 font-display text-h2 font-semibold text-text-primary">
+                {t("dashboard.studySpace")}
+              </h2>
+              <div className="grid grid-cols-2 gap-card-gap lg:grid-cols-3">
                 {STUDY_ACTIONS.map((action) => (
                   <Link
                     key={action.id}
                     href={action.href}
-                    className="group flex items-start gap-3 rounded-card border border-border bg-surface-1 p-4 shadow-card transition hover:border-border-strong hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                    className={cx(
+                      "group flex flex-col gap-2.5 rounded-card border border-border bg-surface-1 p-4 shadow-card transition hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:flex-row sm:items-start sm:gap-3",
+                      action.hoverBorder
+                    )}
                   >
-                    <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-control bg-surface-2 text-text-primary transition group-hover:bg-accent-primary group-hover:text-on-accent">
+                    <span
+                      className={cx(
+                        "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-control bg-surface-2 text-text-primary transition group-hover:text-on-accent",
+                        action.iconBg
+                      )}
+                    >
                       <Icon name={action.icon} size={20} />
                     </span>
                     <span className="min-w-0 flex-1">
@@ -332,12 +489,14 @@ export default function DashboardPage() {
                           {t(action.titleKey)}
                         </span>
                         {action.id === "revision" && dueReviewCount > 0 ? (
-                          <span className="shrink-0 rounded-pill bg-accent-primary px-2 py-0.5 text-caption font-bold tabular-nums text-on-accent">
+                          <span className="shrink-0 rounded-pill bg-accent-revision px-2 py-0.5 text-caption font-bold tabular-nums text-on-accent">
                             {dueReviewCount}
                           </span>
                         ) : null}
                       </span>
-                      <span className="mt-0.5 block text-meta text-text-secondary">{t(action.descKey)}</span>
+                      <span className="mt-0.5 block text-caption text-text-secondary sm:text-meta">
+                        {t(action.descKey)}
+                      </span>
                     </span>
                   </Link>
                 ))}
@@ -347,7 +506,9 @@ export default function DashboardPage() {
             {/* 5. Recent activity */}
             <section id="activite" aria-label={t("dashboard.recentActivity")}>
               <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                <h2 className="font-display text-h2 font-semibold text-text-primary">{t("dashboard.recentActivity")}</h2>
+                <h2 className="font-display text-h2 font-semibold text-text-primary">
+                  {t("dashboard.recentActivity")}
+                </h2>
                 <Link
                   href="/historique"
                   className="inline-flex min-h-touch-target items-center rounded-pill border border-border bg-surface-2 px-3.5 text-meta font-semibold text-text-primary transition hover:border-border-strong hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
@@ -379,22 +540,28 @@ export default function DashboardPage() {
 
           {/* Secondary column */}
           <aside className="flex min-w-0 flex-col gap-card-gap lg:sticky lg:top-6">
-            {/* Credits */}
+            {/* AI Credits with visual quota progress bar */}
             <article
-              className={[
+              className={cx(
                 "rounded-card border bg-surface-1 p-card-padding shadow-card",
                 credits.data && credits.data.remainingToday === 0 && !credits.data.purchasedCredits
                   ? "border-danger"
                   : credits.data && credits.data.lowBalance
                     ? "border-warning"
-                    : "border-border",
-              ].join(" ")}
+                    : "border-border"
+              )}
             >
-              <p className="text-meta font-medium uppercase tracking-wide text-text-secondary">{t("dashboard.credits")}</p>
-              {credits.isLoading && <LoadingSkeleton className="mt-2 h-8 w-24" ariaLabel={t("dashboard.creditsLoading")} />}
+              <p className="text-meta font-medium uppercase tracking-wide text-text-secondary">
+                {t("dashboard.credits")}
+              </p>
+              {credits.isLoading && (
+                <LoadingSkeleton className="mt-2 h-8 w-24" ariaLabel={t("dashboard.creditsLoading")} />
+              )}
               {!credits.isLoading && credits.error && (
                 <div className="mt-2">
-                  <p className="text-body text-danger">{t("dashboard.balanceError", { error: credits.error })}</p>
+                  <p className="text-body text-danger">
+                    {t("dashboard.balanceError", { error: credits.error })}
+                  </p>
                   <button
                     type="button"
                     onClick={credits.refetch}
@@ -404,62 +571,83 @@ export default function DashboardPage() {
                   </button>
                 </div>
               )}
-              {!credits.isLoading && !credits.error && credits.data && credits.data.remainingToday === 0 && !credits.data.purchasedCredits && (
-                <div className="mt-2">
-                  <p className="font-display text-h3 font-semibold text-danger">{t("dashboard.noCredit")}</p>
-                  <p className="mt-1 text-meta text-text-secondary">
-                    {t("dashboard.quotaOut", {
-                      allowance: credits.data.dailyAllowance,
-                      date: new Date(credits.data.resetAt).toLocaleString(localeFor(lang), {
-                        dateStyle: "short",
-                        timeStyle: "short",
-                      }),
-                    })}
-                  </p>
-                  <Link
-                    href="/wallet"
-                    className="mt-3 inline-flex min-h-touch-target items-center justify-center rounded-control bg-danger px-3 text-meta font-medium text-background transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                  >
-                    {t("dashboard.recharge")}
-                  </Link>
-                </div>
-              )}
-              {!credits.isLoading && !credits.error && credits.data && (credits.data.remainingToday > 0 || !!credits.data.purchasedCredits) && (
-                <div className="mt-2">
-                  <p
-                    className={[
-                      "font-display text-h3 font-semibold",
-                      credits.data.lowBalance ? "text-warning" : "text-text-primary",
-                    ].join(" ")}
-                  >
-                    {credits.data.remainingToday}
-                    <span className="ml-1 text-meta font-medium text-text-secondary">
-                      {t("dashboard.remaining", { allowance: credits.data.dailyAllowance })}
-                    </span>
-                    {credits.data.purchasedCredits ? (
-                      <span className="ml-2 text-meta font-semibold text-success">
-                        {t("aiChat.purchased", { n: credits.data.purchasedCredits })}
+              {!credits.isLoading &&
+                !credits.error &&
+                credits.data &&
+                credits.data.remainingToday === 0 &&
+                !credits.data.purchasedCredits && (
+                  <div className="mt-2">
+                    <p className="font-display text-h3 font-semibold text-danger">
+                      {t("dashboard.noCredit")}
+                    </p>
+                    <ProgressBar
+                      className="mt-2"
+                      value={0}
+                      label={t("dashboard.creditsBarLabel")}
+                      tone="warning"
+                    />
+                    <p className="mt-2 text-meta text-text-secondary">
+                      {t("dashboard.quotaOut", {
+                        allowance: credits.data.dailyAllowance,
+                        date: new Date(credits.data.resetAt).toLocaleString(localeFor(lang), {
+                          dateStyle: "short",
+                          timeStyle: "short",
+                        }),
+                      })}
+                    </p>
+                    <Link
+                      href="/wallet"
+                      className="mt-3 inline-flex min-h-touch-target items-center justify-center rounded-control bg-danger px-3 text-meta font-medium text-background transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                    >
+                      {t("dashboard.recharge")}
+                    </Link>
+                  </div>
+                )}
+              {!credits.isLoading &&
+                !credits.error &&
+                credits.data &&
+                (credits.data.remainingToday > 0 || !!credits.data.purchasedCredits) && (
+                  <div className="mt-2">
+                    <p
+                      className={cx(
+                        "font-display text-h3 font-semibold tabular-nums",
+                        credits.data.lowBalance ? "text-warning" : "text-text-primary"
+                      )}
+                    >
+                      {credits.data.remainingToday}
+                      <span className="ml-1 text-meta font-medium text-text-secondary">
+                        {t("dashboard.remaining", { allowance: credits.data.dailyAllowance })}
                       </span>
-                    ) : null}
-                  </p>
-                  {credits.data.lowBalance && (
-                    <p className="mt-1 text-meta text-warning">{t("dashboard.lowBalance")}</p>
-                  )}
-                  <p className="mt-1 text-meta text-text-tertiary">
-                    {t("dashboard.resetAt", {
-                      date: new Date(credits.data.resetAt).toLocaleString(localeFor(lang), { timeStyle: "short", dateStyle: "short" }),
-                    })}
-                  </p>
-                </div>
-              )}
+                      {credits.data.purchasedCredits ? (
+                        <span className="ml-2 text-meta font-semibold text-success">
+                          {t("aiChat.purchased", { n: credits.data.purchasedCredits })}
+                        </span>
+                      ) : null}
+                    </p>
+                    <ProgressBar
+                      className="mt-2"
+                      value={creditsPct}
+                      label={t("dashboard.creditsBarLabel")}
+                      tone={credits.data.lowBalance ? "warning" : "secondary"}
+                    />
+                    {credits.data.lowBalance && (
+                      <p className="mt-1.5 text-meta text-warning">{t("dashboard.lowBalance")}</p>
+                    )}
+                    <p className="mt-1.5 text-caption text-text-tertiary">
+                      {t("dashboard.resetAt", {
+                        date: new Date(credits.data.resetAt).toLocaleString(localeFor(lang), {
+                          timeStyle: "short",
+                          dateStyle: "short",
+                        }),
+                      })}
+                    </p>
+                  </div>
+                )}
             </article>
 
             <FriendsPanel />
 
-            {/* Révision dues (Phase 4) — small widget over GET /reviews/due.
-                No efficacy stat exists anywhere (verified: no such field in the
-                endpoint, jobs, or ReviewSettings), so the widget shows the due
-                count only — it does not invent one. */}
+            {/* Révision dues — fixed duplicate count */}
             <article
               aria-label={t("dashboard.dueTitle")}
               className="rounded-card border border-border bg-surface-1 p-card-padding shadow-card"
@@ -471,7 +659,9 @@ export default function DashboardPage() {
                 <LoadingSkeleton className="mt-2 h-8 w-24" ariaLabel={t("dashboard.dueLoading")} />
               ) : dueReviews.error ? (
                 <div className="mt-2">
-                  <p className="text-body text-danger">{t("dashboard.dueError", { error: dueReviews.error })}</p>
+                  <p className="text-body text-danger">
+                    {t("dashboard.dueError", { error: dueReviews.error })}
+                  </p>
                   <button
                     type="button"
                     onClick={dueReviews.refetch}
@@ -482,16 +672,14 @@ export default function DashboardPage() {
                 </div>
               ) : (
                 <div className="mt-2">
-                  <p className="font-display text-h3 font-semibold text-text-primary">
+                  <p className="font-display text-h3 font-semibold tabular-nums text-text-primary">
                     {dueReviewCount}{" "}
-                    <span className="ml-1 text-meta font-medium text-text-secondary">
-                      {t(dueReviewCount === 1 ? "dashboard.dueOne" : "dashboard.dueMany", { count: dueReviewCount })}
+                    <span className="ml-0.5 text-meta font-medium text-text-secondary">
+                      {t(dueReviewCount === 1 ? "dashboard.dueUnitOne" : "dashboard.dueUnitMany")}
                     </span>
                   </p>
                   <p className="mt-1 text-meta text-text-tertiary">
-                    {dueReviewCount === 0
-                      ? t("dashboard.upToDate")
-                      : t("dashboard.spacedQueue")}
+                    {dueReviewCount === 0 ? t("dashboard.upToDate") : t("dashboard.spacedQueue")}
                   </p>
                   <Link
                     href="/revision"
@@ -503,20 +691,20 @@ export default function DashboardPage() {
               )}
             </article>
 
-            {/* Subscription */}
+            {/* Subscription — upgradeHref points to /offres */}
             <PremiumCard
               status={
                 isStaff
                   ? "active"
                   : subscription.isLoading
-                  ? "loading"
-                  : subscription.error
-                    ? "error"
-                    : !currentSubscription
-                      ? "free"
-                      : currentSubscription.cancelledAt && !currentSubscription.autoRenew
-                        ? "cancelled"
-                        : "active"
+                    ? "loading"
+                    : subscription.error
+                      ? "error"
+                      : !currentSubscription
+                        ? "free"
+                        : currentSubscription.cancelledAt && !currentSubscription.autoRenew
+                          ? "cancelled"
+                          : "active"
               }
               planName={
                 isStaff
@@ -525,7 +713,9 @@ export default function DashboardPage() {
               }
               priceLabel={isStaff ? undefined : subscriptionPrice}
               renewsAt={
-                isStaff || !currentSubscription ? undefined : formatDateShort(currentSubscription.currentPeriodEnd, lang)
+                isStaff || !currentSubscription
+                  ? undefined
+                  : formatDateShort(currentSubscription.currentPeriodEnd, lang)
               }
               endsAt={
                 isStaff || !currentSubscription || currentSubscription.autoRenew
@@ -540,19 +730,47 @@ export default function DashboardPage() {
               successMessage={isStaff ? t("premium.adminAll") : undefined}
               error={subscription.error}
               onRetry={subscription.refetch}
-              upgradeHref="/subscription"
+              upgradeHref="/offres"
             />
 
-            {/* Activation code (FR-65/BR-18) — the manual-payment redemption path,
-                shown next to the upgrade prompt it is an alternative to. */}
-            {!isStaff && (!currentSubscription || currentSubscription.cancelledAt) ? (
-              <ActivationCodeCard onRedeemed={subscription.refetch} />
+            {/* Activation code — always directly visible when free/cancelled, and accessible
+                via a compact toggle for students who already own a pack (multi-pack redemption). */}
+            {!isStaff ? (
+              !hasActivePack ? (
+                <ActivationCodeCard onRedeemed={subscription.refetch} />
+              ) : (
+                <div className="flex flex-col gap-2">
+                  <button
+                    type="button"
+                    aria-expanded={showActivationToggle}
+                    onClick={() => setShowActivationToggle((v) => !v)}
+                    className="inline-flex min-h-touch-target w-full items-center justify-center gap-2 rounded-card border border-border bg-surface-1 px-4 text-meta font-medium text-text-secondary transition hover:border-border-strong hover:bg-surface-2 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  >
+                    <Icon name="key" size={16} />
+                    <span>
+                      {showActivationToggle
+                        ? t("dashboard.hideActivationCode")
+                        : t("dashboard.haveActivationCode")}
+                    </span>
+                  </button>
+                  {showActivationToggle ? (
+                    <ActivationCodeCard
+                      onRedeemed={() => {
+                        setShowActivationToggle(false);
+                        subscription.refetch();
+                      }}
+                    />
+                  ) : null}
+                </div>
+              )
             ) : null}
 
             {/* Points quick card */}
             <article className="rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-meta font-medium uppercase tracking-wide text-text-secondary">{t("dashboard.pointsCard")}</p>
+                <p className="text-meta font-medium uppercase tracking-wide text-text-secondary">
+                  {t("dashboard.pointsCard")}
+                </p>
                 <Icon name="points" size={18} className="text-warning" />
               </div>
               <p className="mt-1 text-meta text-text-secondary">{t("dashboard.pointsCardDesc")}</p>
@@ -566,7 +784,9 @@ export default function DashboardPage() {
 
             {/* Resources */}
             <article className="rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
-              <p className="text-meta font-medium uppercase tracking-wide text-text-secondary">{t("dashboard.resources")}</p>
+              <p className="text-meta font-medium uppercase tracking-wide text-text-secondary">
+                {t("dashboard.resources")}
+              </p>
               <Link
                 href="/resources"
                 className="mt-3 inline-flex min-h-touch-target items-center justify-center rounded-pill border border-border bg-surface-2 px-4 text-meta font-semibold text-text-primary transition hover:border-border-strong hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
