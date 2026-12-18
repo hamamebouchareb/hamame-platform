@@ -9,6 +9,7 @@ import { unsuspendUsers } from "./jobs/unsuspendUsers";
 import { generateLeaderboardSnapshots } from "./jobs/generateLeaderboardSnapshots";
 import { generateContributorsLeaderboardSnapshots } from "./jobs/generateContributorsLeaderboardSnapshots";
 import { sendDailyPushReminders } from "./jobs/sendDailyPushReminders";
+import { warmPublicStatsCache } from "./routes/public.routes";
 
 const port = Number(process.env.PORT ?? 3000);
 const app = createApp();
@@ -60,4 +61,5 @@ cron.schedule("0 19 * * *", () => {
 app.listen(port, () => {
   // eslint-disable-next-line no-console
   console.log(`Hamame API listening on port ${port}`);
+  warmPublicStatsCache();
 });

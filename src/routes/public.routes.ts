@@ -22,7 +22,7 @@ export interface PublicStatsResponse {
   packs: PublicStatsPack[];
 }
 
-const CACHE_TTL_MS = 5 * 60_000;
+const CACHE_TTL_MS = 30 * 60_000;
 
 let cachedStats: { expiresAt: number; data: PublicStatsResponse } | null = null;
 let inFlightStats: Promise<PublicStatsResponse> | null = null;
@@ -42,6 +42,28 @@ const FEATURED_PUBLIC_PACKS: readonly { slug: string; title: string }[] = [
 
 export function invalidatePublicStatsCache(): void {
   cachedStats = null;
+}
+
+/**
+ * Asynchronously warms the in-memory public stats cache on server startup so
+ * the first visitor to `/` gets the ~9ms cached response instead of a cold DB hit.
+ * Never throws — DB hiccups at boot are logged and retried on the next request.
+ */
+export function warmPublicStatsCache(): void {
+  void getPublicStatsCached()
+    .then((data) => {
+      // eslint-disable-next-line no-console
+      console.log(
+        `[public-stats] Warmed cache (${data.totalQuestions} questions, ${data.packs.length} packs)`
+      );
+    })
+    .catch((err) => {
+      console.warn(
+        `[public-stats] Startup cache warmup failed (will retry on request): ${
+          err instanceof Error ? err.message : err
+        }`
+      );
+    });
 }
 
 async function loadPublicStats(): Promise<PublicStatsResponse> {
@@ -147,16 +169,21 @@ async function getPublicStatsCached(): Promise<PublicStatsResponse> {
         inFlightStats = null;
       });
   }
+  if (cachedStats) {
+    // Serve slightly stale stats immediately while refreshing in the background.
+    inFlightStats.catch(() => {});
+    return cachedStats.data;
+  }
   return inFlightStats;
 }
 
 const router = Router();
 
-// GET /api/public/stats — lightweight 5-minute cached live catalog statistics for `/`
+// GET /api/public/stats — lightweight 30-minute cached live catalog statistics for `/`
 router.get("/stats", async (_req: Request, res: Response, next: NextFunction) => {
   try {
     const data = await getPublicStatsCached();
-    res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
+    res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=1800");
     res.status(200).json(data);
   } catch (err) {
     next(err);
