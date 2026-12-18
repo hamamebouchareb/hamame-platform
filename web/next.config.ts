@@ -14,6 +14,18 @@ const nextConfig: NextConfig = {
   // pages serve SSR HTML but never hydrate — client effects (like the /messages
   // auth redirect) never run. Allow the loopback host used by the e2e harness.
   allowedDevOrigins: ["127.0.0.1", "localhost"],
+  async rewrites() {
+    const upstream = (
+      process.env.API_UPSTREAM_URL?.trim() ||
+      "https://hamame-platform-production.up.railway.app"
+    ).replace(/\/+$/, "");
+    return [
+      {
+        source: "/api/:path*",
+        destination: `${upstream}/api/:path*`,
+      },
+    ];
+  },
 };
 
 const hasSentryAuth = Boolean(process.env.SENTRY_AUTH_TOKEN?.trim());

@@ -5,6 +5,22 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 const AI_TIMEOUT_MS = 45_000;
 const SENTRY_ENABLED = Boolean(process.env.NEXT_PUBLIC_SENTRY_DSN?.trim());
 
+/**
+ * In production browser sessions on hamame.app / www.hamame.app, route API
+ * traffic through the same-origin Next.js `/api/*` rewrite (Vercel -> Railway)
+ * so zero CORS preflights occur and Algerian 4G LTE users avoid third-party
+ * proxy stalls. Local dev and Capacitor native shells keep NEXT_PUBLIC_API_URL.
+ */
+function resolveApiBaseUrl(): string {
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (host === "hamame.app" || host === "www.hamame.app") {
+      return "/api";
+    }
+  }
+  return API_BASE_URL;
+}
+
 function sanitizeEndpointPath(path: string): string {
   const withoutQuery = path.split("?")[0] ?? path;
   return withoutQuery.slice(0, 200);
@@ -147,7 +163,7 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
+    response = await fetch(`${resolveApiBaseUrl()}${path}`, {
       ...options,
       headers,
       signal: controller.signal,

@@ -26,16 +26,31 @@ export function GoogleSignInButton({
 
   useEffect(() => {
     let cancelled = false;
-    apiFetch<{ providers: { google: boolean } }>("/auth/providers")
-      .then((data) => {
-        if (!cancelled) setStatus(data.providers.google === true ? "enabled" : "disabled");
-      })
-      .catch(() => {
-        // Unreachable API — button stays hidden rather than dead.
-        if (!cancelled) setStatus("disabled");
-      });
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const loadProviders = (allowRetry: boolean) => {
+      apiFetch<{ providers: { google: boolean } }>("/auth/providers")
+        .then((data) => {
+          if (!cancelled) setStatus(data.providers.google === true ? "enabled" : "disabled");
+        })
+        .catch(() => {
+          if (cancelled) return;
+          if (allowRetry) {
+            retryTimer = setTimeout(() => {
+              if (!cancelled) loadProviders(false);
+            }, 1500);
+          } else {
+            // Unreachable API — button stays hidden rather than dead.
+            setStatus("disabled");
+          }
+        });
+    };
+
+    loadProviders(true);
+
     return () => {
       cancelled = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
     };
   }, []);
 
