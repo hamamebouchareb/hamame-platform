@@ -18,6 +18,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import type { I18nKey } from "@/lib/i18n";
 import { AiUpgradePrompt } from "@/components/AiUpgradePrompt";
+import { MarkdownContent } from "@/components/MarkdownContent";
 
 /**
  * "Demander à Hamame" — the study assistant reachable from every signed-in
@@ -279,15 +280,30 @@ function AskHamamePanel() {
               message.role === "assistant" && message.content === "" ? null : (
                 <div
                   key={`${index}-${message.role}`}
-                  className={`max-w-[90%] whitespace-pre-wrap rounded-card px-3 py-2 text-meta ${
-                    message.role === "user" ? "self-end bg-accent-primary text-on-accent" : "self-start bg-surface-2 text-text-primary"
+                  className={`max-w-[90%] rounded-card px-3 py-2 text-meta ${
+                    message.role === "user"
+                      ? "self-end whitespace-pre-wrap bg-accent-primary text-on-accent"
+                      : "self-start border border-border bg-surface-2 text-text-primary"
                   }`}
                 >
-                  {message.content.replace(/\n+$/, "")}
+                  {message.role === "assistant" ? (
+                    <MarkdownContent text={message.content.replace(/\n+$/, "")} compact className="text-text-primary" />
+                  ) : (
+                    message.content.replace(/\n+$/, "")
+                  )}
                 </div>
               )
             )}
-            {sending ? <p className="self-start text-caption text-text-tertiary">{t("aiChat.thinking")}</p> : null}
+            {sending ? (
+              <div
+                aria-busy="true"
+                aria-label={t("aiChat.thinking")}
+                className="w-4/5 self-start space-y-2 rounded-card border border-accent-secondary/30 bg-surface-2 px-3 py-2.5"
+              >
+                <div className="hamame-shimmer h-3 w-5/6 rounded-input" />
+                <div className="hamame-shimmer h-3 w-3/5 rounded-input" />
+              </div>
+            ) : null}
           </div>
         )}
         {sendError ? (

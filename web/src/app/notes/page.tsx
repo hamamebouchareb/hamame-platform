@@ -6,8 +6,17 @@ import { localeFor, type UiLanguage } from "@/lib/i18n";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { apiFetch, ApiError } from "@/lib/api";
 import { cx } from "@/lib/cx";
-import { NOTE_TAG_META, emitNotesChanged, onNotesChanged, tagLabel } from "@/lib/notes-sync";
-import { Button, Card, EmptyState, ErrorState, Input, LoadingSkeleton, PageShell } from "@/components";
+import {
+  NOTE_TAG_META,
+  emitNotesChanged,
+  getNoteAccentMeta,
+  onNotesChanged,
+  parseNoteAccent,
+  serializeNoteAccent,
+  tagLabel,
+  type NoteAccentId,
+} from "@/lib/notes-sync";
+import { Button, Card, EmptyState, ErrorState, Input, LoadingSkeleton, MarkdownContent, PageShell } from "@/components";
 import { useToast } from "@/components/Toast";
 import type { Note } from "@/lib/types";
 
@@ -58,6 +67,7 @@ export default function NotesPage() {
   const [editingTagsId, setEditingTagsId] = useState<string | null>(null);
   const [editingBodyId, setEditingBodyId] = useState<string | null>(null);
   const [editBodyText, setEditBodyText] = useState("");
+  const [editBodyAccent, setEditBodyAccent] = useState<NoteAccentId>("default");
   const [mutatingId, setMutatingId] = useState<string | null>(null);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -307,8 +317,15 @@ export default function NotesPage() {
 
         {notes.length > 0 ? (
           <ul className="mt-4 flex flex-col gap-3">
-            {notes.map((note) => (
-              <Card as="li" key={note.id}>
+            {notes.map((note) => {
+              const parsed = parseNoteAccent(note.bodyText);
+              const accentMeta = getNoteAccentMeta(parsed.accent);
+              return (
+              <Card
+                as="li"
+                key={note.id}
+                className={cx("border-l-4", accentMeta.borderClass, accentMeta.tintClass)}
+              >
                 {note.question ? (
                   <p className="text-caption font-medium uppercase tracking-wide text-text-tertiary">
                     {t("notes.questionPrefix")} {note.question.label}
@@ -344,14 +361,20 @@ export default function NotesPage() {
                         variant="primary"
                         size="sm"
                         disabled={mutatingId === note.id || !editBodyText.trim()}
-                        onClick={() => void patchNote(note.id, { bodyText: editBodyText.trim() })}
+                        onClick={() =>
+                          void patchNote(note.id, {
+                            bodyText: serializeNoteAccent(editBodyText.trim(), editBodyAccent),
+                          })
+                        }
                       >
                         {t("noteComposer.save")}
                       </Button>
                     </div>
                   </div>
                 ) : (
-                  <p className="mt-1 whitespace-pre-wrap text-body text-text-primary">{note.bodyText}</p>
+                  <div className="mt-1.5">
+                    <MarkdownContent text={note.bodyText} />
+                  </div>
                 )}
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   {note.tags.map((slug) => (
@@ -388,10 +411,11 @@ export default function NotesPage() {
                   <button
                     type="button"
                     disabled={mutatingId === note.id}
-                    onClick={() => {
-                      setEditingBodyId(note.id);
-                      setEditBodyText(note.bodyText);
-                    }}
+                      onClick={() => {
+                        setEditingBodyId(note.id);
+                        setEditBodyText(parsed.content);
+                        setEditBodyAccent(parsed.accent);
+                      }}
                     className="text-meta font-medium text-text-secondary hover:text-text-primary disabled:opacity-50"
                   >
                     {t("notes.edit")}
@@ -436,7 +460,8 @@ export default function NotesPage() {
                 ) : null}
                 <p className="mt-1 text-meta text-text-tertiary">{formatDate(note.createdAt, lang)}</p>
               </Card>
-            ))}
+              );
+            })}
           </ul>
         ) : null}
 

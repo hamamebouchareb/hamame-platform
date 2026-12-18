@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { useApiResource } from "@/lib/useApiResource";
-import { AiUpgradePrompt, Button, Card, ErrorState, LoadingSkeleton, PageShell, useAskHamame } from "@/components";
+import { AiUpgradePrompt, Button, Card, ErrorState, LoadingSkeleton, MarkdownContent, PageShell, useAskHamame } from "@/components";
 import { Input } from "@/components/Field";
 import { SUGGESTION_KEYS } from "@/components/AskHamame";
 
@@ -110,17 +110,30 @@ export default function AiChatPage() {
               message.role === "assistant" && message.content === "" ? null : (
                 <div
                   key={`${index}-${message.role}`}
-                  className={`max-w-[85%] whitespace-pre-wrap rounded-card px-4 py-2 text-body ${
+                  className={`max-w-[85%] rounded-card px-4 py-2.5 text-body ${
                     message.role === "user"
-                      ? "self-end bg-accent-primary text-on-accent"
-                      : "self-start bg-surface-2 text-text-primary"
+                      ? "self-end whitespace-pre-wrap bg-accent-primary text-on-accent"
+                      : "self-start border border-border bg-surface-2 text-text-primary"
                   }`}
                 >
-                  {message.content.replace(/\n+$/, "")}
+                  {message.role === "assistant" ? (
+                    <MarkdownContent text={message.content.replace(/\n+$/, "")} compact className="text-text-primary" />
+                  ) : (
+                    message.content.replace(/\n+$/, "")
+                  )}
                 </div>
               )
             )}
-            {sending && <p className="self-start text-caption text-text-tertiary">{t("aiChat.thinking")}</p>}
+            {sending ? (
+              <div
+                aria-busy="true"
+                aria-label={t("aiChat.thinking")}
+                className="w-3/4 self-start space-y-2 rounded-card border border-accent-secondary/30 bg-surface-2 px-4 py-3"
+              >
+                <div className="hamame-shimmer h-3.5 w-5/6 rounded-input" />
+                <div className="hamame-shimmer h-3.5 w-2/3 rounded-input" />
+              </div>
+            ) : null}
           </div>
         )}
         <div ref={bottomRef} />

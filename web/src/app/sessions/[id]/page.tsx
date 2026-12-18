@@ -663,7 +663,24 @@ export default function SessionQuestionPage() {
                   {formatRemaining(timerSeconds)}
                 </span>
               ) : null}
-              <NotesDrawerButton className={iconButtonBase} />
+              <NotesDrawerButton
+                className={iconButtonBase}
+                sessionContext={
+                  currentEntry
+                    ? {
+                        questionId: currentEntry.question.id,
+                        stem: extractRichContent(currentEntry.question.bodyRichtext).paragraphs.join("\n\n"),
+                        explanation:
+                          session.mode === "practice" &&
+                          currentAnswer.submitted &&
+                          !currentAnswer.explanationLocked &&
+                          currentAnswer.explanationParagraphs?.length
+                            ? currentAnswer.explanationParagraphs.join("\n")
+                            : undefined,
+                      }
+                    : undefined
+                }
+              />
               <button
                 type="button"
                 onClick={toggleMarkForReview}
@@ -811,7 +828,19 @@ export default function SessionQuestionPage() {
             />
             <div className="mt-3 flex flex-wrap items-start gap-3">
               <EnqueueReviewButton questionId={currentEntry.question.id} />
-              <NoteComposer questionId={currentEntry.question.id} />
+              <NoteComposer
+                questionId={currentEntry.question.id}
+                quickInsert={{
+                  stem: extractRichContent(currentEntry.question.bodyRichtext).paragraphs.join("\n\n"),
+                  explanation:
+                    session.mode === "practice" &&
+                    currentAnswer.submitted &&
+                    !currentAnswer.explanationLocked &&
+                    currentAnswer.explanationParagraphs?.length
+                      ? currentAnswer.explanationParagraphs.join("\n")
+                      : undefined,
+                }}
+              />
               {session.mode === "practice" ? (
                 <div className="min-w-[14rem] flex-1">
                   <StudyTimer embedded />

@@ -85,8 +85,28 @@ body {
   animation: hamame-enter var(--duration-enter, 150ms) var(--ease-standard, ease-out) both;
 }
 
+@keyframes hamame-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
 .hamame-skeleton {
   animation: hamame-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
   background: var(--color-surface-3);
   border-radius: var(--radius-control);
+}
+
+.hamame-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--color-surface-3) 25%,
+    color-mix(in srgb, var(--color-accent-primary) 16%, var(--color-surface-3)) 50%,
+    var(--color-surface-3) 75%
+  );
+  background-size: 200% 100%;
+  animation: hamame-shimmer 1.6s var(--ease-standard, ease-in-out) infinite;
 }

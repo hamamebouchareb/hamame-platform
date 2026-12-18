@@ -42,6 +42,8 @@ export { StudyTimer } from "@/components/StudyTimer";
 export { EnqueueReviewButton } from "@/components/EnqueueReviewButton";
 export { NoteComposer } from "@/components/NoteComposer";
 export { NotesDrawer, NotesDrawerButton } from "@/components/NotesDrawer";
+export { RichNoteEditor } from "@/components/RichNoteEditor";
+export { MarkdownContent } from "@/components/MarkdownContent";
 export { AiExplainPanel } from "@/components/AiExplainPanel";
 export { AskHamameProvider, AskHamameButton, useAskHamame } from "@/components/AskHamame";
 export { AiUpgradePrompt } from "@/components/AiUpgradePrompt";

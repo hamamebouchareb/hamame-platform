@@ -1,25 +1,44 @@
 "use client";
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { cx } from "@/lib/cx";
 import { useLanguage } from "@/context/LanguageContext";
 import { apiFetch, ApiError } from "@/lib/api";
 import {
-  NOTE_TAG_META,
   emitNotesChanged,
+  getNoteAccentMeta,
   onNotesChanged,
+  parseNoteAccent,
+  serializeNoteAccent,
   tagLabel,
+  type NoteAccentId,
 } from "@/lib/notes-sync";
 import { Icon } from "@/components/Icon";
 import { Button } from "@/components/Button";
 import { Input } from "@/components/Field";
 import { LoadingSkeleton } from "@/components/LoadingSkeleton";
+import { MarkdownContent } from "@/components/MarkdownContent";
+import { RichNoteEditor, type NoteSaveStatus } from "@/components/RichNoteEditor";
 import { useToast } from "@/components/Toast";
 import type { Note } from "@/lib/types";
 
-export function NotesDrawerButton({ className }: { className?: string }) {
+export interface NotesDrawerSessionContext {
+  questionId: string;
+  /** Question stem text for 1-click quick-insert. */
+  stem?: string;
+  /** Question explanation text (when revealed/available) for 1-click quick-insert. */
+  explanation?: string;
+}
+
+export function NotesDrawerButton({
+  className,
+  sessionContext,
+}: {
+  className?: string;
+  sessionContext?: NotesDrawerSessionContext;
+}) {
   const { t } = useLanguage();
   const [open, setOpen] = useState(false);
 
@@ -38,7 +57,7 @@ export function NotesDrawerButton({ className }: { className?: string }) {
       >
         <Icon name="notes" size={18} />
       </button>
-      <NotesDrawer open={open} onClose={() => setOpen(false)} />
+      <NotesDrawer open={open} onClose={() => setOpen(false)} sessionContext={sessionContext} />
     </>
   );
 }
@@ -46,9 +65,11 @@ export function NotesDrawerButton({ className }: { className?: string }) {
 export function NotesDrawer({
   open,
   onClose,
+  sessionContext,
 }: {
   open: boolean;
   onClose: () => void;
+  sessionContext?: NotesDrawerSessionContext;
 }) {
   const { t } = useLanguage();
   const toast = useToast();
@@ -64,9 +85,65 @@ export function NotesDrawer({
   const [actionError, setActionError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+
+  // Quick-create state scoped to sessionContext.questionId (resets cleanly on question change)
+  const sessionQuestionId = sessionContext?.questionId ?? "";
+  const [composerState, setComposerState] = useState<{
+    questionId: string;
+    open: boolean;
+    body: string;
+    tags: string[];
+    accent: NoteAccentId;
+    favorite: boolean;
+    status: NoteSaveStatus;
+  }>({
+    questionId: sessionQuestionId,
+    open: Boolean(sessionQuestionId),
+    body: "",
+    tags: [],
+    accent: "default",
+    favorite: false,
+    status: "idle",
+  });
+  const activeDraft =
+    composerState.questionId === sessionQuestionId
+      ? composerState
+      : {
+          questionId: sessionQuestionId,
+          open: Boolean(sessionQuestionId),
+          body: "",
+          tags: [] as string[],
+          accent: "default" as NoteAccentId,
+          favorite: false,
+          status: "idle" as NoteSaveStatus,
+        };
+  function updateDraft(patch: Partial<Omit<typeof activeDraft, "questionId">>) {
+    setComposerState((prev) => {
+      const base =
+        prev.questionId === sessionQuestionId
+          ? prev
+          : {
+              questionId: sessionQuestionId,
+              open: Boolean(sessionQuestionId),
+              body: "",
+              tags: [] as string[],
+              accent: "default" as NoteAccentId,
+              favorite: false,
+              status: "idle" as NoteSaveStatus,
+            };
+      return { ...base, ...patch };
+    });
+  }
+  const [creating, setCreating] = useState(false);
+
+  // Editing an existing note with auto-save feedback
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editBody, setEditBody] = useState("");
+  const [editTags, setEditTags] = useState<string[]>([]);
+  const [editAccent, setEditAccent] = useState<NoteAccentId>("default");
+  const [editStatus, setEditStatus] = useState<NoteSaveStatus>("idle");
   const [mutatingId, setMutatingId] = useState<string | null>(null);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fetchNotes = useCallback(
     async (qText: string, favOnly: boolean) => {
@@ -120,24 +197,94 @@ export function NotesDrawer({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
-  async function patchNote(
-    id: string,
-    patch: { bodyText?: string; tags?: string[]; isFavorite?: boolean }
-  ) {
-    setMutatingId(id);
+  useEffect(() => {
+    return () => {
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    };
+  }, []);
+
+  const patchNote = useCallback(
+    async (
+      id: string,
+      patch: { bodyText?: string; tags?: string[]; isFavorite?: boolean },
+      options?: { keepEditing?: boolean }
+    ) => {
+      setMutatingId(id);
+      setActionError(null);
+      if (options?.keepEditing) setEditStatus("saving");
+      try {
+        const { note } = await apiFetch<{ note: Note }>(`/notes/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify(patch),
+        });
+        setNotes((prev) => prev.map((n) => (n.id === id ? note : n)));
+        emitNotesChanged({ action: "update", note });
+        if (options?.keepEditing) {
+          setEditStatus("saved");
+        } else if (patch.bodyText !== undefined) {
+          setEditingId(null);
+          setEditStatus("idle");
+        }
+      } catch (err) {
+        setActionError(err instanceof ApiError ? err.message : t("notes.saveError"));
+        if (options?.keepEditing) setEditStatus("dirty");
+      } finally {
+        setMutatingId(null);
+      }
+    },
+    [t]
+  );
+
+  // Debounced auto-save while editing an existing note
+  function scheduleEditAutoSave(id: string, body: string, accent: NoteAccentId, tags: string[]) {
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    const trimmed = body.trim();
+    if (!trimmed) {
+      setEditStatus("dirty");
+      return;
+    }
+    setEditStatus("dirty");
+    autoSaveTimerRef.current = setTimeout(() => {
+      void patchNote(
+        id,
+        { bodyText: serializeNoteAccent(trimmed, accent), tags },
+        { keepEditing: true }
+      );
+    }, 1200);
+  }
+
+  async function createSessionNote() {
+    if (!sessionContext?.questionId || creating) return;
+    const trimmed = activeDraft.body.trim();
+    if (!trimmed) return;
+    setCreating(true);
     setActionError(null);
+    updateDraft({ status: "saving" });
     try {
-      const { note } = await apiFetch<{ note: Note }>(`/notes/${id}`, {
-        method: "PATCH",
-        body: JSON.stringify(patch),
+      const { note } = await apiFetch<{ note: Note }>("/notes", {
+        method: "POST",
+        body: JSON.stringify({
+          questionId: sessionContext.questionId,
+          bodyText: serializeNoteAccent(trimmed, activeDraft.accent),
+          tags: activeDraft.tags,
+          isFavorite: activeDraft.favorite,
+        }),
       });
-      setNotes((prev) => prev.map((n) => (n.id === id ? note : n)));
-      emitNotesChanged({ action: "update", note });
-      if (patch.bodyText !== undefined) setEditingId(null);
+      setNotes((prev) => [note, ...prev.filter((n) => n.id !== note.id)]);
+      emitNotesChanged({ action: "create", note });
+      toast.success({ title: t("noteComposer.saved") });
+      updateDraft({
+        body: "",
+        tags: [],
+        accent: "default",
+        favorite: false,
+        status: "saved",
+      });
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : t("notes.saveError"));
+      updateDraft({ status: "dirty" });
     } finally {
-      setMutatingId(null);
+      setCreating(false);
     }
   }
 
@@ -148,6 +295,7 @@ export function NotesDrawer({
       await apiFetch(`/notes/${id}`, { method: "DELETE" });
       setNotes((prev) => prev.filter((n) => n.id !== id));
       emitNotesChanged({ action: "delete", id });
+      if (editingId === id) setEditingId(null);
       toast.success({ title: t("notes.deleted") });
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : t("notes.deleteError"));
@@ -231,6 +379,58 @@ export function NotesDrawer({
         ) : null}
 
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          {/* Quick-create Super Note Editor when opened inside a QCM session */}
+          {sessionContext ? (
+            <div className="mb-4">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => updateDraft({ open: !activeDraft.open })}
+                  aria-expanded={activeDraft.open}
+                  className="inline-flex items-center gap-1.5 text-meta font-semibold text-accent-soft transition hover:text-text-primary"
+                >
+                  <span>{activeDraft.open ? "▾" : "▸"}</span>
+                  <span>{t("noteEditor.newForQuestion")}</span>
+                </button>
+              </div>
+              {activeDraft.open ? (
+                <div className="space-y-2">
+                  <RichNoteEditor
+                    id="notes-drawer-new"
+                    value={activeDraft.body}
+                    onChange={(next) => {
+                      updateDraft({ body: next, status: next.trim() ? "dirty" : "idle" });
+                    }}
+                    tags={activeDraft.tags}
+                    onTagsChange={(next) => updateDraft({ tags: next })}
+                    accent={activeDraft.accent}
+                    onAccentChange={(next) => updateDraft({ accent: next })}
+                    isFavorite={activeDraft.favorite}
+                    onFavoriteChange={(next) => updateDraft({ favorite: next })}
+                    quickInsert={{
+                      stem: sessionContext.stem,
+                      explanation: sessionContext.explanation,
+                    }}
+                    disabled={creating}
+                    status={activeDraft.status}
+                    rows={4}
+                  />
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      disabled={creating || !activeDraft.body.trim()}
+                      onClick={() => void createSessionNote()}
+                    >
+                      {creating ? t("noteComposer.saving") : t("noteComposer.save")}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           {loading && notes.length === 0 ? (
             <div className="flex flex-col gap-2.5" aria-busy="true">
               {[0, 1, 2].map((i) => (
@@ -259,10 +459,16 @@ export function NotesDrawer({
               {notes.map((note) => {
                 const isEditing = editingId === note.id;
                 const busy = mutatingId === note.id;
+                const parsed = parseNoteAccent(note.bodyText);
+                const accentMeta = getNoteAccentMeta(parsed.accent);
                 return (
                   <li
                     key={note.id}
-                    className="rounded-card border border-border bg-surface-2 p-3"
+                    className={cx(
+                      "rounded-card border border-border border-l-4 bg-surface-2 p-3",
+                      accentMeta.borderClass,
+                      accentMeta.tintClass
+                    )}
                   >
                     {note.question ? (
                       <p className="text-caption font-medium text-text-tertiary line-clamp-1">
@@ -275,49 +481,45 @@ export function NotesDrawer({
                     ) : null}
 
                     {isEditing ? (
-                      <div className="mt-1.5 space-y-2">
-                        <textarea
-                          rows={3}
-                          maxLength={2000}
+                      <div className="mt-2 space-y-2">
+                        <RichNoteEditor
                           value={editBody}
-                          onChange={(e) => setEditBody(e.target.value)}
-                          onKeyDown={(e) => e.stopPropagation()}
-                          onKeyUp={(e) => e.stopPropagation()}
-                          disabled={busy}
-                          className="w-full rounded-input border border-border bg-surface-1 px-2.5 py-1.5 text-body text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring"
+                          onChange={(next) => {
+                            setEditBody(next);
+                            scheduleEditAutoSave(note.id, next, editAccent, editTags);
+                          }}
+                          tags={editTags}
+                          onTagsChange={(nextTags) => {
+                            setEditTags(nextTags);
+                            scheduleEditAutoSave(note.id, editBody, editAccent, nextTags);
+                          }}
+                          accent={editAccent}
+                          onAccentChange={(nextAccent) => {
+                            setEditAccent(nextAccent);
+                            scheduleEditAutoSave(note.id, editBody, nextAccent, editTags);
+                          }}
+                          quickInsert={
+                            sessionContext && note.questionId === sessionContext.questionId
+                              ? {
+                                  stem: sessionContext.stem,
+                                  explanation: sessionContext.explanation,
+                                }
+                              : undefined
+                          }
+                          disabled={busy && editStatus !== "saving"}
+                          status={editStatus}
+                          rows={4}
                         />
-                        <div className="flex flex-wrap gap-1">
-                          {NOTE_TAG_META.map((meta) => {
-                            const active = note.tags.includes(meta.slug);
-                            return (
-                              <button
-                                key={meta.slug}
-                                type="button"
-                                disabled={busy}
-                                onClick={() => {
-                                  const next = active
-                                    ? note.tags.filter((s) => s !== meta.slug)
-                                    : [...note.tags, meta.slug];
-                                  void patchNote(note.id, { tags: next });
-                                }}
-                                className={cx(
-                                  "rounded-pill border px-2 py-0.5 text-[11px] font-medium",
-                                  active
-                                    ? "border-accent-primary bg-accent-primary text-on-accent"
-                                    : "border-border bg-surface-1 text-text-secondary"
-                                )}
-                              >
-                                {meta.emoji} {t(meta.labelKey)}
-                              </button>
-                            );
-                          })}
-                        </div>
                         <div className="flex justify-end gap-2">
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
-                            onClick={() => setEditingId(null)}
+                            onClick={() => {
+                              if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+                              setEditingId(null);
+                              setEditStatus("idle");
+                            }}
                             disabled={busy}
                           >
                             {t("common.cancel")}
@@ -327,19 +529,25 @@ export function NotesDrawer({
                             variant="primary"
                             size="sm"
                             disabled={busy || !editBody.trim()}
-                            onClick={() => void patchNote(note.id, { bodyText: editBody.trim() })}
+                            onClick={() => {
+                              if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+                              void patchNote(note.id, {
+                                bodyText: serializeNoteAccent(editBody.trim(), editAccent),
+                                tags: editTags,
+                              });
+                            }}
                           >
                             {t("noteComposer.save")}
                           </Button>
                         </div>
                       </div>
                     ) : (
-                      <p className="mt-1 whitespace-pre-wrap text-body text-text-primary">
-                        {note.bodyText}
-                      </p>
+                      <div className="mt-1.5">
+                        <MarkdownContent text={note.bodyText} compact />
+                      </div>
                     )}
 
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                       {note.tags.map((slug) => (
                         <span
                           key={slug}
@@ -365,8 +573,12 @@ export function NotesDrawer({
                           type="button"
                           disabled={busy}
                           onClick={() => {
+                            if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
                             setEditingId(note.id);
-                            setEditBody(note.bodyText);
+                            setEditBody(parsed.content);
+                            setEditAccent(parsed.accent);
+                            setEditTags(note.tags);
+                            setEditStatus("idle");
                           }}
                           className="text-caption font-medium text-text-secondary hover:text-text-primary disabled:opacity-50"
                         >

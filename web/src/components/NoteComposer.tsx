@@ -6,19 +6,25 @@ import { cx } from "@/lib/cx";
 import { useLanguage } from "@/context/LanguageContext";
 import { apiFetch, ApiError } from "@/lib/api";
 import {
-  NOTE_TAG_META,
   emitNotesChanged,
+  getNoteAccentMeta,
   onNotesChanged,
+  parseNoteAccent,
+  serializeNoteAccent,
   tagLabel,
+  type NoteAccentId,
 } from "@/lib/notes-sync";
 import { Icon } from "@/components/Icon";
 import { Button } from "@/components/Button";
+import { MarkdownContent } from "@/components/MarkdownContent";
+import { RichNoteEditor, type RichNoteQuickInsert } from "@/components/RichNoteEditor";
 import { useToast } from "@/components/Toast";
 import type { Note } from "@/lib/types";
 
 export interface NoteComposerProps {
   questionId?: string;
   lessonId?: string;
+  quickInsert?: RichNoteQuickInsert;
   className?: string;
 }
 
@@ -27,6 +33,7 @@ interface ComposerDraft {
   open: boolean;
   bodyText: string;
   tags: string[];
+  accent: NoteAccentId;
   isFavorite: boolean;
   saved: boolean;
   error: string | null;
@@ -38,6 +45,7 @@ function emptyDraft(targetKey: string): ComposerDraft {
     open: false,
     bodyText: "",
     tags: [],
+    accent: "default",
     isFavorite: false,
     saved: false,
     error: null,
@@ -45,7 +53,7 @@ function emptyDraft(targetKey: string): ComposerDraft {
 }
 
 /** Inline note composer & persisted per-item note list for questions, results, and lessons. */
-export function NoteComposer({ questionId, lessonId, className }: NoteComposerProps) {
+export function NoteComposer({ questionId, lessonId, quickInsert, className }: NoteComposerProps) {
   const { t } = useLanguage();
   const toast = useToast();
   const targetKey = `${questionId ?? ""}:${lessonId ?? ""}`;
@@ -58,6 +66,8 @@ export function NoteComposer({ questionId, lessonId, className }: NoteComposerPr
   const [listError, setListError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editBody, setEditBody] = useState("");
+  const [editTags, setEditTags] = useState<string[]>([]);
+  const [editAccent, setEditAccent] = useState<NoteAccentId>("default");
   const [mutatingId, setMutatingId] = useState<string | null>(null);
 
   const draft = draftState.targetKey === targetKey ? draftState : emptyDraft(targetKey);
@@ -114,13 +124,6 @@ export function NoteComposer({ questionId, lessonId, className }: NoteComposerPr
     });
   }
 
-  function toggleTag(slug: string) {
-    const next = draft.tags.includes(slug)
-      ? draft.tags.filter((tag) => tag !== slug)
-      : [...draft.tags, slug];
-    updateDraft({ tags: next });
-  }
-
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const trimmed = draft.bodyText.trim();
@@ -133,7 +136,7 @@ export function NoteComposer({ questionId, lessonId, className }: NoteComposerPr
         body: JSON.stringify({
           ...(questionId ? { questionId } : {}),
           ...(lessonId ? { lessonId } : {}),
-          bodyText: trimmed,
+          bodyText: serializeNoteAccent(trimmed, draft.accent),
           tags: draft.tags,
           isFavorite: draft.isFavorite,
         }),
@@ -145,6 +148,7 @@ export function NoteComposer({ questionId, lessonId, className }: NoteComposerPr
         open: false,
         bodyText: "",
         tags: [],
+        accent: "default",
         isFavorite: false,
         saved: true,
         error: null,
@@ -228,74 +232,29 @@ export function NoteComposer({ questionId, lessonId, className }: NoteComposerPr
       </div>
 
       {draft.open ? (
-        <form
-          onSubmit={handleSubmit}
-          className="rounded-panel border border-border bg-surface-2 p-3 text-text-primary"
-        >
-          <label htmlFor={`note-body-${targetKey}`} className="sr-only">
-            {t("noteComposer.placeholder")}
-          </label>
-          <textarea
+        <form onSubmit={handleSubmit} className="space-y-2">
+          <RichNoteEditor
             id={`note-body-${targetKey}`}
-            rows={3}
-            maxLength={2000}
-            required
             value={draft.bodyText}
-            placeholder={t("noteComposer.placeholder")}
-            onChange={(e) => updateDraft({ bodyText: e.target.value })}
-            onKeyDown={(e) => e.stopPropagation()}
-            onKeyUp={(e) => e.stopPropagation()}
+            onChange={(next) => updateDraft({ bodyText: next })}
+            tags={draft.tags}
+            onTagsChange={(next) => updateDraft({ tags: next })}
+            accent={draft.accent}
+            onAccentChange={(next) => updateDraft({ accent: next })}
+            isFavorite={draft.isFavorite}
+            onFavoriteChange={(next) => updateDraft({ isFavorite: next })}
+            quickInsert={quickInsert}
             disabled={saving}
-            className="w-full rounded-input border border-border bg-surface-1 px-3 py-2 text-body text-text-primary placeholder:text-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
+            status={saving ? "saving" : draft.bodyText.trim() ? "dirty" : "idle"}
           />
 
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            {NOTE_TAG_META.map((tag) => {
-              const selected = draft.tags.includes(tag.slug);
-              return (
-                <button
-                  key={tag.slug}
-                  type="button"
-                  aria-pressed={selected}
-                  disabled={saving}
-                  onClick={() => toggleTag(tag.slug)}
-                  className={cx(
-                    "inline-flex items-center gap-1 rounded-pill border px-2.5 py-1 text-caption font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                    selected
-                      ? "border-accent-primary bg-accent-primary/15 text-accent-soft"
-                      : "border-border bg-surface-1 text-text-secondary hover:bg-surface-3"
-                  )}
-                >
-                  <span aria-hidden>{tag.emoji}</span>
-                  <span>{t(tag.labelKey)}</span>
-                </button>
-              );
-            })}
-
-            <button
-              type="button"
-              aria-pressed={draft.isFavorite}
-              disabled={saving}
-              onClick={() => updateDraft({ isFavorite: !draft.isFavorite })}
-              className={cx(
-                "ml-auto inline-flex items-center gap-1 rounded-pill border px-2.5 py-1 text-caption font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                draft.isFavorite
-                  ? "border-warning/60 bg-warning/15 text-warning"
-                  : "border-border bg-surface-1 text-text-secondary hover:bg-surface-3"
-              )}
-            >
-              <span aria-hidden>{draft.isFavorite ? "★" : "☆"}</span>
-              <span>{t("noteComposer.favorite")}</span>
-            </button>
-          </div>
-
           {draft.error ? (
-            <p role="alert" className="mt-2 text-caption text-danger">
+            <p role="alert" className="text-caption text-danger">
               {draft.error}
             </p>
           ) : null}
 
-          <div className="mt-3 flex items-center justify-end gap-2">
+          <div className="flex items-center justify-end gap-2">
             <Button
               type="button"
               variant="ghost"
@@ -328,50 +287,30 @@ export function NoteComposer({ questionId, lessonId, className }: NoteComposerPr
           {notes.map((note) => {
             const isEditing = editingId === note.id;
             const busy = mutatingId === note.id;
+            const parsed = parseNoteAccent(note.bodyText);
+            const accentMeta = getNoteAccentMeta(parsed.accent);
             return (
               <li
                 key={note.id}
-                className="rounded-panel border border-border bg-surface-1 p-3 text-text-primary"
+                className={cx(
+                  "rounded-panel border border-border border-l-4 bg-surface-1 p-3 text-text-primary",
+                  accentMeta.borderClass,
+                  accentMeta.tintClass
+                )}
               >
                 {isEditing ? (
                   <div className="space-y-2">
-                    <textarea
-                      rows={3}
-                      maxLength={2000}
+                    <RichNoteEditor
                       value={editBody}
-                      onChange={(e) => setEditBody(e.target.value)}
-                      onKeyDown={(e) => e.stopPropagation()}
-                      onKeyUp={(e) => e.stopPropagation()}
+                      onChange={setEditBody}
+                      tags={editTags}
+                      onTagsChange={setEditTags}
+                      accent={editAccent}
+                      onAccentChange={setEditAccent}
+                      quickInsert={quickInsert}
                       disabled={busy}
-                      className="w-full rounded-input border border-border bg-surface-2 px-3 py-2 text-body text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring"
+                      status={busy ? "saving" : "dirty"}
                     />
-                    <div className="flex flex-wrap gap-1.5">
-                      {NOTE_TAG_META.map((tag) => {
-                        const active = note.tags.includes(tag.slug);
-                        return (
-                          <button
-                            key={tag.slug}
-                            type="button"
-                            disabled={busy}
-                            onClick={() => {
-                              const next = active
-                                ? note.tags.filter((s) => s !== tag.slug)
-                                : [...note.tags, tag.slug];
-                              void handlePatch(note.id, { tags: next });
-                            }}
-                            className={cx(
-                              "inline-flex items-center gap-1 rounded-pill border px-2 py-0.5 text-caption font-medium",
-                              active
-                                ? "border-accent-primary bg-accent-primary/15 text-accent-soft"
-                                : "border-border bg-surface-2 text-text-secondary"
-                            )}
-                          >
-                            <span>{tag.emoji}</span>
-                            <span>{t(tag.labelKey)}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
                     <div className="flex justify-end gap-2">
                       <Button
                         type="button"
@@ -387,17 +326,22 @@ export function NoteComposer({ questionId, lessonId, className }: NoteComposerPr
                         variant="primary"
                         size="sm"
                         disabled={busy || !editBody.trim()}
-                        onClick={() => void handlePatch(note.id, { bodyText: editBody.trim() })}
+                        onClick={() =>
+                          void handlePatch(note.id, {
+                            bodyText: serializeNoteAccent(editBody.trim(), editAccent),
+                            tags: editTags,
+                          })
+                        }
                       >
                         {t("noteComposer.save")}
                       </Button>
                     </div>
                   </div>
                 ) : (
-                  <p className="whitespace-pre-wrap text-body text-text-primary">{note.bodyText}</p>
+                  <MarkdownContent text={note.bodyText} compact />
                 )}
 
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                   {note.tags.map((slug) => (
                     <span
                       key={slug}
@@ -424,7 +368,9 @@ export function NoteComposer({ questionId, lessonId, className }: NoteComposerPr
                       disabled={busy}
                       onClick={() => {
                         setEditingId(note.id);
-                        setEditBody(note.bodyText);
+                        setEditBody(parsed.content);
+                        setEditAccent(parsed.accent);
+                        setEditTags(note.tags);
                       }}
                       className="text-caption font-medium text-text-secondary hover:text-text-primary disabled:opacity-50"
                     >

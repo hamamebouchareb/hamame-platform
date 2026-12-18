@@ -357,6 +357,7 @@ export function QuestionCard({
                   images={answer.explanationImages}
                   letterMap={letterMap}
                   correctLetters={correctLetters}
+                  questionId={questionId}
                 />
               </section>
             ) : null}
