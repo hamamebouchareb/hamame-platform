@@ -7,7 +7,8 @@ import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useLanguage } from "@/context/LanguageContext";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
-import { extractParagraphs } from "@/lib/richtext";
+import { extractParagraphs, extractRichContent } from "@/lib/richtext";
+import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
 import { ExplanationBody } from "@/components/ExplanationBody";
 import { Icon } from "@/components/Icon";
 import { NoteComposer } from "@/components/NoteComposer";
@@ -447,10 +448,16 @@ export default function SessionResultsPage() {
                     </div>
 
                     <div className="mt-2 flex flex-col gap-2 text-body font-medium leading-relaxed text-text-primary">
-                      {extractParagraphs(result.question.bodyRichtext).map((paragraph, i) => (
+                      {extractRichContent(result.question.bodyRichtext).paragraphs.map((paragraph, i) => (
                         <p key={i} className="whitespace-pre-line">{paragraph}</p>
                       ))}
                     </div>
+                    {extractRichContent(result.question.bodyRichtext).images.length > 0 ? (
+                      <QuestionMediaGallery
+                        images={extractRichContent(result.question.bodyRichtext).images}
+                        className="mt-3"
+                      />
+                    ) : null}
 
                     {result.clinicalCaseParts.length > 0 && (
                       <ol className="mt-3 flex flex-col gap-2">
@@ -534,20 +541,25 @@ export default function SessionResultsPage() {
                           {t("qcard.unlockExplanations")}
                         </Link>
                       </section>
-                    ) : extractParagraphs(result.explanation).length > 0 ? (
-                      <section className="mt-3 rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
-                        <h3 className="mb-2 text-meta font-semibold uppercase tracking-wide text-accent-soft">
-                          {t("qcard.explanation")}
-                        </h3>
-                        <ExplanationBody
-                          paragraphs={extractParagraphs(result.explanation)}
-                          letterMap={presentedLetterMap(result.options)}
-                          correctLetters={result.options
-                            .map((option, index) => (option.isCorrect ? LETTERS[index] : null))
-                            .filter((letter): letter is string => letter !== null)}
-                        />
-                      </section>
-                    ) : null}
+                    ) : (() => {
+                      const expl = extractRichContent(result.explanation);
+                      if (expl.paragraphs.length === 0 && expl.images.length === 0) return null;
+                      return (
+                        <section className="mt-3 rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
+                          <h3 className="mb-2 text-meta font-semibold uppercase tracking-wide text-accent-soft">
+                            {t("qcard.explanation")}
+                          </h3>
+                          <ExplanationBody
+                            paragraphs={expl.paragraphs}
+                            images={expl.images}
+                            letterMap={presentedLetterMap(result.options)}
+                            correctLetters={result.options
+                              .map((option, index) => (option.isCorrect ? LETTERS[index] : null))
+                              .filter((letter): letter is string => letter !== null)}
+                          />
+                        </section>
+                      );
+                    })()}
 
                     <NoteComposer questionId={result.question.id} className="mt-3" />
                   </li>

@@ -6,7 +6,7 @@ import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useLanguage } from "@/context/LanguageContext";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
-import { extractParagraphs } from "@/lib/richtext";
+import { extractParagraphs, extractRichContent } from "@/lib/richtext";
 import { EnqueueReviewButton, LoadingSkeleton, Modal, NoteComposer, NotesDrawerButton, QuestionCard, StudyTimer } from "@/components";
 import { Icon } from "@/components/Icon";
 import { useToast } from "@/components/Toast";
@@ -254,6 +254,7 @@ export default function SessionQuestionPage() {
           }
         );
 
+        const explanationContent = attempt.explanation ? extractRichContent(attempt.explanation) : null;
         setAnswers((prev) => ({
           ...prev,
           [targetEntry.sessionQuestionId]: {
@@ -261,7 +262,8 @@ export default function SessionQuestionPage() {
             submitted: true,
             submitError: null,
             isCorrect: attempt.isCorrect,
-            explanationParagraphs: attempt.explanation ? extractParagraphs(attempt.explanation) : undefined,
+            explanationParagraphs: explanationContent?.paragraphs,
+            explanationImages: explanationContent?.images,
             explanationLocked: Boolean(attempt.explanationLocked),
             correctOptionIds: attempt.correctOptionIds,
           },
@@ -786,7 +788,8 @@ export default function SessionQuestionPage() {
                   ) : null}
                 </>
               }
-              questionText={extractParagraphs(currentEntry.question.bodyRichtext)}
+              questionText={extractRichContent(currentEntry.question.bodyRichtext).paragraphs}
+              questionImages={extractRichContent(currentEntry.question.bodyRichtext).images}
               type={currentEntry.question.type}
               options={currentEntry.options}
               clinicalCaseParts={currentEntry.clinicalCaseParts}

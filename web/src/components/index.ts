@@ -25,6 +25,7 @@ export { ProgressBar } from "@/components/ProgressBar";
 export { SessionBuilder, type SessionConfig, type SessionBuilderPrefill } from "@/components/SessionBuilder";
 export { ResidanatLadder } from "@/components/ResidanatLadder";
 export { QuestionCard } from "@/components/QuestionCard";
+export { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
 export { AnswerOption } from "@/components/AnswerOption";
 export { ReviewCard } from "@/components/ReviewCard";
 export { RevisionCard } from "@/components/RevisionCard";

@@ -2,10 +2,13 @@
 
 import { cx } from "@/lib/cx";
 import { useLanguage } from "@/context/LanguageContext";
+import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
 
 export interface ExplanationBodyProps {
   /** Raw explanation paragraphs (extractParagraphs output; may hold "\n" line breaks). */
   paragraphs: string[];
+  /** Optional deduplicated https:// image URLs extracted from explanation_richtext. */
+  images?: string[];
   /** Paper letter ("A"…) → letter shown on screen (options are shuffled per session). */
   letterMap?: Record<string, string>;
   /** On-screen letters of the correct options. */
@@ -36,7 +39,13 @@ function chunkParagraph(text: string): string[] {
 }
 
 /** Practice-mode explanation: summary paragraphs, then one row per option. */
-export function ExplanationBody({ paragraphs, letterMap, correctLetters = [], className }: ExplanationBodyProps) {
+export function ExplanationBody({
+  paragraphs,
+  images = [],
+  letterMap,
+  correctLetters = [],
+  className,
+}: ExplanationBodyProps) {
   const { t } = useLanguage();
   const lines = paragraphs.flatMap((p) => p.split(/\r?\n/)).map((l) => l.trim()).filter(Boolean);
 
@@ -54,7 +63,7 @@ export function ExplanationBody({ paragraphs, letterMap, correctLetters = [], cl
   choices.sort((a, b) => a.letter.localeCompare(b.letter));
   const correct = new Set(correctLetters);
 
-  if (summary.length === 0 && choices.length === 0) return null;
+  if (summary.length === 0 && choices.length === 0 && images.length === 0) return null;
 
   return (
     <div className={cx("flex flex-col gap-4", className)}>
@@ -97,6 +106,7 @@ export function ExplanationBody({ paragraphs, letterMap, correctLetters = [], cl
           </ul>
         </div>
       ) : null}
+      {images.length > 0 ? <QuestionMediaGallery images={images} /> : null}
     </div>
   );
 }

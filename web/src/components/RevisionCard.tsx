@@ -5,12 +5,13 @@ import Link from "next/link";
 import { cx } from "@/lib/cx";
 import { useLanguage } from "@/context/LanguageContext";
 import type { I18nKey } from "@/lib/i18n";
-import { extractParagraphs } from "@/lib/richtext";
+import { extractRichContent } from "@/lib/richtext";
 import type { DueReviewItem } from "@/lib/types";
 import { Button } from "@/components/Button";
 import { Card } from "@/components/Card";
 import { ErrorState } from "@/components/ErrorState";
 import { ExplanationBody } from "@/components/ExplanationBody";
+import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
 
 const LETTERS = "ABCDEFGHIJ".split("");
 
@@ -85,8 +86,10 @@ export function RevisionCard({ item, isSubmitting = false, error, onRate, classN
   const flashcard = item.flashcard;
   const lesson = item.lesson;
 
-  const questionParagraphs = question ? extractParagraphs(question.bodyRichtext) : [];
-  const explanationParagraphs = question ? extractParagraphs(question.explanationRichtext) : [];
+  const questionContent = question ? extractRichContent(question.bodyRichtext) : { paragraphs: [], images: [] };
+  const explanationContent = question ? extractRichContent(question.explanationRichtext) : { paragraphs: [], images: [] };
+  const questionParagraphs = questionContent.paragraphs;
+  const explanationParagraphs = explanationContent.paragraphs;
   const correctLetters = question
     ? question.options
         .map((opt, idx) => (opt.isCorrect ? LETTERS[idx] : null))
@@ -135,6 +138,9 @@ export function RevisionCard({ item, isSubmitting = false, error, onRate, classN
                 </p>
               ))}
             </div>
+            {questionContent.images.length > 0 ? (
+              <QuestionMediaGallery images={questionContent.images} />
+            ) : null}
 
             {question.options.length > 0 ? (
               <ul className="flex flex-col gap-1.5" aria-label={t("qcard.optionsAria")}>
@@ -172,8 +178,12 @@ export function RevisionCard({ item, isSubmitting = false, error, onRate, classN
                     {t("rcard.correctAnswers")} : {correctLetters.join(", ")}
                   </p>
                 ) : null}
-                {explanationParagraphs.length > 0 ? (
-                  <ExplanationBody paragraphs={explanationParagraphs} correctLetters={correctLetters} />
+                {explanationParagraphs.length > 0 || explanationContent.images.length > 0 ? (
+                  <ExplanationBody
+                    paragraphs={explanationParagraphs}
+                    images={explanationContent.images}
+                    correctLetters={correctLetters}
+                  />
                 ) : null}
               </div>
             ) : null}

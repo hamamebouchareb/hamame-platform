@@ -7,6 +7,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { AnswerOption } from "@/components/AnswerOption";
 import { AiExplainPanel } from "@/components/AiExplainPanel";
 import { ExplanationBody } from "@/components/ExplanationBody";
+import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
 import { ShareWithFriend } from "@/components/ShareWithFriend";
 import type { ClinicalCasePartRef, QuestionOptionRef, QuestionType } from "@/lib/types";
 
@@ -18,6 +19,7 @@ export interface QuestionAnswerState {
   submitted: boolean;
   isCorrect?: boolean | null;
   explanationParagraphs?: string[];
+  explanationImages?: string[];
   explanationLocked?: boolean;
   submitError?: string | null;
   /** Correct option ids (practice mode, post-submit only — never in exam mode). */
@@ -32,6 +34,7 @@ export interface QuestionAnswerState {
 export interface QuestionCardProps {
   meta?: ReactNode;
   questionText: string[];
+  questionImages?: string[];
   type: QuestionType;
   options: QuestionOptionRef[];
   clinicalCaseParts?: ClinicalCasePartRef[];
@@ -65,6 +68,7 @@ const isChoiceType = (type: QuestionType) => type === "QCM" || type === "QCS";
 export function QuestionCard({
   meta,
   questionText,
+  questionImages,
   type,
   options,
   clinicalCaseParts,
@@ -216,9 +220,15 @@ export function QuestionCard({
         </div>
       ) : null}
 
-      <p className="mt-3 whitespace-pre-line text-body font-semibold leading-relaxed text-text-primary sm:text-[1.0625rem]">
-        {stem}
-      </p>
+      {stem ? (
+        <p className="mt-3 whitespace-pre-line text-body font-semibold leading-relaxed text-text-primary sm:text-[1.0625rem]">
+          {stem}
+        </p>
+      ) : null}
+
+      {questionImages && questionImages.length > 0 ? (
+        <QuestionMediaGallery images={questionImages} className="mt-3" />
+      ) : null}
 
       {clinicalCaseParts && clinicalCaseParts.length > 0 ? (
         <ol className="mt-3 flex flex-col gap-2">
@@ -337,13 +347,14 @@ export function QuestionCard({
                   {t("qcard.unlockExplanations")}
                 </Link>
               </section>
-            ) : (answer.explanationParagraphs?.length ?? 0) > 0 ? (
+            ) : (answer.explanationParagraphs?.length ?? 0) > 0 || (answer.explanationImages?.length ?? 0) > 0 ? (
               <section className="rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
                 <h3 className="mb-2 text-meta font-semibold uppercase tracking-wide text-accent-soft">
                   {t("qcard.explanation")}
                 </h3>
                 <ExplanationBody
                   paragraphs={answer.explanationParagraphs ?? []}
+                  images={answer.explanationImages}
                   letterMap={letterMap}
                   correctLetters={correctLetters}
                 />
