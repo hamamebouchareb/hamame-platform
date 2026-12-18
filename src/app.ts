@@ -23,7 +23,8 @@ function parseCorsOrigins(raw: string | undefined): string[] {
 const corsOptions: cors.CorsOptions = {
   origin: parseCorsOrigins(process.env.ALLOWED_ORIGINS ?? process.env.CORS_ORIGIN),
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization"],
+  allowedHeaders: ["Content-Type", "Authorization", "sentry-trace", "baggage"],
+  maxAge: 86400,
 };
 
 export function createApp() {

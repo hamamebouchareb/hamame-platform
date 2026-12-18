@@ -1,6 +1,41 @@
+import * as Sentry from "@sentry/nextjs";
+
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3000/api";
 const DEFAULT_TIMEOUT_MS = 20_000;
 const AI_TIMEOUT_MS = 45_000;
+const SENTRY_ENABLED = Boolean(process.env.NEXT_PUBLIC_SENTRY_DSN?.trim());
+
+function sanitizeEndpointPath(path: string): string {
+  const withoutQuery = path.split("?")[0] ?? path;
+  return withoutQuery.slice(0, 200);
+}
+
+function reportApiFailureToSentry(
+  error: ApiError,
+  method: string,
+  path: string
+): void {
+  if (!SENTRY_ENABLED) return;
+  try {
+    const endpoint = sanitizeEndpointPath(path);
+    Sentry.captureException(error, {
+      tags: {
+        api_method: method.toUpperCase(),
+        api_endpoint: endpoint,
+        api_status: String(error.status),
+        api_code: error.code,
+      },
+      extra: {
+        endpoint,
+        method: method.toUpperCase(),
+        status: error.status,
+        code: error.code,
+      },
+    });
+  } catch {
+    // Telemetry must never interfere with API error handling.
+  }
+}
 
 function getUiLang(): "fr" | "en" {
   if (typeof window === "undefined") return "fr";
@@ -76,10 +111,17 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   const token = getStoredToken();
 
   const headers = new Headers(options.headers);
-  headers.set("Content-Type", "application/json");
+  if (
+    options.body != null &&
+    !(typeof FormData !== "undefined" && options.body instanceof FormData) &&
+    !headers.has("Content-Type")
+  ) {
+    headers.set("Content-Type", "application/json");
+  }
   if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`);
   }
+  const method = (options.method ?? "GET").toUpperCase();
 
   const timeoutMs = path === "/ai" || path.startsWith("/ai/") ? AI_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
   const controller = new AbortController();
@@ -112,7 +154,9 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
     });
   } catch (err) {
     if (timedOut) {
-      throw new ApiError(408, "REQUEST_TIMEOUT", localizedTimeoutMessage());
+      const timeoutError = new ApiError(408, "REQUEST_TIMEOUT", localizedTimeoutMessage());
+      reportApiFailureToSentry(timeoutError, method, path);
+      throw timeoutError;
     }
     if (externalSignal?.aborted) {
       throw err;
@@ -175,7 +219,11 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
         window.location.assign(`/login${query}`);
       }
     }
-    throw new ApiError(response.status, code, message, details);
+    const apiError = new ApiError(response.status, code, message, details);
+    if (response.status >= 500) {
+      reportApiFailureToSentry(apiError, method, path);
+    }
+    throw apiError;
   }
 
   return data as T;
