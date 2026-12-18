@@ -650,7 +650,15 @@ function WalletContent() {
                   <Card as="section">
                     <h3 className="text-body font-semibold text-text-primary">{t("wal.buyCodeTitle")}</h3>
                     {contacts.length === 0 ? (
-                      <p className="mt-2 text-meta text-text-secondary">{t("wal.noContacts")}</p>
+                      <p className="mt-2 text-meta text-text-secondary">
+                        {t("wal.noContacts")}{" "}
+                        <a
+                          href="mailto:support@hamame.app"
+                          className="font-semibold text-accent-soft underline-offset-2 hover:underline"
+                        >
+                          support@hamame.app
+                        </a>
+                      </p>
                     ) : (
                       <ul className="mt-3 flex flex-col gap-2">
                         {contacts.map(({ name, href }) => (
@@ -666,6 +674,15 @@ function WalletContent() {
                             </a>
                           </li>
                         ))}
+                        <li>
+                          <a
+                            href="mailto:support@hamame.app"
+                            className="flex min-h-touch-target items-center justify-between rounded-control border border-border px-4 text-body font-medium text-text-primary transition hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                          >
+                            <span>support@hamame.app</span>
+                            <span className="text-meta text-text-secondary">{t("wal.contact")} →</span>
+                          </a>
+                        </li>
                       </ul>
                     )}
                   </Card>

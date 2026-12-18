@@ -1,6 +1,6 @@
 ## Conditions générales d'utilisation
 
-Dernière mise à jour : Décembre 2026. Site officiel : https://hamame.app. Éditeur : Abderrahmane Hamame Bouchareb, Sétif, Algérie. Contact : hamamebouchareb@gmail.com.
+Dernière mise à jour : 18 décembre 2026. Site officiel : https://hamame.app. Éditeur : Abderrahmane Hamame Bouchareb, Sétif, Algérie. Contact : contact@hamame.app · Support : support@hamame.app.
 
 ### 1. Objet
 
@@ -22,9 +22,9 @@ Les questions, explications, cours, textes et l'interface appartiennent à Abder
 
 Hamame est un outil de préparation aux examens, pas un avis médical ni une référence clinique. Le contenu est relu avant publication mais peut contenir des erreurs. Les réponses de l'intelligence artificielle peuvent être inexactes. Nous ne garantissons aucun résultat aux examens.
 
-### 6. Offres et paiement
+### 6. Offres, packs et paiement
 
-L'offre gratuite donne accès à la banque de questions (dans la limite quotidienne affichée), aux modes entraînement et examen, à des statistiques de base, aux Points d'étude gratuits et à un quota quotidien de crédits d'IA. L'offre Premium ajoute les QCM illimités, les cours officiels complets, les simulations et un quota d'IA généreux (sans jamais facturer par QCM). Les tarifs affichés sur https://hamame.app/offres au moment de l'activation s'appliquent. L'activation peut se faire par code d'activation, virement CCP/BaridiMob via votre portefeuille de jetons prépayés, ou échange de Points d'étude gratuits. Le code est personnel et à usage unique. À l'expiration de la période couverte, votre compte repasse à l'offre gratuite. Remboursement : les codes d'activation utilisés et périodes entamées ne sont pas remboursables, sauf obligation légale ou dysfonctionnement majeur du service ; contactez-nous par e-mail pour toute demande.
+Hamame fonctionne selon un modèle par packs. Les packs gratuits (dont les Annales Officielles) offrent un accès illimité aux QCM concernés, aux modes entraînement et examen, aux statistiques, aux Points d'étude gratuits et à un quota quotidien de crédits d'IA. Les packs Premium débloquent en illimité les packs Externat ou Résidanat choisis ainsi qu'un quota quotidien supérieur de crédits d'IA (avec la possibilité d'acheter des packs de crédits d'IA supplémentaires sans expiration). Vous pouvez détenir plusieurs packs actifs simultanément (abonnements multi-packs). Les tarifs en DA (DZD) affichés au moment de la commande et sur https://hamame.app/offres s'appliquent. Le paiement s'effectue directement dans l'application via Chargily Pay (carte CIB / Edahabia), par virement BaridiMob / CCP avec vérification de reçu, par code d'activation officiel, ou par échange de Points d'étude. Le code d'activation est personnel et à usage unique. Il n'y a aucun renouvellement automatique : à l'expiration de la période couverte, le pack concerné repasse à l'état verrouillé sans prélèvement. Remboursement : les codes d'activation utilisés et périodes entamées ne sont pas remboursables, sauf obligation légale ou dysfonctionnement majeur du service ; pour toute demande d'aide ou de remboursement, écrivez à support@hamame.app.
 
 ### 7. Suspension et résiliation
 
@@ -40,4 +40,4 @@ Le traitement de vos données est décrit dans notre politique de confidentialit
 
 ### 10. Modifications et droit applicable
 
-Nous pouvons modifier ces conditions ; la version en vigueur est celle publiée sur le site. Elles sont régies par le droit algérien. En cas de litige, la juridiction compétente est le tribunal de Sétif. Contact : hamamebouchareb@gmail.com.
+Nous pouvons modifier ces conditions ; la version en vigueur est celle publiée sur le site. Elles sont régies par le droit algérien. En cas de litige, la juridiction compétente est le tribunal de Sétif. Contact : contact@hamame.app · Support : support@hamame.app.

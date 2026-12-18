@@ -1,6 +1,6 @@
 ## Privacy Policy
 
-Last updated: December 2026. Official website: https://hamame.app. Publisher: Abderrahmane Hamame Bouchareb, Sétif, Algeria. Contact: hamamebouchareb@gmail.com.
+Last updated: December 18, 2026. Official website: https://hamame.app. Publisher: Abderrahmane Hamame Bouchareb, Sétif, Algeria. Contact: contact@hamame.app · Support: support@hamame.app.
 
 ### 1. Who we are
 
@@ -11,14 +11,14 @@ Hamame is an exam-preparation platform for Algerian students of medicine, dentis
 - Account: email address and/or phone number, full name, password (stored only in an irreversibly hashed form), faculty, year, university and wilaya as you provide them, a link to a profile photo if you add one, and your language and theme.
 - Sign-in with Google (optional): a stable identifier provided by Google, linked to your account.
 - Study activity: sessions, answers, scores, notes, flashcards, day streaks, progress, badges, friends and leaderboards.
-- Subscription: plan, dates, amount, payment method, payment reference or the activation code used. Payments are made outside the platform and we do not store any bank card number.
+- Orders and packs: active packs, dates, amount in DA, payment method (Chargily Pay CIB / Edahabia, BaridiMob / CCP transfer receipt, activation code, or Study Points), and order reference. Card payments are processed securely by Chargily Pay; we never store any bank card number.
 - Notifications: in-app notifications and, if you enable them, your browser push subscription.
-- Technical data: IP address and logs kept by our hosting providers, used for security and abuse prevention.
+- Technical data: IP address, hosting logs, and technical error reports (with default PII collection disabled), used for security, reliability, and abuse prevention.
 
 ### 3. Why we use it
 
 - To provide the service you asked for: creating your account, offering questions and courses, tracking your progress.
-- To manage your subscription and activation codes.
+- To manage your packs, orders, transfer receipts, and activation codes.
 - To send service messages: email or phone verification, password reset, notifications.
 - To protect the service against abuse and unauthorized access.
 - To produce aggregated statistics, for example how answers to a question are distributed.
@@ -31,11 +31,11 @@ Some features (hints, explanations, assistant) send to our AI provider (Google G
 
 ### 5. Providers and hosting
 
-We use: Supabase (database, Ireland region), Railway (application server), Vercel (website https://hamame.app), Resend (email delivery), Twilio (SMS delivery), Google (optional sign-in and Gemini AI) and Anthropic (AI features). We do not sell your data and we do not show advertising. Some of these providers are located outside Algeria, so your data may be processed abroad.
+We use: Vercel (website https://hamame.app), Railway (application server), Supabase (PostgreSQL database, Ireland region), Cloudflare and Cloudflare R2 (CDN, security, and file/receipt storage), Resend (transactional email delivery), Sentry (error monitoring with default PII disabled), Google OAuth (optional sign-in), Chargily Pay (CIB / Edahabia payments), as well as Google Gemini and Anthropic (AI features). We do not sell your data and we do not show targeted advertising. Some of these providers are located outside Algeria, so your data may be processed abroad.
 
 ### 6. Browser storage
 
-Today we use no advertising cookies and no analytics tools. The site stores in your browser's local storage: your sign-in token, your language, your theme, your choice to skip the welcome screen and your current study session.
+Today we use no advertising cookies and no ad-tracking tools. The site stores in your browser's local storage: your sign-in token, your language, your theme, your choice to skip the welcome screen and your current study session.
 
 ### 7. Retention
 
@@ -43,7 +43,7 @@ We keep your data while your account exists. If you delete your account, your pe
 
 ### 8. Your rights
 
-You can access your data, correct it, ask for its deletion, object to certain processing, withdraw your consent and obtain a copy of your data. You can export your data and delete your account from your account, or write to hamamebouchareb@gmail.com. You may also lodge a complaint with the national authority for personal data protection (ANPDP).
+You can access your data, correct it, ask for its deletion, object to certain processing, withdraw your consent and obtain a copy of your data. You can export your data and delete your account from your account, or write to contact@hamame.app (or support@hamame.app for support inquiries). You may also lodge a complaint with the national authority for personal data protection (ANPDP).
 
 ### 9. Security, age, changes
 

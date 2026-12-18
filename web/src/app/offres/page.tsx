@@ -14,7 +14,7 @@ import type { AiCreditPack, PacksCatalogResponse } from "@/lib/types";
 
 interface PlanRow {
   name: string;
-  features: { aiCredits?: { dailyAllowance: number }; dailyQuestionLimit?: number };
+  features: { aiCredits?: { dailyAllowance: number } };
 }
 
 interface Catalog {
@@ -65,7 +65,11 @@ export default function OffersPage() {
   const rows: { label: string; free: string; premium: string }[] = [
     { label: t("offers.rowQuestions"), free: t("offers.freeQuestions"), premium: t("offers.premQuestions") },
     { label: t("offers.rowResources"), free: t("offers.freeResources"), premium: t("offers.premResources") },
-    { label: t("offers.rowAi"), free: String(freeAi), premium: String(premiumAi) },
+    {
+      label: t("offers.rowAi"),
+      free: t("offers.aiPerDay", { n: freeAi }),
+      premium: t("offers.aiPerDayPremium", { n: premiumAi }),
+    },
     { label: t("offers.rowExtraAi"), free: t("offers.extraAi"), premium: t("offers.extraAi") },
     { label: t("offers.rowSimulations"), free: t("offers.included"), premium: t("offers.included") },
   ];

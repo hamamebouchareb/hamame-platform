@@ -4,8 +4,8 @@
 //   RESEND_API_KEY — required to actually send. When unset, sending is skipped
 //     (dev fallback): the caller keeps working and the raw token stays available
 //     via the server log + the non-production response body, same as before.
-//   EMAIL_FROM — sender identity, e.g. "Hamame <no-reply@hamame.dz>". Must be a
-//     verified sender/domain in Resend. Defaults to "Hamame <no-reply@hamame.dz>".
+//   EMAIL_FROM — sender identity, e.g. "Hamame <noreply@hamame.app>". Must be a
+//     verified sender/domain in Resend. Defaults to "Hamame <noreply@hamame.app>".
 //   FRONTEND_URL — base URL of the web app, used to build the /verify?token= and
 //     /reset-password?token= links (e.g. "https://hamame-platform-wcpk.vercel.app").
 //     Defaults to the local frontend dev server so local setups work with zero config.
@@ -14,6 +14,7 @@
 // return false and log a warning so auth flows can never hard-fail on email.
 
 const RESEND_API_URL = "https://api.resend.com/emails";
+const EMAIL_REPLY_TO = "support@hamame.app";
 
 export interface VerificationEmailInput {
   to: string;
@@ -44,7 +45,7 @@ async function sendViaResend(to: string, kind: string, subject: string, text: st
     return false;
   }
 
-  const from = process.env.EMAIL_FROM ?? "Hamame <no-reply@hamame.dz>";
+  const from = process.env.EMAIL_FROM ?? "Hamame <noreply@hamame.app>";
 
   try {
     const response = await fetch(RESEND_API_URL, {
@@ -53,7 +54,7 @@ async function sendViaResend(to: string, kind: string, subject: string, text: st
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ from, to: [to], subject, text }),
+      body: JSON.stringify({ from, reply_to: EMAIL_REPLY_TO, to: [to], subject, text }),
     });
 
     if (!response.ok) {
@@ -75,7 +76,7 @@ export async function sendVerificationEmail(input: VerificationEmailInput): Prom
     input.to,
     "verification",
     "Vérifiez votre adresse email — Hamame",
-    `${greeting}\n\nMerci de vous être inscrit sur Hamame. Confirmez votre adresse email en cliquant sur ce lien (valable 24 heures) :\n\n${link}\n\nSi vous n'avez pas créé ce compte, ignorez simplement cet email.`
+    `${greeting}\n\nMerci de vous être inscrit sur Hamame. Confirmez votre adresse email en cliquant sur ce lien (valable 24 heures) :\n\n${link}\n\nSi vous n'avez pas créé ce compte, ignorez simplement cet email.\nBesoin d'aide ? Contactez-nous à support@hamame.app.`
   );
 }
 
@@ -86,6 +87,6 @@ export async function sendPasswordResetEmail(input: PasswordResetEmailInput): Pr
     input.to,
     "password-reset",
     "Réinitialisez votre mot de passe — Hamame",
-    `${greeting}\n\nVous avez demandé la réinitialisation de votre mot de passe Hamame. Cliquez sur ce lien (valable 1 heure) :\n\n${link}\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez simplement cet email.`
+    `${greeting}\n\nVous avez demandé la réinitialisation de votre mot de passe Hamame. Cliquez sur ce lien (valable 1 heure) :\n\n${link}\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez simplement cet email.\nBesoin d'aide ? Contactez-nous à support@hamame.app.`
   );
 }
