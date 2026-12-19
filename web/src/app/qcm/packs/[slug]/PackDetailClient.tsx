@@ -625,7 +625,7 @@ export default function PackDetailClient({
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="truncate font-display text-body font-semibold text-text-primary">
+                <span className="line-clamp-2 break-words font-display text-body font-semibold text-text-primary sm:truncate">
                   {mod.category}
                 </span>
                 {modDone ? (
@@ -700,7 +700,7 @@ export default function PackDetailClient({
                   className="flex items-center justify-between gap-2 px-card-padding py-2.5"
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-meta font-medium text-text-primary">
+                    <p className="line-clamp-2 break-words text-meta font-medium text-text-primary sm:truncate">
                       {c.subcategory}
                     </p>
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-caption text-text-secondary tabular-nums">
@@ -930,7 +930,7 @@ export default function PackDetailClient({
                         setStartError(null);
                       }}
                       className={cx(
-                        "min-h-touch-target truncate rounded-pill px-4 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                        "min-h-touch-target truncate rounded-pill px-2.5 text-caption font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:px-4 sm:text-meta",
                         active
                           ? "bg-accent-qcm text-white shadow-glow-qcm"
                           : "text-text-secondary hover:text-text-primary"

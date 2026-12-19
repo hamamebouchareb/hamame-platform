@@ -492,7 +492,7 @@ export default function HistoryPage() {
             <ButtonLink
               href={`/sessions/${latestUnfinished.id}`}
               variant="primary"
-              className="shrink-0"
+              className="w-full shrink-0 sm:w-auto"
             >
               {t("history.resumeCta")} →
             </ButtonLink>

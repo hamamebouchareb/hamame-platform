@@ -240,7 +240,7 @@ export default function DashboardPage() {
             </div>
           </div>
         </div>
-        <main className="mx-auto w-full max-w-6xl flex-1 px-card-padding py-section-gap">
+        <main className="mx-auto w-full max-w-6xl flex-1 overflow-x-clip px-card-padding py-section-gap pb-24 md:pb-section-gap">
           <div className="grid gap-section-gap lg:grid-cols-[minmax(0,1fr)_300px]">
             <div className="flex flex-col gap-section-gap">
               <LoadingSkeleton className="h-24 w-full rounded-card" />
@@ -341,7 +341,7 @@ export default function DashboardPage() {
     <>
       <AppHeader user={user} onLogout={handleLogout} />
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-card-padding py-section-gap">
+      <main className="mx-auto w-full max-w-6xl flex-1 overflow-x-clip px-card-padding py-section-gap pb-24 md:pb-section-gap">
         <div className="grid gap-section-gap lg:grid-cols-[minmax(0,1fr)_300px] lg:items-start">
           <div className="flex min-w-0 flex-col gap-section-gap">
             {/* 0. Email-verification nudge */}
@@ -381,11 +381,11 @@ export default function DashboardPage() {
                 aria-label={t("dashboard.priorityTitle")}
                 className="flex flex-col items-start justify-between gap-3 rounded-card border border-accent-qcm/45 bg-gradient-to-r from-accent-qcm/12 via-surface-1 to-surface-1 px-4 py-3.5 shadow-card sm:flex-row sm:items-center"
               >
-                <div className="min-w-0">
+                <div className="w-full min-w-0">
                   <p className="text-caption font-semibold uppercase tracking-wide text-accent-soft">
                     ✦ {t("dashboard.priorityTitle")}
                   </p>
-                  <p className="mt-0.5 truncate font-display text-body font-semibold text-text-primary">
+                  <p className="mt-0.5 line-clamp-2 font-display text-body font-semibold text-text-primary sm:truncate">
                     {recommendedNext.moduleName}{" "}
                     <span className="font-normal text-text-tertiary">·</span>{" "}
                     <span className="text-text-secondary">{recommendedNext.unitName}</span>
@@ -393,7 +393,7 @@ export default function DashboardPage() {
                 </div>
                 <Link
                   href="/qcm"
-                  className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-control bg-accent-qcm px-4 text-meta font-semibold text-on-accent shadow-glow-qcm transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  className="inline-flex min-h-touch-target w-full shrink-0 items-center justify-center rounded-control bg-accent-qcm px-4 text-meta font-semibold text-on-accent shadow-glow-qcm transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:w-auto"
                 >
                   {t("dashboard.priorityCta")}
                 </Link>

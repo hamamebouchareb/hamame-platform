@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type I18nKey, type UiLanguage } from "@/lib/i18n";
@@ -77,27 +78,33 @@ function extractYearNumber(label: string | null): number | null {
   return null;
 }
 
-export default function OffersPage() {
+function OffersPageContent() {
   const { user, isHydrated, logout } = useAuth();
   const { lang, t } = useLanguage();
+  const searchParams = useSearchParams();
   const isNative = useIsNativeApp();
   const isAuthed = isHydrated && !!user;
   const isStaff = Boolean(user?.roles.some((role) => role === "admin" || role === "super_admin"));
 
-  const [tab, setTab] = useState<OffersTab>("catalog");
+  const urlTabParam = searchParams.get("tab");
+  const [tabOverride, setTabOverride] = useState<{
+    urlTabParam: string | null;
+    tab: OffersTab;
+  } | null>(null);
+  const activeTabOverride =
+    tabOverride && tabOverride.urlTabParam === urlTabParam ? tabOverride.tab : null;
+  const tab: OffersTab = isAuthed
+    ? (activeTabOverride ?? (urlTabParam === "mine" ? "mine" : "catalog"))
+    : "catalog";
+
+  function setTab(nextTab: OffersTab) {
+    setTabOverride({ urlTabParam, tab: nextTab });
+  }
+
   const [selectedTrack, setSelectedTrack] = useState<StudyTrack>("medecine");
   const [selectedFaculty, setSelectedFaculty] = useState<string>("national");
   const [copiedRef, setCopiedRef] = useState(false);
   const facultyAutoApplied = useRef(false);
-
-  // Honor ?tab=mine deep link for logged-in students
-  useEffect(() => {
-    if (!isAuthed) return;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("tab") === "mine") {
-      queueMicrotask(() => setTab("mine"));
-    }
-  }, [isAuthed]);
 
   const packsEndpoint =
     selectedFaculty && selectedFaculty !== "national"
@@ -780,10 +787,10 @@ export default function OffersPage() {
                     {t("sub.referralStats", { count: ordersRes.data.referralStats.rewardedCount })}
                   </p>
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex flex-wrap shrink-0 items-center gap-2">
                   <code
                     data-referral-code
-                    className="rounded-control border border-border bg-surface-1 px-4 py-2 font-mono text-h3 font-bold tracking-wider text-text-primary"
+                    className="rounded-control border border-border bg-surface-1 px-4 py-2 font-mono text-body font-bold tracking-wider text-text-primary sm:text-h3"
                   >
                     {ordersRes.data.referralCode}
                   </code>
@@ -930,5 +937,19 @@ export default function OffersPage() {
       </main>
       <Footer />
     </>
+  );
+}
+
+export default function OffersPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="mx-auto w-full max-w-6xl flex-1 px-card-padding py-section-gap">
+          <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
+        </main>
+      }
+    >
+      <OffersPageContent />
+    </Suspense>
   );
 }

@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import type { I18nKey } from "@/lib/i18n";
@@ -32,9 +32,10 @@ function extractYearNumber(label: string | null): number | null {
   return null;
 }
 
-export default function QcmPage() {
+function QcmPageContent() {
   const { logout } = useAuth();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { user, isHydrated } = useRequireAuth();
   const { t } = useLanguage();
 
@@ -43,21 +44,10 @@ export default function QcmPage() {
   const userFacultyId = user?.facultyId ?? null;
   const userYearId = user?.yearId ?? null;
 
-  const [pickedPackKey, setPickedPackKey] = useState<string | null>(null);
-  const [pickedFacultySlug, setPickedFacultySlug] = useState<string | null>(null);
-
-  // Read initial ?pack=...&faculty=... deep links once on mount
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const urlPack = params.get("pack");
-    const urlFaculty = params.get("faculty");
-    if (urlPack || urlFaculty) {
-      queueMicrotask(() => {
-        if (urlPack) setPickedPackKey(urlPack);
-        if (urlFaculty) setPickedFacultySlug(urlFaculty);
-      });
-    }
-  }, []);
+  // Deep-link ?pack=...&faculty=... via useSearchParams (SSR + in-app navigation safe)
+  const pickedPackKey = searchParams.get("pack")?.trim() || null;
+  const urlFacultySlug = searchParams.get("faculty")?.trim() || null;
+  const [explicitNationalForPack, setExplicitNationalForPack] = useState<string | null>(null);
 
   const packsRes = useApiResource<PacksCatalogResponse>(canFetch ? "/packs" : null);
   const entitlementsRes = useApiResource<Entitlements>(
@@ -139,6 +129,9 @@ export default function QcmPage() {
     activePackAccess?.facultySlug ??
     (userFacultyId ? (faculties.find((f) => f.facultyId === userFacultyId)?.slug ?? null) : null);
 
+  const pickedFacultySlug =
+    urlFacultySlug ?? (explicitNationalForPack === effectivePackKey ? "__national__" : null);
+
   const effectiveFacultySlug =
     selectedPackObj?.kind === "externat"
       ? (pickedFacultySlug === "__national__" ? null : (pickedFacultySlug ?? defaultFacultySlug))
@@ -160,7 +153,6 @@ export default function QcmPage() {
   }
 
   function selectPackInUrl(nextPackKey: string, nextFacultySlug?: string | null) {
-    setPickedPackKey(nextPackKey);
     const nextPack = availablePacks.find((p) => p.packKey === nextPackKey);
     const facForUrl =
       nextPack?.kind === "externat"
@@ -171,7 +163,13 @@ export default function QcmPage() {
               : nextFacultySlug)
         : null;
     if (nextPack?.kind !== "externat") {
-      setPickedFacultySlug(null);
+      setExplicitNationalForPack(null);
+    } else if (nextFacultySlug === "__national__") {
+      setExplicitNationalForPack(nextPackKey);
+    } else if (nextFacultySlug !== undefined) {
+      setExplicitNationalForPack(null);
+    } else if (effectiveFacultySlug === null && explicitNationalForPack !== null) {
+      setExplicitNationalForPack(nextPackKey);
     }
     const qs = new URLSearchParams({ pack: nextPackKey });
     if (facForUrl) qs.set("faculty", facForUrl);
@@ -179,7 +177,7 @@ export default function QcmPage() {
   }
 
   function selectFacultyInUrl(nextSlug: string) {
-    setPickedFacultySlug(nextSlug);
+    setExplicitNationalForPack(nextSlug === "__national__" ? effectivePackKey : null);
     const qs = new URLSearchParams({ pack: effectivePackKey });
     if (nextSlug !== "__national__") qs.set("faculty", nextSlug);
     router.replace(`/qcm?${qs.toString()}`, { scroll: false });
@@ -325,5 +323,19 @@ export default function QcmPage() {
         </div>
       )}
     </PageShell>
+  );
+}
+
+export default function QcmPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="mx-auto w-full max-w-4xl flex-1 px-card-padding py-section-gap">
+          <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
+        </main>
+      }
+    >
+      <QcmPageContent />
+    </Suspense>
   );
 }

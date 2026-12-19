@@ -1192,7 +1192,7 @@ export function SessionBuilder({
               disabled={isStarting}
               onClick={pill.onRemove}
               aria-label={t("rb.removeFilterAria", { label: pill.label })}
-              className="inline-flex h-7 max-w-[14rem] items-center gap-1.5 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-2.5 text-caption font-medium text-accent-soft transition hover:bg-accent-qcm/20"
+              className="inline-flex min-h-[34px] max-w-[14rem] items-center gap-1.5 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-2.5 py-1 text-caption font-medium text-accent-soft transition hover:bg-accent-qcm/20"
             >
               <span className="truncate">{pill.label}</span>
               <span aria-hidden className="text-text-tertiary">×</span>
@@ -1465,7 +1465,7 @@ export function SessionBuilder({
                 }}
                 onBlur={() => setSizeDraft(null)}
                 disabled={isStarting || (!isUnlimited && maxAllowed === 0)}
-                className="w-14 bg-transparent text-center tabular-nums text-inherit outline-none placeholder:text-current/60"
+                className="w-14 bg-transparent text-center text-[16px] tabular-nums text-inherit outline-none placeholder:text-current/60 sm:text-body"
               />
             </label>
           </div>
@@ -1653,7 +1653,7 @@ export function SessionBuilder({
       {counts.error ? <ErrorState message={counts.error} onRetry={counts.refetch} /> : null}
 
       {/* STICKY BOTTOM ACTION BAR (mobile + desktop) */}
-      <div className="sticky bottom-2 z-20 rounded-card-lg border border-border-strong bg-surface-1/95 p-3 shadow-card backdrop-blur-md">
+      <div className="sticky bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-20 rounded-card-lg border border-border-strong bg-surface-1/95 p-3 shadow-card backdrop-blur-md md:bottom-2">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
