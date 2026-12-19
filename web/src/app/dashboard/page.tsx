@@ -175,8 +175,8 @@ export default function DashboardPage() {
   const progress = useApiResource<ProgressSummary>(canFetch ? "/progress/me" : null);
   const readiness = useApiResource<ExamReadiness>(canFetch ? "/progress/readiness" : null);
   const credits = useApiResource<AiCredits>(canFetch ? "/ai/credits" : null);
-  const dueReviews = useApiResource<{ items: { id: string; dueAt: string }[] }>(
-    canFetch ? "/reviews/due" : null
+  const dueReviews = useApiResource<{ items: { id: string; dueAt: string }[]; totalDue?: number }>(
+    canFetch ? "/reviews/due?summary=1" : null
   );
   const subscription = useApiResource<{
     subscription: Subscription | null;
@@ -268,7 +268,7 @@ export default function DashboardPage() {
   const recentItems = (progress.data?.recentActivity ?? []).slice(0, 3);
   const readinessData = readiness.data && !readiness.data.insufficientData ? readiness.data : null;
   const recommendedNext = readiness.data?.recommendedNextSession ?? null;
-  const dueReviewCount = dueReviews.data?.items?.length ?? 0;
+  const dueReviewCount = dueReviews.data?.totalDue ?? dueReviews.data?.items?.length ?? 0;
 
   const dailyGoal = progress.data?.dailyGoal;
   const dailyGoalPct =
