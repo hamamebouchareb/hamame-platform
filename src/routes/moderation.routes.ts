@@ -94,9 +94,17 @@ async function getModerationQueue(req: Request, res: Response, next: NextFunctio
       where.severity = severity;
     }
 
+    // Sequential pooler-safe counts for status tabs & high-severity alert badge.
+    const openCount = await prisma.report.count({ where: { status: "open" } });
+    const resolvedCount = await prisma.report.count({ where: { status: "resolved" } });
+    const dismissedCount = await prisma.report.count({ where: { status: "dismissed" } });
+    const highSeverityOpenCount = await prisma.report.count({
+      where: { status: "open", severity: { in: ["high", "critical"] } },
+    });
+
     const reports = await prisma.report.findMany({
       where,
-      include: { reporter: { select: { fullName: true } } },
+      include: { reporter: { select: { id: true, fullName: true, email: true } } },
     });
 
     // BR-5 SLA intent: highest severity first, then oldest-first within a tier so
@@ -109,32 +117,79 @@ async function getModerationQueue(req: Request, res: Response, next: NextFunctio
     const total = sorted.length;
     const paged = sorted.slice((page - 1) * limit, (page - 1) * limit + limit);
 
-    // Only 'question' targets get a snippet (per spec) — other target types
-    // (lesson/comment/user) don't have an equally cheap, universally-available text
-    // field to snapshot here, so they're left without one rather than over-fetching.
-    const questionIds = paged.filter((report) => report.targetType === "question").map((report) => report.targetId);
+    // Batched lookups for snippets & author IDs on paged items (sequential, zero N+1).
+    const questionIds = paged
+      .filter((report) => report.targetType === "question")
+      .map((report) => report.targetId);
     const questions =
       questionIds.length > 0
         ? await prisma.question.findMany({
             where: { id: { in: questionIds } },
-            select: { id: true, bodyRichtext: true },
+            select: { id: true, bodyRichtext: true, authoredBy: true },
           })
         : [];
-    const snippetByQuestionId = new Map(questions.map((question) => [question.id, extractSnippet(question.bodyRichtext)]));
+    const snippetByQuestionId = new Map(
+      questions.map((question) => [question.id, extractSnippet(question.bodyRichtext)])
+    );
+    const authorByQuestionId = new Map(
+      questions.map((question) => [question.id, question.authoredBy ?? null])
+    );
 
-    const items = paged.map((report) => ({
-      id: report.id,
-      targetType: report.targetType,
-      targetId: report.targetId,
-      reason: report.reason,
-      severity: report.severity,
-      status: report.status,
-      createdAt: report.createdAt,
-      reporter: { fullName: report.reporter.fullName },
-      snippet: report.targetType === "question" ? snippetByQuestionId.get(report.targetId) ?? "" : undefined,
-    }));
+    const lessonIds = paged
+      .filter((report) => report.targetType === "lesson")
+      .map((report) => report.targetId);
+    const lessons =
+      lessonIds.length > 0
+        ? await prisma.lesson.findMany({
+            where: { id: { in: lessonIds } },
+            select: { id: true, currentVersion: { select: { authoredBy: true } } },
+          })
+        : [];
+    const authorByLessonId = new Map(
+      lessons.map((lesson) => [lesson.id, lesson.currentVersion?.authoredBy ?? null])
+    );
 
-    res.status(200).json({ items, pagination: { page, limit, total } });
+    const items = paged.map((report) => {
+      let targetUserId: string | null = null;
+      if (report.targetType === "user") {
+        targetUserId = report.targetId;
+      } else if (report.targetType === "question") {
+        targetUserId = authorByQuestionId.get(report.targetId) ?? null;
+      } else if (report.targetType === "lesson") {
+        targetUserId = authorByLessonId.get(report.targetId) ?? null;
+      }
+      return {
+        id: report.id,
+        targetType: report.targetType,
+        targetId: report.targetId,
+        targetUserId,
+        reason: report.reason,
+        severity: report.severity,
+        status: report.status,
+        createdAt: report.createdAt,
+        resolvedAt: report.resolvedAt,
+        reporter: {
+          id: report.reporter.id,
+          fullName: report.reporter.fullName,
+          email: report.reporter.email,
+        },
+        snippet:
+          report.targetType === "question"
+            ? snippetByQuestionId.get(report.targetId) ?? ""
+            : undefined,
+      };
+    });
+
+    res.status(200).json({
+      items,
+      pagination: { page, limit, total },
+      counts: {
+        open: openCount,
+        resolved: resolvedCount,
+        dismissed: dismissedCount,
+        highSeverityOpen: highSeverityOpenCount,
+      },
+    });
   } catch (err) {
     next(err);
   }

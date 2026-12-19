@@ -192,6 +192,15 @@ router.get("/analytics", requireAdmin, getAdminAnalytics);
 // KPI summary cards, status/plan/suspicious filters, and batched 24h session counts.
 // Strictly selects safe display fields only — never passwordHash or tokens.
 const SUSPICIOUS_SESSIONS_24H_THRESHOLD = 15;
+const STAFF_ROLE_NAMES = [
+  "super_admin",
+  "admin",
+  "moderator",
+  "academic_reviewer",
+  "instructor",
+  "support_agent",
+  "institution_admin",
+];
 
 const listAdminUsersQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
@@ -201,17 +210,19 @@ const listAdminUsersQuerySchema = z.object({
     .default("all"),
   plan: z.enum(["all", "premium", "free"]).optional().default("all"),
   suspicious: z.enum(["1", "true", "0", "false"]).optional(),
+  staffOnly: z.enum(["1", "true", "0", "false"]).optional(),
+  userId: z.string().uuid().optional(),
   page: z.coerce.number().int().min(1).optional().default(1),
   limit: z.coerce.number().int().min(1).max(100).optional().default(30),
 });
 
 async function listUsersForAdmin(req: Request, res: Response, next: NextFunction) {
   try {
-    const { search, status, plan, suspicious, page, limit } = req.query as unknown as z.infer<
-      typeof listAdminUsersQuerySchema
-    >;
+    const { search, status, plan, suspicious, staffOnly, userId, page, limit } =
+      req.query as unknown as z.infer<typeof listAdminUsersQuerySchema>;
     const needle = search && search.length > 0 ? search : undefined;
     const onlySuspicious = suspicious === "1" || suspicious === "true";
+    const onlyStaff = staffOnly === "1" || staffOnly === "true";
 
     const now = new Date();
     const since24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
@@ -290,6 +301,17 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
       andClauses.push({ id: { in: suspiciousUserIds } });
     }
 
+    if (onlyStaff) {
+      andClauses.push({
+        status: { not: "deleted" },
+        userRoles: { some: { role: { name: { in: STAFF_ROLE_NAMES } } } },
+      });
+    }
+
+    if (userId) {
+      andClauses.push({ id: userId });
+    }
+
     const where: Prisma.UserWhereInput = andClauses.length > 0 ? { AND: andClauses } : {};
 
     const filteredTotal = await prisma.user.count({ where });
@@ -304,6 +326,7 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
         email: true,
         phone: true,
         status: true,
+        suspendedUntil: true,
         qcmBlockedAt: true,
         qcmBlockedReason: true,
         emailVerifiedAt: true,
@@ -393,6 +416,7 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
         email: row.email,
         phone: row.phone,
         status: row.status,
+        suspendedUntil: row.suspendedUntil,
         qcmBlockedAt: row.qcmBlockedAt,
         qcmBlockedReason: row.qcmBlockedReason,
         role,
@@ -1255,6 +1279,7 @@ async function grantRole(req: Request, res: Response, next: NextFunction) {
     }
 
     const granted = await grantRoleByName(prisma, id, roleName);
+    invalidateAccountState(id);
 
     const roles = await getRoleNames(id);
     // granted=true → role was just added (201); granted=false → already held (200).
@@ -1318,6 +1343,7 @@ async function revokeRole(req: Request, res: Response, next: NextFunction) {
     }
 
     await prisma.userRole.delete({ where: { userId_roleId: { userId: id, roleId: role.id } } });
+    invalidateAccountState(id);
 
     const roles = await getRoleNames(id);
     res.status(200).json({ user: { id, roles } });

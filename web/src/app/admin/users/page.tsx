@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
@@ -27,6 +28,7 @@ interface AdminUserRow {
   email: string | null;
   phone: string | null;
   status: string;
+  suspendedUntil: string | null;
   qcmBlockedAt: string | null;
   qcmBlockedReason: string | null;
   role: string;
@@ -72,6 +74,13 @@ function formatDateTime(iso: string, lang: UiLanguage): string {
   });
 }
 
+function formatShortDate(iso: string, lang: UiLanguage): string {
+  return new Date(iso).toLocaleDateString(localeFor(lang), {
+    day: "numeric",
+    month: "short",
+  });
+}
+
 function roleBadgeClass(role: string): string {
   if (role === "super_admin" || role === "admin") {
     return "border-accent-primary/40 bg-accent-primary/15 text-accent-soft";
@@ -98,6 +107,11 @@ function pillClass(active: boolean, tone: "default" | "danger" = "default"): str
   return "border-border bg-surface-2 text-text-secondary hover:border-border-strong hover:text-text-primary";
 }
 
+function readInitialSearchParam(): string {
+  if (typeof window === "undefined") return "";
+  return new URLSearchParams(window.location.search).get("search")?.trim() ?? "";
+}
+
 export default function AdminUsersPage() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { lang, t } = useLanguage();
@@ -107,8 +121,8 @@ export default function AdminUsersPage() {
     user?.roles?.some((r) => r === "admin" || r === "super_admin")
   );
 
-  const [searchInput, setSearchInput] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [searchInput, setSearchInput] = useState(() => readInitialSearchParam());
+  const [debouncedSearch, setDebouncedSearch] = useState(() => readInitialSearchParam());
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [suspiciousOnly, setSuspiciousOnly] = useState(false);
   const [planFilter, setPlanFilter] = useState<PlanFilter>("all");
@@ -245,6 +259,22 @@ export default function AdminUsersPage() {
 
     return (
       <div className="flex flex-wrap items-center gap-1.5 lg:justify-end">
+        {row.status !== "deleted" ? (
+          <Link
+            href={`/admin/roles?userId=${row.id}`}
+            className="rounded-control border border-border px-2 py-1 text-caption font-medium text-text-secondary transition hover:border-border-strong hover:text-text-primary"
+          >
+            {t("adminUsers.linkRoles")}
+          </Link>
+        ) : null}
+        {canSuspend ? (
+          <Link
+            href={`/admin/reports?restrictUserId=${row.id}`}
+            className="rounded-control border border-border px-2 py-1 text-caption font-medium text-text-secondary transition hover:border-danger/40 hover:text-danger"
+          >
+            {t("adminUsers.linkRestrict")}
+          </Link>
+        ) : null}
         {canVerify ? (
           <Button
             type="button"
@@ -667,6 +697,13 @@ export default function AdminUsersPage() {
                                   >
                                     {statusLabel(row.status)}
                                   </span>
+                                  {row.status === "suspended" && row.suspendedUntil ? (
+                                    <span className="text-caption text-warning tabular-nums">
+                                      {t("adminUsers.suspendedUntil", {
+                                        date: formatShortDate(row.suspendedUntil, lang),
+                                      })}
+                                    </span>
+                                  ) : null}
                                   {row.qcmBlockedAt ? (
                                     <span
                                       title={row.qcmBlockedReason ?? t("adminUsers.qcmBlockedBadge")}
@@ -766,14 +803,23 @@ export default function AdminUsersPage() {
                               </p>
                             ) : null}
                           </div>
-                          <span
-                            className={cx(
-                              "shrink-0 rounded-pill border px-2 py-0.5 text-caption font-medium",
-                              statusBadgeClass(row.status)
-                            )}
-                          >
-                            {statusLabel(row.status)}
-                          </span>
+                          <div className="flex shrink-0 flex-col items-end gap-0.5">
+                            <span
+                              className={cx(
+                                "rounded-pill border px-2 py-0.5 text-caption font-medium",
+                                statusBadgeClass(row.status)
+                              )}
+                            >
+                              {statusLabel(row.status)}
+                            </span>
+                            {row.status === "suspended" && row.suspendedUntil ? (
+                              <span className="text-[11px] text-warning tabular-nums">
+                                {t("adminUsers.suspendedUntil", {
+                                  date: formatShortDate(row.suspendedUntil, lang),
+                                })}
+                              </span>
+                            ) : null}
+                          </div>
                         </div>
 
                         <div className="space-y-1.5 text-meta">
