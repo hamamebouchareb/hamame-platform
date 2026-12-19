@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { useApiResource } from "@/lib/useApiResource";
@@ -57,12 +58,6 @@ const ACTIVE_STAFF_ROLE_SET = new Set<string>(ACTIVE_STAFF_ROLES);
 function canManageRoles(roles: string[] | undefined): boolean {
   if (!roles) return false;
   return roles.includes("admin") || roles.includes("super_admin");
-}
-
-function readUuidQueryParam(name: string): string | null {
-  if (typeof window === "undefined") return null;
-  const val = new URLSearchParams(window.location.search).get(name)?.trim() ?? "";
-  return UUID_RE.test(val) ? val : null;
 }
 
 function getInitials(name: string | null, email: string | null): string {
@@ -211,10 +206,11 @@ function RoleIcon({ role }: { role: StaffRole }): ReactNode {
   }
 }
 
-export default function AdminRolesPage() {
+function AdminRolesPageContent() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { t } = useLanguage();
   const toast = useToast();
+  const searchParams = useSearchParams();
 
   const canFetch = isHydrated && !!user;
   const allowed = canManageRoles(user?.roles);
@@ -222,13 +218,18 @@ export default function AdminRolesPage() {
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const editorSectionRef = useRef<HTMLDivElement | null>(null);
+  const scrolledDeepLinkRef = useRef<string | null>(null);
 
-  // Deep-link ?userId=<uuid> from /admin/users
-  const [deepLinkUserId] = useState<string | null>(() => readUuidQueryParam("userId"));
+  // Deep-link ?userId=<uuid> from /admin/users via useSearchParams (SSR + client-nav safe)
+  const rawUrlUserId = searchParams.get("userId")?.trim() ?? "";
+  const urlUserId = UUID_RE.test(rawUrlUserId) ? rawUrlUserId : "";
+  const [manualUserId, setManualUserId] = useState<string | null>(null);
   const [pickedUser, setPickedUser] = useState<AdminStaffUser | null>(null);
   const [rolesOverride, setRolesOverride] = useState<{ userId: string; roles: string[] } | null>(
     null
   );
+
+  const effectiveUserId = manualUserId !== null ? manualUserId : urlUserId;
 
   // Filter strip state
   const [roleFilter, setRoleFilter] = useState<FilterGroup>("all");
@@ -239,15 +240,19 @@ export default function AdminRolesPage() {
   );
   const staffMembers = useMemo(() => staffRes.data?.users ?? [], [staffRes.data]);
 
-  // Deep-link user loader
+  // Deep-link / selected user loader
   const deepLinkRes = useApiResource<AdminUsersLookupResponse>(
-    allowed && canFetch && deepLinkUserId
-      ? `/admin/users?userId=${encodeURIComponent(deepLinkUserId)}&limit=1`
+    allowed && canFetch && effectiveUserId
+      ? `/admin/users?userId=${encodeURIComponent(effectiveUserId)}&limit=1`
       : null
   );
 
   const selectedUser = useMemo<AdminStaffUser | null>(() => {
-    const base = pickedUser ?? deepLinkRes.data?.users?.[0] ?? null;
+    const base =
+      (pickedUser && pickedUser.id === effectiveUserId ? pickedUser : null) ??
+      deepLinkRes.data?.users?.[0] ??
+      pickedUser ??
+      null;
     if (!base) return null;
     if (rolesOverride && rolesOverride.userId === base.id) {
       return { ...base, roles: rolesOverride.roles };
@@ -255,7 +260,16 @@ export default function AdminRolesPage() {
     const freshFromStaff = staffMembers.find((m) => m.id === base.id);
     if (freshFromStaff) return freshFromStaff;
     return base;
-  }, [pickedUser, deepLinkRes.data, rolesOverride, staffMembers]);
+  }, [pickedUser, effectiveUserId, deepLinkRes.data, rolesOverride, staffMembers]);
+
+  // Smoothly scroll Role Editor into view when arriving via ?userId=
+  useEffect(() => {
+    if (!urlUserId || manualUserId !== null) return;
+    if (selectedUser && selectedUser.id === urlUserId && scrolledDeepLinkRef.current !== urlUserId) {
+      scrolledDeepLinkRef.current = urlUserId;
+      editorSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [urlUserId, manualUserId, selectedUser]);
 
   // Filter counts & filtered staff members
   const filterCounts = useMemo(() => {
@@ -376,6 +390,7 @@ export default function AdminRolesPage() {
   }
 
   function selectUserForEditor(member: AdminStaffUser, shouldScroll = false) {
+    setManualUserId(member.id);
     setPickedUser(member);
     setRolesOverride(null);
     setActionError(null);
@@ -1131,5 +1146,13 @@ export default function AdminRolesPage() {
         </div>
       )}
     </PageShell>
+  );
+}
+
+export default function AdminRolesPage() {
+  return (
+    <Suspense fallback={null}>
+      <AdminRolesPageContent />
+    </Suspense>
   );
 }

@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
@@ -81,32 +82,52 @@ function formatDateTime(iso: string, lang: UiLanguage): string {
   });
 }
 
-function severityBadgeClass(severity: string): string {
+function getInitials(name: string | null, email: string | null): string {
+  const source = (name ?? "").trim();
+  if (source) {
+    const parts = source.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+    }
+    return source.slice(0, 2).toUpperCase();
+  }
+  const mail = (email ?? "").trim();
+  if (mail) return mail.slice(0, 2).toUpperCase();
+  return "HM";
+}
+
+function severityAccentBorder(severity: string): string {
   if (severity === "critical" || severity === "high") {
-    return "border-danger/40 bg-danger/15 text-danger";
+    return "border-l-4 border-l-rose-500";
   }
   if (severity === "normal") {
-    return "border-warning/40 bg-warning/10 text-warning";
+    return "border-l-4 border-l-amber-500";
+  }
+  return "border-l-4 border-l-slate-400 dark:border-l-slate-500";
+}
+
+function severityBadgeClass(severity: string): string {
+  if (severity === "critical" || severity === "high") {
+    return "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300";
+  }
+  if (severity === "normal") {
+    return "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300";
   }
   return "border-border bg-surface-2 text-text-secondary";
 }
 
 function statusBadgeClass(status: string): string {
-  if (status === "active") return "border-success/40 bg-success/10 text-success";
-  if (status === "suspended") return "border-warning/40 bg-warning/10 text-warning";
-  return "border-danger/40 bg-danger/10 text-danger";
+  if (status === "active") return "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
+  if (status === "suspended") return "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300";
+  return "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300";
 }
 
-function readUuidQueryParam(name: string): string | null {
-  if (typeof window === "undefined") return null;
-  const val = new URLSearchParams(window.location.search).get(name)?.trim() ?? "";
-  return UUID_RE.test(val) ? val : null;
-}
-
-export default function AdminReportsPage() {
+function AdminReportsPageContent() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { lang, t } = useLanguage();
   const toast = useToast();
+  const router = useRouter();
+  const searchParams = useSearchParams();
 
   const canFetch = isHydrated && !!user;
   const allowed = canModerate(user?.roles);
@@ -131,24 +152,28 @@ export default function AdminReportsPage() {
     ? Math.max(1, Math.ceil(data.pagination.total / data.pagination.limit))
     : 1;
 
-  // Resolve report state
+  // Resolve / Dismiss dialog state
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [resolution, setResolution] = useState<"resolved" | "dismissed">("resolved");
   const [working, setWorking] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  // Smart User Restriction picker state
+  // Smart User Restriction picker state (useSearchParams deep-link safe)
   const restrictSectionRef = useRef<HTMLDivElement | null>(null);
-  const [restrictDeepLinkId, setRestrictDeepLinkId] = useState<string | null>(() =>
-    readUuidQueryParam("restrictUserId")
-  );
+  const scrolledDeepLinkRef = useRef<string | null>(null);
+
+  const rawUrlRestrictId = searchParams.get("restrictUserId")?.trim() ?? "";
+  const urlRestrictUserId = UUID_RE.test(rawUrlRestrictId) ? rawUrlRestrictId : "";
+  const [manualRestrictUserId, setManualRestrictUserId] = useState<string | null>(null);
   const [pickedTarget, setPickedTarget] = useState<PickerUser | null>(null);
-  const [suspendedTargetId, setSuspendedTargetId] = useState<string | null>(null);
   const [pickerQuery, setPickerQuery] = useState("");
   const [debouncedPickerQuery, setDebouncedPickerQuery] = useState("");
   const [restrictDays, setRestrictDays] = useState<string>("7");
   const [restrictReason, setRestrictReason] = useState("");
   const [confirmRestrict, setConfirmRestrict] = useState(false);
+
+  const effectiveRestrictUserId =
+    manualRestrictUserId !== null ? manualRestrictUserId : urlRestrictUserId;
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -157,24 +182,41 @@ export default function AdminReportsPage() {
     return () => window.clearTimeout(timer);
   }, [pickerQuery]);
 
+  const needsUserLookup = Boolean(
+    allowed &&
+      canFetch &&
+      effectiveRestrictUserId &&
+      pickedTarget?.id !== effectiveRestrictUserId
+  );
+
   const pickerLookupRes = useApiResource<AdminUsersLookupResponse>(
-    allowed && canFetch && restrictDeepLinkId
-      ? `/admin/users?userId=${encodeURIComponent(restrictDeepLinkId)}&limit=1`
+    needsUserLookup
+      ? `/admin/users?userId=${encodeURIComponent(effectiveRestrictUserId)}&limit=1`
       : null
   );
 
   const selectedTarget = useMemo<PickerUser | null>(() => {
-    const base = pickedTarget ?? pickerLookupRes.data?.users?.[0] ?? null;
-    if (!base) return null;
-    if (suspendedTargetId === base.id) {
-      return { ...base, status: "suspended" };
+    if (!effectiveRestrictUserId) return null;
+    if (pickedTarget && pickedTarget.id === effectiveRestrictUserId) return pickedTarget;
+    return pickerLookupRes.data?.users?.[0] ?? null;
+  }, [effectiveRestrictUserId, pickedTarget, pickerLookupRes.data]);
+
+  // Smoothly scroll Restrict panel into view when arriving via ?restrictUserId=
+  useEffect(() => {
+    if (!urlRestrictUserId || manualRestrictUserId !== null) return;
+    if (
+      selectedTarget &&
+      selectedTarget.id === urlRestrictUserId &&
+      scrolledDeepLinkRef.current !== urlRestrictUserId
+    ) {
+      scrolledDeepLinkRef.current = urlRestrictUserId;
+      restrictSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
-    return base;
-  }, [pickedTarget, pickerLookupRes.data, suspendedTargetId]);
+  }, [urlRestrictUserId, manualRestrictUserId, selectedTarget]);
 
   const pickerSearchRes = useApiResource<AdminUsersLookupResponse>(
     allowed && canFetch && debouncedPickerQuery.length >= 2
-      ? `/admin/users?search=${encodeURIComponent(debouncedPickerQuery)}&limit=8`
+      ? `/admin/users?search=${encodeURIComponent(debouncedPickerQuery)}&limit=10`
       : null
   );
   const pickerResults = useMemo(() => pickerSearchRes.data?.users ?? [], [pickerSearchRes.data]);
@@ -194,10 +236,18 @@ export default function AdminReportsPage() {
     return status;
   }
 
-  function prefillRestrictUser(targetUserId: string) {
-    setRestrictDeepLinkId(targetUserId);
+  function clearSelectedTarget() {
+    setManualRestrictUserId("");
     setPickedTarget(null);
-    setSuspendedTargetId(null);
+    setActionError(null);
+    if (urlRestrictUserId) {
+      router.replace("/admin/reports");
+    }
+  }
+
+  function prefillRestrictUser(targetUserId: string) {
+    setManualRestrictUserId(targetUserId);
+    setPickedTarget(null);
     setActionError(null);
     restrictSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -227,7 +277,7 @@ export default function AdminReportsPage() {
   }
 
   async function handleRestrict() {
-    const targetId = selectedTarget?.id ?? restrictDeepLinkId;
+    const targetId = selectedTarget?.id ?? effectiveRestrictUserId;
     if (!targetId) return;
     setActionError(null);
     setWorking(true);
@@ -242,7 +292,11 @@ export default function AdminReportsPage() {
       });
       setConfirmRestrict(false);
       setRestrictReason("");
-      setSuspendedTargetId(targetId);
+      setManualRestrictUserId("");
+      setPickedTarget(null);
+      if (urlRestrictUserId) {
+        router.replace("/admin/reports");
+      }
       toast.success({ title: t("admin.reportsRestrictSuccess") });
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : t("auth.genericError");
@@ -272,16 +326,12 @@ export default function AdminReportsPage() {
     { value: "", label: t("admin.reportsPresetIndefinite") },
   ];
 
-  const activeTargetId = selectedTarget?.id ?? restrictDeepLinkId ?? "";
-
   return (
     <PageShell
       user={user}
       isHydrated={isHydrated}
       onLogout={handleLogout}
       width="wide"
-      title={t("admin.reports")}
-      description={t("admin.reportsSubtitle")}
       loadingLabel={t("common.loading")}
     >
       {!allowed ? (
@@ -293,35 +343,91 @@ export default function AdminReportsPage() {
           />
         </div>
       ) : (
-        <div className="mt-section-gap space-y-section-gap">
-          {/* Status Tabs & Severity Filter */}
-          <Card as="section" aria-label={t("admin.reportsQueue")} className="space-y-4">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex flex-wrap items-center gap-2">
+        <div className="space-y-section-gap">
+          {/* Hero Header Card + Segmented Status Tabs */}
+          <Card className="rounded-2xl border-border bg-gradient-to-br from-surface-1 via-surface-1 to-emerald-500/[0.06] space-y-5">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-3.5">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="h-6 w-6"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    aria-hidden
+                  >
+                    <path
+                      d="M5 4v16M5 5h10.5l-1.8 4 1.8 4H5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="font-display text-h2 font-bold text-text-primary">
+                      {t("admin.reportsStudioTitle")}
+                    </h1>
+                    {counts && counts.highSeverityOpen > 0 ? (
+                      <span className="rounded-pill border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-caption font-semibold text-rose-700 tabular-nums dark:text-rose-300">
+                        {t("admin.reportsHighAlertBadge", {
+                          count: String(counts.highSeverityOpen),
+                        })}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="max-w-2xl text-meta text-text-secondary">
+                    {t("admin.reportsSubtitle")}
+                  </p>
+                </div>
+              </div>
+
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isLoading}
+                onClick={() => void refetch()}
+                className="shrink-0"
+              >
+                {t("adminUsers.refresh")}
+              </Button>
+            </div>
+
+            {/* Segmented Status Tabs + Severity Filter */}
+            <div className="flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
+              <div
+                role="tablist"
+                aria-label={t("admin.reportsQueue")}
+                className="inline-flex flex-wrap items-center gap-1.5 rounded-pill border border-border bg-surface-2/60 p-1"
+              >
                 {tabs.map((tab) => {
                   const active = statusTab === tab.key;
                   return (
                     <button
                       key={tab.key}
                       type="button"
+                      role="tab"
+                      aria-selected={active}
                       onClick={() => {
                         setStatusTab(tab.key);
                         setPage(1);
                       }}
                       className={cx(
-                        "inline-flex items-center gap-2 rounded-pill border px-3.5 py-1.5 text-meta font-medium transition",
+                        "inline-flex items-center gap-1.5 rounded-pill px-3.5 py-1.5 text-caption font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                         active
-                          ? "border-accent-primary bg-accent-primary/15 text-accent-soft"
-                          : "border-border bg-surface-2 text-text-secondary hover:border-border-strong hover:text-text-primary"
+                          ? "bg-emerald-500/15 text-emerald-800 shadow-sm ring-1 ring-emerald-500/40 dark:text-emerald-200"
+                          : "text-text-secondary hover:text-text-primary"
                       )}
                     >
                       <span>{tab.label}</span>
                       {typeof tab.count === "number" ? (
-                        <span className="tabular-nums text-caption opacity-80">({tab.count})</span>
+                        <span className="tabular-nums opacity-75">({tab.count})</span>
                       ) : null}
                       {tab.highAlert && tab.highAlert > 0 ? (
-                        <span className="rounded-pill bg-danger px-1.5 py-0.5 text-[11px] font-semibold text-background tabular-nums">
-                          {tab.highAlert} !
+                        <span className="rounded-pill bg-rose-500 px-1.5 py-0.5 text-[11px] font-bold text-white tabular-nums">
+                          {tab.highAlert}
                         </span>
                       ) : null}
                     </button>
@@ -329,40 +435,30 @@ export default function AdminReportsPage() {
                 })}
               </div>
 
-              <div className="flex items-end gap-2">
-                <div className="w-44">
-                  <Select
-                    id="admin-reports-severity"
-                    label={t("admin.reportsFilterSeverity")}
-                    value={severityFilter}
-                    onChange={(e) => {
-                      setSeverityFilter(e.target.value as "" | ReportSeverity);
-                      setPage(1);
-                    }}
-                  >
-                    <option value="">{t("admin.reportsSeverityAll")}</option>
-                    {REPORT_SEVERITIES.map((s) => (
-                      <option key={s} value={s}>
-                        {severityLabel(s)}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={isLoading}
-                  onClick={() => void refetch()}
+              <div className="w-full sm:w-48">
+                <Select
+                  id="admin-reports-severity"
+                  label={t("admin.reportsFilterSeverity")}
+                  value={severityFilter}
+                  onChange={(e) => {
+                    setSeverityFilter(e.target.value as "" | ReportSeverity);
+                    setPage(1);
+                  }}
                 >
-                  {t("adminUsers.refresh")}
-                </Button>
+                  <option value="">{t("admin.reportsSeverityAll")}</option>
+                  {REPORT_SEVERITIES.map((s) => (
+                    <option key={s} value={s}>
+                      {severityLabel(s)}
+                    </option>
+                  ))}
+                </Select>
               </div>
             </div>
           </Card>
 
-          {/* Main 2-column layout: Queue (left/wide) + Smart User Restriction (right) */}
-          <div className="grid gap-section-gap lg:grid-cols-12 lg:items-start">
-            {/* Moderation Queue */}
+          {/* 2-Column Workspace: 7 cols Report Feed + 5 cols Sticky Restrict Panel */}
+          <div className="grid grid-cols-1 gap-section-gap lg:grid-cols-12 lg:items-start">
+            {/* Left (7 cols): Severity-Accented Report Feed */}
             <section aria-label={t("admin.reportsQueue")} className="space-y-3 lg:col-span-7">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-h3 font-semibold text-text-primary">
@@ -376,99 +472,141 @@ export default function AdminReportsPage() {
               </div>
 
               {isLoading && !data ? (
-                <LoadingSkeleton className="h-48 w-full rounded-card" />
+                <div className="space-y-3">
+                  <LoadingSkeleton className="h-40 w-full rounded-2xl" />
+                  <LoadingSkeleton className="h-40 w-full rounded-2xl" />
+                </div>
               ) : error ? (
                 <ErrorState message={error} onRetry={() => void refetch()} />
               ) : items.length === 0 ? (
-                <Card>
+                <Card className="rounded-2xl py-10 text-center">
                   <p className="text-meta text-text-secondary">{t("admin.reportsEmpty")}</p>
                 </Card>
               ) : (
                 <ul className="space-y-3">
-                  {items.map((item) => (
-                    <Card as="li" key={item.id} className="space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={cx(
-                              "rounded-pill border px-2 py-0.5 text-caption font-semibold",
-                              severityBadgeClass(item.severity)
-                            )}
-                          >
-                            {severityLabel(item.severity)}
-                          </span>
-                          <span className="rounded-pill border border-border bg-surface-2 px-2 py-0.5 text-caption font-medium text-text-secondary">
-                            {item.targetType}
+                  {items.map((item) => {
+                    const reporterName = item.reporter.fullName || item.reporter.email || "—";
+                    return (
+                      <Card
+                        as="li"
+                        key={item.id}
+                        className={cx(
+                          "rounded-2xl space-y-3.5 transition hover:border-border-strong",
+                          severityAccentBorder(item.severity)
+                        )}
+                      >
+                        {/* Top metadata row */}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={cx(
+                                "rounded-pill border px-2.5 py-0.5 text-caption font-semibold",
+                                severityBadgeClass(item.severity)
+                              )}
+                            >
+                              {severityLabel(item.severity)}
+                            </span>
+                            <span className="rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-caption font-medium text-text-secondary">
+                              {item.targetType}
+                            </span>
+                          </div>
+                          <span className="text-caption text-text-tertiary tabular-nums">
+                            {formatDateTime(item.createdAt, lang)}
                           </span>
                         </div>
-                        <span className="text-caption text-text-tertiary tabular-nums">
-                          {formatDateTime(item.createdAt, lang)}
-                        </span>
-                      </div>
 
-                      <p className="text-body font-medium text-text-primary">{item.reason}</p>
+                        {/* Reason */}
+                        <p className="text-body font-semibold text-text-primary">{item.reason}</p>
 
-                      {item.snippet ? (
-                        <p className="rounded-control border-l-2 border-accent-primary/50 bg-surface-2/60 px-3 py-2 text-meta text-text-secondary">
-                          {item.snippet}
-                        </p>
-                      ) : null}
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-text-tertiary">
-                        <span>
-                          {t("admin.reportsReporterLabel")}{" "}
-                          <span className="text-text-secondary">
-                            {item.reporter.fullName || item.reporter.email || "—"}
-                            {item.reporter.fullName && item.reporter.email
-                              ? ` (${item.reporter.email})`
-                              : ""}
-                          </span>
-                        </span>
-                        {item.resolvedAt ? (
-                          <span className="tabular-nums">
-                            {t("admin.reportsResolvedAtLabel")}{" "}
-                            {formatDateTime(item.resolvedAt, lang)}
-                          </span>
+                        {/* Quoted snippet */}
+                        {item.snippet ? (
+                          <blockquote className="rounded-control border border-border bg-surface-2/60 px-3.5 py-2.5 text-meta italic text-text-secondary">
+                            “{item.snippet}”
+                          </blockquote>
                         ) : null}
-                      </div>
 
-                      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
-                        {item.status === "open" ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="primary"
-                            onClick={() => {
-                              setResolvingId(item.id);
-                              setResolution("resolved");
-                              setActionError(null);
-                            }}
-                          >
-                            {t("admin.reportsResolve")}
-                          </Button>
-                        ) : null}
-                        {item.targetUserId ? (
-                          <>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => prefillRestrictUser(item.targetUserId!)}
-                              className="border-danger/40 text-danger hover:bg-danger/10"
+                        {/* Reporter identity + resolvedAt */}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <div
+                              aria-hidden
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[11px] font-bold text-text-secondary ring-1 ring-border"
                             >
-                              {t("admin.reportsRestrictTargetUser")}
-                            </Button>
+                              {getInitials(item.reporter.fullName, item.reporter.email)}
+                            </div>
+                            <div className="min-w-0 text-caption">
+                              <span className="font-medium text-text-primary">{reporterName}</span>
+                              {item.reporter.fullName && item.reporter.email ? (
+                                <span className="ml-1.5 text-text-tertiary">
+                                  {item.reporter.email}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                          {item.resolvedAt ? (
+                            <span className="text-caption text-text-tertiary tabular-nums">
+                              {t("admin.reportsResolvedAtLabel")}{" "}
+                              {formatDateTime(item.resolvedAt, lang)}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        {/* Actions footer */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {item.status === "open" ? (
+                              <>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="primary"
+                                  onClick={() => {
+                                    setResolvingId(item.id);
+                                    setResolution("resolved");
+                                    setActionError(null);
+                                  }}
+                                >
+                                  {t("admin.reportsActionResolve")}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setResolvingId(item.id);
+                                    setResolution("dismissed");
+                                    setActionError(null);
+                                  }}
+                                >
+                                  {t("admin.reportsActionDismiss")}
+                                </Button>
+                              </>
+                            ) : null}
+                            {item.targetUserId ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => prefillRestrictUser(item.targetUserId!)}
+                                className="border-rose-500/40 text-rose-700 hover:bg-rose-500/10 dark:text-rose-300"
+                              >
+                                {t("admin.reportsRestrictGo")}
+                              </Button>
+                            ) : null}
+                          </div>
+
+                          {item.targetUserId ? (
                             <Link
                               href="/admin/users"
-                              className="text-caption font-semibold text-accent-soft underline underline-offset-2 hover:text-accent-primary"
+                              className="text-caption font-semibold text-text-secondary transition hover:text-text-primary"
                             >
-                              {t("admin.rolesViewInUsers")}
+                              {t("admin.rolesProfileLink")}
                             </Link>
-                          </>
-                        ) : null}
-                      </div>
-                    </Card>
-                  ))}
+                          ) : null}
+                        </div>
+                      </Card>
+                    );
+                  })}
                 </ul>
               )}
 
@@ -483,183 +621,223 @@ export default function AdminReportsPage() {
               ) : null}
             </section>
 
-            {/* Smart User Restriction Card */}
-            <div ref={restrictSectionRef} className="lg:col-span-5">
+            {/* Right (5 cols): Sticky Restrict User Panel */}
+            <div ref={restrictSectionRef} className="lg:sticky lg:top-6 lg:col-span-5">
               <Card
                 as="section"
                 aria-label={t("admin.reportsRestrict")}
-                className="space-y-4"
+                className="rounded-2xl space-y-4"
               >
-              <div>
-                <h2 className="font-display text-h3 font-semibold text-text-primary">
-                  {t("admin.reportsRestrict")}
-                </h2>
-                <p className="mt-0.5 text-caption text-text-tertiary">
-                  {t("admin.reportsRestrictNote")}
-                </p>
-              </div>
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-control border border-rose-500/30 bg-rose-500/15 text-rose-700 dark:text-rose-300">
+                    <svg
+                      viewBox="0 0 20 20"
+                      className="h-5 w-5"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.75"
+                      aria-hidden
+                    >
+                      <circle cx="10" cy="10" r="7" />
+                      <path d="m5.5 5.5 9 9" strokeLinecap="round" />
+                    </svg>
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="font-display text-h3 font-semibold text-text-primary">
+                      {t("admin.reportsRestrict")}
+                    </h2>
+                    <p className="mt-0.5 text-caption text-text-tertiary">
+                      {t("admin.reportsRestrictNote")}
+                    </p>
+                  </div>
+                </div>
 
-              {/* Live debounced user search */}
-              <div className="space-y-2">
-                <Input
-                  id="admin-restrict-search"
-                  label={t("admin.reportsPickUser")}
-                  placeholder={t("adminUsers.searchPh")}
-                  value={pickerQuery}
-                  className="text-base sm:text-body"
-                  onChange={(e) => setPickerQuery(e.target.value)}
-                />
-
-                {pickerSearchRes.isLoading ? (
-                  <LoadingSkeleton className="h-14 w-full rounded-control" />
-                ) : pickerResults.length > 0 ? (
-                  <ul className="max-h-56 space-y-1.5 overflow-y-auto">
-                    {pickerResults.map((u) => {
-                      const displayName = u.fullName || u.name || t("adminUsers.noName");
-                      const isPicked = activeTargetId === u.id;
-                      return (
-                        <li key={u.id}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPickedTarget(u);
-                              setRestrictDeepLinkId(u.id);
-                              setSuspendedTargetId(null);
-                              setPickerQuery("");
-                            }}
+                {/* Selected User Card OR Spotlight Search */}
+                {pickerLookupRes.isLoading && !selectedTarget ? (
+                  <LoadingSkeleton className="h-16 w-full rounded-control" />
+                ) : selectedTarget ? (
+                  <div className="flex items-center justify-between gap-3 rounded-control border border-emerald-500/40 bg-emerald-500/[0.08] p-3.5">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div
+                        aria-hidden
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-rose-500/25 to-amber-500/20 text-caption font-bold text-rose-800 ring-1 ring-rose-500/35 dark:text-rose-200"
+                      >
+                        {getInitials(
+                          selectedTarget.fullName || selectedTarget.name,
+                          selectedTarget.email
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="truncate text-meta font-semibold text-text-primary">
+                            {selectedTarget.fullName ||
+                              selectedTarget.name ||
+                              t("adminUsers.noName")}
+                          </p>
+                          <span
                             className={cx(
-                              "flex w-full items-center justify-between gap-2 rounded-control border px-3 py-2 text-left transition",
-                              isPicked
-                                ? "border-accent-primary bg-accent-primary/10"
-                                : "border-border bg-surface-1 hover:bg-surface-2"
+                              "rounded-pill border px-2 py-0.5 text-[11px] font-medium",
+                              statusBadgeClass(selectedTarget.status)
                             )}
                           >
-                            <div className="min-w-0">
-                              <p className="truncate text-meta font-medium text-text-primary">
-                                {displayName}
-                              </p>
-                              <p className="truncate text-caption text-text-tertiary">
-                                {[u.email, u.phone].filter(Boolean).join(" · ") || u.id}
-                              </p>
-                            </div>
-                            <span
-                              className={cx(
-                                "shrink-0 rounded-pill border px-2 py-0.5 text-caption font-medium",
-                                statusBadgeClass(u.status)
-                              )}
-                            >
-                              {userStatusLabel(u.status)}
-                            </span>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : null}
-              </div>
+                            {userStatusLabel(selectedTarget.status)}
+                          </span>
+                        </div>
+                        <p className="truncate text-caption text-text-secondary">
+                          {selectedTarget.email ?? selectedTarget.phone ?? selectedTarget.id}
+                        </p>
+                      </div>
+                    </div>
 
-              {/* Selected target summary */}
-              {pickerLookupRes.isLoading && !selectedTarget ? (
-                <LoadingSkeleton className="h-14 w-full rounded-control" />
-              ) : selectedTarget ? (
-                <div className="flex items-center justify-between gap-2 rounded-control border border-accent-primary/40 bg-accent-primary/5 p-3">
-                  <div className="min-w-0">
-                    <p className="truncate text-meta font-semibold text-text-primary">
-                      {selectedTarget.fullName || selectedTarget.name || t("adminUsers.noName")}
-                    </p>
-                    <p className="truncate text-caption text-text-secondary">
-                      {selectedTarget.email ?? selectedTarget.phone ?? selectedTarget.id}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <span
-                      className={cx(
-                        "rounded-pill border px-2 py-0.5 text-caption font-medium",
-                        statusBadgeClass(selectedTarget.status)
-                      )}
-                    >
-                      {userStatusLabel(selectedTarget.status)}
-                    </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setPickedTarget(null);
-                        setRestrictDeepLinkId(null);
-                        setSuspendedTargetId(null);
-                      }}
-                      aria-label={t("common.cancel")}
-                      className="rounded-pill px-1.5 text-meta text-text-tertiary hover:bg-surface-3 hover:text-text-primary"
+                      onClick={clearSelectedTarget}
+                      className="shrink-0 rounded-pill border border-border bg-surface-1 px-2.5 py-1 text-caption font-medium text-text-secondary transition hover:border-border-strong hover:text-text-primary"
                     >
-                      ×
+                      {t("admin.reportsChangeUser")}
                     </button>
                   </div>
-                </div>
-              ) : null}
-
-              {/* Duration preset pills + custom days */}
-              <div className="space-y-2">
-                <p className="text-caption font-medium text-text-secondary">
-                  {t("admin.reportsDuration")}
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {durationPresets.map((preset) => {
-                    const active = restrictDays === preset.value;
-                    return (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => setRestrictDays(preset.value)}
-                        className={cx(
-                          "rounded-pill border px-3 py-1 text-caption font-medium transition",
-                          active
-                            ? "border-accent-primary bg-accent-primary/15 text-accent-soft"
-                            : "border-border bg-surface-2 text-text-secondary hover:border-border-strong hover:text-text-primary"
-                        )}
+                ) : (
+                  <div className="space-y-2">
+                    <div className="relative">
+                      <svg
+                        viewBox="0 0 20 20"
+                        className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-tertiary"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.75"
+                        aria-hidden
                       >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
+                        <circle cx="9" cy="9" r="5.5" />
+                        <path d="m13.5 13.5 3.5 3.5" strokeLinecap="round" />
+                      </svg>
+                      <input
+                        id="admin-restrict-search"
+                        type="search"
+                        value={pickerQuery}
+                        onChange={(e) => setPickerQuery(e.target.value)}
+                        placeholder={t("adminUsers.searchPh")}
+                        aria-label={t("admin.reportsPickUser")}
+                        className="w-full rounded-control border border-border bg-surface-1 py-2.5 pl-10 pr-3.5 text-base text-text-primary placeholder:text-text-tertiary transition focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 sm:text-body"
+                      />
+                    </div>
+
+                    {pickerSearchRes.isLoading ? (
+                      <LoadingSkeleton className="h-14 w-full rounded-control" />
+                    ) : pickerResults.length > 0 ? (
+                      <ul className="max-h-56 space-y-1.5 overflow-y-auto">
+                        {pickerResults.map((u) => {
+                          const displayName = u.fullName || u.name || t("adminUsers.noName");
+                          return (
+                            <li key={u.id}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPickedTarget(u);
+                                  setManualRestrictUserId(u.id);
+                                  setPickerQuery("");
+                                }}
+                                className="flex w-full items-center justify-between gap-2.5 rounded-control border border-border bg-surface-1 p-2.5 text-left transition hover:border-border-strong hover:bg-surface-2/70"
+                              >
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <div
+                                    aria-hidden
+                                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[11px] font-bold text-text-secondary ring-1 ring-border"
+                                  >
+                                    {getInitials(displayName, u.email)}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="truncate text-meta font-medium text-text-primary">
+                                      {displayName}
+                                    </p>
+                                    <p className="truncate text-caption text-text-tertiary">
+                                      {[u.email, u.phone].filter(Boolean).join(" · ") || u.id}
+                                    </p>
+                                  </div>
+                                </div>
+                                <span
+                                  className={cx(
+                                    "shrink-0 rounded-pill border px-2 py-0.5 text-[11px] font-medium",
+                                    statusBadgeClass(u.status)
+                                  )}
+                                >
+                                  {userStatusLabel(u.status)}
+                                </span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : null}
+                  </div>
+                )}
+
+                {/* Visual Duration Preset Pills */}
+                <div className="space-y-2">
+                  <p className="text-caption font-semibold text-text-secondary">
+                    {t("admin.reportsDuration")}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {durationPresets.map((preset) => {
+                      const active = restrictDays === preset.value;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => setRestrictDays(preset.value)}
+                          className={cx(
+                            "rounded-pill border px-3 py-1.5 text-caption font-semibold transition",
+                            active
+                              ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                              : "border-border bg-surface-2 text-text-secondary hover:border-border-strong hover:text-text-primary"
+                          )}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <Input
+                    id="admin-restrict-days"
+                    label={t("admin.reportsCustomDays")}
+                    hint={t("admin.reportsDurationHint")}
+                    type="number"
+                    min={1}
+                    value={restrictDays}
+                    onChange={(e) => setRestrictDays(e.target.value)}
+                  />
                 </div>
+
                 <Input
-                  id="admin-restrict-days"
-                  label={t("admin.reportsCustomDays")}
-                  hint={t("admin.reportsDurationHint")}
-                  type="number"
-                  min={1}
-                  value={restrictDays}
-                  onChange={(e) => setRestrictDays(e.target.value)}
+                  id="admin-restrict-reason"
+                  label={t("admin.reportsReason")}
+                  value={restrictReason}
+                  className="text-base sm:text-body"
+                  onChange={(e) => setRestrictReason(e.target.value)}
                 />
-              </div>
 
-              <Input
-                id="admin-restrict-reason"
-                label={t("admin.reportsReason")}
-                value={restrictReason}
-                className="text-base sm:text-body"
-                onChange={(e) => setRestrictReason(e.target.value)}
-              />
+                <p className="rounded-control border border-rose-500/25 bg-rose-500/[0.06] px-3 py-2 text-caption text-rose-700 dark:text-rose-300">
+                  {t("admin.reportsRestrictWarning")}
+                </p>
 
-              <Button
-                type="button"
-                variant="outline"
-                width="full"
-                onClick={() => {
-                  setActionError(null);
-                  setConfirmRestrict(true);
-                }}
-                disabled={working || !activeTargetId || !restrictReason.trim()}
-                className="border-danger/40 text-danger hover:bg-danger/10"
-              >
-                {t("admin.reportsRestrictGo")}
-              </Button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActionError(null);
+                    setConfirmRestrict(true);
+                  }}
+                  disabled={working || !effectiveRestrictUserId || !restrictReason.trim()}
+                  className="inline-flex min-h-touch-target w-full items-center justify-center rounded-pill bg-rose-600 px-4 py-2.5 text-body font-semibold text-white transition hover:bg-rose-700 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-50"
+                >
+                  {t("admin.reportsRestrictAccountBtn")}
+                </button>
 
-              {actionError ? <ErrorState message={actionError} /> : null}
+                {actionError ? <ErrorState message={actionError} /> : null}
               </Card>
             </div>
           </div>
 
-          {/* Resolve / Dismiss Dialog (no misleading note input since backend does not store one) */}
+          {/* Resolve / Dismiss Dialog */}
           <ConfirmDialog
             open={resolvingId !== null}
             title={t("admin.reportsResolve")}
@@ -692,7 +870,7 @@ export default function AdminReportsPage() {
             description={t("admin.reportsRestrictConfirm", {
               days: restrictDays.trim() || "∞",
             })}
-            confirmLabel={t("admin.reportsRestrictGo")}
+            confirmLabel={t("admin.reportsRestrictAccountBtn")}
             cancelLabel={t("common.cancel")}
             tone="danger"
             isConfirming={working}
@@ -706,5 +884,13 @@ export default function AdminReportsPage() {
         </div>
       )}
     </PageShell>
+  );
+}
+
+export default function AdminReportsPage() {
+  return (
+    <Suspense fallback={null}>
+      <AdminReportsPageContent />
+    </Suspense>
   );
 }

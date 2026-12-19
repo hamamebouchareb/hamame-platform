@@ -254,6 +254,9 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
     const activeLast7d = await prisma.user.count({
       where: { status: { not: "deleted" }, lastActiveAt: { gte: since7d } },
     });
+    const suspendedCount = await prisma.user.count({
+      where: { status: "suspended" },
+    });
     const qcmBlockedCount = await prisma.user.count({
       where: { status: { not: "deleted" }, qcmBlockedAt: { not: null } },
     });
@@ -308,11 +311,11 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
       });
     }
 
-    if (userId) {
-      andClauses.push({ id: userId });
-    }
-
-    const where: Prisma.UserWhereInput = andClauses.length > 0 ? { AND: andClauses } : {};
+    const where: Prisma.UserWhereInput = userId
+      ? { id: userId }
+      : andClauses.length > 0
+        ? { AND: andClauses }
+        : {};
 
     const filteredTotal = await prisma.user.count({ where });
     const rows = await prisma.user.findMany({
@@ -449,6 +452,7 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
         verifiedCount,
         premiumCount,
         activeLast7d,
+        suspendedCount,
         suspiciousCount,
         qcmBlockedCount,
       },

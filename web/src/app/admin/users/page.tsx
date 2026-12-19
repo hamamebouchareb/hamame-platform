@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
@@ -14,7 +15,6 @@ import {
   ConfirmDialog,
   EmptyState,
   ErrorState,
-  Input,
   LoadingSkeleton,
   PageShell,
   PaginationControls,
@@ -50,6 +50,7 @@ interface AdminUsersSummary {
   verifiedCount: number;
   premiumCount: number;
   activeLast7d: number;
+  suspendedCount?: number;
   suspiciousCount: number;
   qcmBlockedCount: number;
 }
@@ -81,63 +82,137 @@ function formatShortDate(iso: string, lang: UiLanguage): string {
   });
 }
 
+function getInitials(name: string | null, email: string | null): string {
+  const source = (name ?? "").trim();
+  if (source) {
+    const parts = source.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+    }
+    return source.slice(0, 2).toUpperCase();
+  }
+  const mail = (email ?? "").trim();
+  if (mail) return mail.slice(0, 2).toUpperCase();
+  return "HM";
+}
+
+function avatarGradientClass(roles: string[]): string {
+  if (roles.includes("super_admin")) {
+    return "from-amber-500/25 via-emerald-500/20 to-teal-500/25 text-amber-800 dark:text-amber-200 ring-amber-500/35";
+  }
+  if (roles.includes("admin")) {
+    return "from-violet-500/25 to-purple-500/20 text-violet-800 dark:text-violet-200 ring-violet-500/35";
+  }
+  if (roles.includes("support_agent")) {
+    return "from-blue-500/25 to-sky-500/20 text-blue-800 dark:text-blue-200 ring-blue-500/35";
+  }
+  if (roles.includes("moderator")) {
+    return "from-rose-500/25 to-pink-500/20 text-rose-800 dark:text-rose-200 ring-rose-500/35";
+  }
+  if (roles.includes("academic_reviewer")) {
+    return "from-teal-500/25 to-emerald-500/20 text-teal-800 dark:text-teal-200 ring-teal-500/35";
+  }
+  if (roles.includes("instructor")) {
+    return "from-indigo-500/25 to-blue-500/20 text-indigo-800 dark:text-indigo-200 ring-indigo-500/35";
+  }
+  return "from-surface-3 to-surface-2 text-text-secondary ring-border";
+}
+
 function roleBadgeClass(role: string): string {
-  if (role === "super_admin" || role === "admin") {
-    return "border-accent-primary/40 bg-accent-primary/15 text-accent-soft";
+  switch (role) {
+    case "super_admin":
+      return "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300";
+    case "admin":
+      return "border-violet-500/40 bg-violet-500/15 text-violet-800 dark:text-violet-300";
+    case "support_agent":
+      return "border-blue-500/40 bg-blue-500/15 text-blue-800 dark:text-blue-300";
+    case "moderator":
+      return "border-rose-500/40 bg-rose-500/15 text-rose-800 dark:text-rose-300";
+    case "academic_reviewer":
+      return "border-teal-500/40 bg-teal-500/15 text-teal-800 dark:text-teal-300";
+    case "instructor":
+      return "border-indigo-500/40 bg-indigo-500/15 text-indigo-800 dark:text-indigo-300";
+    default:
+      return "border-border bg-surface-2 text-text-secondary";
   }
-  if (role === "instructor" || role === "academic_reviewer" || role === "moderator") {
-    return "border-accent-secondary/40 bg-accent-secondary/15 text-accent-soft";
-  }
-  return "border-border bg-surface-2 text-text-secondary";
 }
 
 function statusBadgeClass(status: string): string {
-  if (status === "active") return "border-success/40 bg-success/10 text-success";
-  if (status === "suspended") return "border-warning/40 bg-warning/10 text-warning";
-  return "border-danger/40 bg-danger/10 text-danger";
+  if (status === "active") {
+    return "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
+  }
+  if (status === "suspended") {
+    return "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300";
+  }
+  return "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300";
 }
 
 function pillClass(active: boolean, tone: "default" | "danger" = "default"): string {
   if (active && tone === "danger") {
-    return "border-danger bg-danger/15 text-danger";
+    return "border-rose-500/50 bg-rose-500/15 text-rose-700 dark:text-rose-300";
   }
   if (active) {
-    return "border-accent-primary bg-accent-primary/15 text-accent-soft";
+    return "border-emerald-500/50 bg-emerald-500/15 text-emerald-800 shadow-sm dark:text-emerald-200";
   }
-  return "border-border bg-surface-2 text-text-secondary hover:border-border-strong hover:text-text-primary";
+  return "border-border bg-surface-1 text-text-secondary hover:border-border-strong hover:bg-surface-2 hover:text-text-primary";
 }
 
-function readInitialSearchParam(): string {
-  if (typeof window === "undefined") return "";
-  return new URLSearchParams(window.location.search).get("search")?.trim() ?? "";
-}
-
-export default function AdminUsersPage() {
+function AdminUsersPageContent() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { lang, t } = useLanguage();
   const toast = useToast();
+  const searchParams = useSearchParams();
 
   const isAdmin = Boolean(
     user?.roles?.some((r) => r === "admin" || r === "super_admin")
   );
 
-  const [searchInput, setSearchInput] = useState(() => readInitialSearchParam());
-  const [debouncedSearch, setDebouncedSearch] = useState(() => readInitialSearchParam());
+  // Deep-link ?search=... via useSearchParams (SSR + client-nav safe)
+  const urlSearch = searchParams.get("search")?.trim() ?? "";
+  const [manualSearch, setManualSearch] = useState<string | null>(null);
+  const searchInput = manualSearch !== null ? manualSearch : urlSearch;
+  const [debouncedManualSearch, setDebouncedManualSearch] = useState("");
+
+  useEffect(() => {
+    if (manualSearch === null) return;
+    const timer = window.setTimeout(() => {
+      setDebouncedManualSearch(manualSearch.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [manualSearch]);
+
+  const effectiveSearch = manualSearch === null ? urlSearch : debouncedManualSearch;
+
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [suspiciousOnly, setSuspiciousOnly] = useState(false);
   const [planFilter, setPlanFilter] = useState<PlanFilter>("all");
   const [page, setPage] = useState(1);
 
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
+  const [openMenuUserId, setOpenMenuUserId] = useState<string | null>(null);
+  const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null);
   const [suspendTarget, setSuspendTarget] = useState<AdminUserRow | null>(null);
   const [suspendError, setSuspendError] = useState<string | null>(null);
 
+  // Close actions popover on Escape or outside click
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setDebouncedSearch(searchInput.trim());
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [searchInput]);
+    if (!openMenuUserId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenuUserId(null);
+    };
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest("[data-user-actions-menu]")) {
+        setOpenMenuUserId(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mousedown", onClick);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousedown", onClick);
+    };
+  }, [openMenuUserId]);
 
   const query = new URLSearchParams({
     page: String(page),
@@ -145,7 +220,7 @@ export default function AdminUsersPage() {
     status: statusFilter,
     plan: planFilter,
   });
-  if (debouncedSearch) query.set("search", debouncedSearch);
+  if (effectiveSearch) query.set("search", effectiveSearch);
   if (suspiciousOnly) query.set("suspicious", "1");
   const endpoint = isAdmin ? `/admin/users?${query.toString()}` : null;
 
@@ -162,16 +237,21 @@ export default function AdminUsersPage() {
     return status;
   }
 
-  async function handleCopyPhone(phone: string) {
+  async function handleCopyPhone(userId: string, phone: string) {
     try {
       await navigator.clipboard.writeText(phone);
-      toast.success({ title: t("adminUsers.phoneCopied"), description: phone, duration: 2500 });
+      setCopiedPhoneId(userId);
+      window.setTimeout(() => {
+        setCopiedPhoneId((prev) => (prev === userId ? null : prev));
+      }, 2000);
+      toast.success({ title: t("adminUsers.phoneCopied"), description: phone, duration: 2200 });
     } catch {
       toast.error({ title: t("adminUsers.actionError") });
     }
   }
 
   async function handleVerifyEmail(row: AdminUserRow) {
+    setOpenMenuUserId(null);
     setBusyUserId(row.id);
     try {
       await apiFetch(`/admin/users/${row.id}/verify-email`, { method: "POST" });
@@ -186,6 +266,7 @@ export default function AdminUsersPage() {
   }
 
   async function handleReactivate(row: AdminUserRow) {
+    setOpenMenuUserId(null);
     setBusyUserId(row.id);
     try {
       await apiFetch(`/admin/users/${row.id}/status`, {
@@ -223,6 +304,7 @@ export default function AdminUsersPage() {
   }
 
   async function handleToggleQcmBlock(row: AdminUserRow, blocked: boolean) {
+    setOpenMenuUserId(null);
     setBusyUserId(row.id);
     try {
       await apiFetch(`/admin/users/${row.id}/qcm-block`, {
@@ -241,7 +323,7 @@ export default function AdminUsersPage() {
     }
   }
 
-  function renderQuickActions(row: AdminUserRow) {
+  function renderTidyActions(row: AdminUserRow) {
     const isSelf = row.id === user?.id;
     const isSuperAdmin = row.roles.includes("super_admin");
     const isBusy = busyUserId === row.id;
@@ -253,100 +335,119 @@ export default function AdminUsersPage() {
     const canSuspend = row.status === "active" && !isSelf && !isSuperAdmin;
     const canReactivate = row.status === "suspended";
 
-    if (!canVerify && !canUnblockQcm && !canBlockQcm && !canSuspend && !canReactivate) {
+    const hasSecondaryActions =
+      canVerify || canUnblockQcm || canBlockQcm || canSuspend || canReactivate;
+    const menuOpen = openMenuUserId === row.id;
+
+    if (row.status === "deleted") {
       return <span className="text-caption text-text-tertiary">—</span>;
     }
 
     return (
       <div className="flex flex-wrap items-center gap-1.5 lg:justify-end">
-        {row.status !== "deleted" ? (
-          <Link
-            href={`/admin/roles?userId=${row.id}`}
-            className="rounded-control border border-border px-2 py-1 text-caption font-medium text-text-secondary transition hover:border-border-strong hover:text-text-primary"
-          >
-            {t("adminUsers.linkRoles")}
-          </Link>
-        ) : null}
+        <Link
+          href={`/admin/roles?userId=${row.id}`}
+          className="rounded-pill border border-border bg-surface-1 px-2.5 py-1 text-caption font-medium text-text-secondary transition hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300"
+        >
+          {t("adminUsers.linkRoles")}
+        </Link>
         {canSuspend ? (
           <Link
             href={`/admin/reports?restrictUserId=${row.id}`}
-            className="rounded-control border border-border px-2 py-1 text-caption font-medium text-text-secondary transition hover:border-danger/40 hover:text-danger"
+            className="rounded-pill border border-border bg-surface-1 px-2.5 py-1 text-caption font-medium text-text-secondary transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-700 dark:hover:text-rose-300"
           >
             {t("adminUsers.linkRestrict")}
           </Link>
         ) : null}
-        {canVerify ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={isBusy}
-            onClick={() => void handleVerifyEmail(row)}
-          >
-            {t("adminUsers.actionVerifyEmail")}
-          </Button>
-        ) : null}
-        {canUnblockQcm ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={isBusy}
-            onClick={() => void handleToggleQcmBlock(row, false)}
-            className="border-success/40 text-success hover:bg-success/10"
-          >
-            {t("adminUsers.actionUnblockQcm")}
-          </Button>
-        ) : null}
-        {canBlockQcm ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={isBusy}
-            onClick={() => void handleToggleQcmBlock(row, true)}
-            className="border-warning/40 text-warning hover:bg-warning/10"
-          >
-            {t("adminUsers.actionBlockQcm")}
-          </Button>
-        ) : null}
-        {canSuspend ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={isBusy}
-            onClick={() => {
-              setSuspendError(null);
-              setSuspendTarget(row);
-            }}
-            className="border-danger/40 text-danger hover:bg-danger/10"
-          >
-            {t("adminUsers.actionSuspend")}
-          </Button>
-        ) : null}
-        {canReactivate ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={isBusy}
-            onClick={() => void handleReactivate(row)}
-            className="border-success/40 text-success hover:bg-success/10"
-          >
-            {t("adminUsers.actionReactivate")}
-          </Button>
+
+        {hasSecondaryActions ? (
+          <div className="relative" data-user-actions-menu>
+            <button
+              type="button"
+              disabled={isBusy}
+              aria-expanded={menuOpen}
+              onClick={() => setOpenMenuUserId(menuOpen ? null : row.id)}
+              className={cx(
+                "rounded-pill border px-2.5 py-1 text-caption font-medium transition disabled:opacity-50",
+                menuOpen
+                  ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                  : "border-border bg-surface-2 text-text-primary hover:border-border-strong"
+              )}
+            >
+              {isBusy ? "…" : t("adminUsers.actionsMenu")}
+            </button>
+
+            {menuOpen ? (
+              <div
+                role="menu"
+                className="absolute right-0 z-30 mt-1.5 w-48 overflow-hidden rounded-control border border-border bg-surface-1 p-1 shadow-card-lg"
+              >
+                {canVerify ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleVerifyEmail(row)}
+                    className="flex w-full items-center rounded-control px-3 py-2 text-left text-caption font-medium text-text-primary transition hover:bg-surface-2"
+                  >
+                    {t("adminUsers.actionVerifyEmail")}
+                  </button>
+                ) : null}
+                {canUnblockQcm ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleToggleQcmBlock(row, false)}
+                    className="flex w-full items-center rounded-control px-3 py-2 text-left text-caption font-medium text-emerald-700 transition hover:bg-emerald-500/10 dark:text-emerald-300"
+                  >
+                    {t("adminUsers.actionUnblockQcm")}
+                  </button>
+                ) : null}
+                {canBlockQcm ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleToggleQcmBlock(row, true)}
+                    className="flex w-full items-center rounded-control px-3 py-2 text-left text-caption font-medium text-amber-700 transition hover:bg-amber-500/10 dark:text-amber-300"
+                  >
+                    {t("adminUsers.actionBlockQcm")}
+                  </button>
+                ) : null}
+                {canSuspend ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenuUserId(null);
+                      setSuspendError(null);
+                      setSuspendTarget(row);
+                    }}
+                    className="flex w-full items-center rounded-control px-3 py-2 text-left text-caption font-medium text-rose-700 transition hover:bg-rose-500/10 dark:text-rose-300"
+                  >
+                    {t("adminUsers.actionSuspend")}
+                  </button>
+                ) : null}
+                {canReactivate ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleReactivate(row)}
+                    className="flex w-full items-center rounded-control px-3 py-2 text-left text-caption font-medium text-emerald-700 transition hover:bg-emerald-500/10 dark:text-emerald-300"
+                  >
+                    {t("adminUsers.actionReactivate")}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         ) : null}
       </div>
     );
   }
 
-  const kpiItems = [
-    { label: t("adminUsers.kpiActive"), value: summary?.totalActive ?? 0 },
-    { label: t("adminUsers.kpiVerified"), value: summary?.verifiedCount ?? 0 },
-    { label: t("adminUsers.kpiPremium"), value: summary?.premiumCount ?? 0 },
-    { label: t("adminUsers.kpiActive7d"), value: summary?.activeLast7d ?? 0 },
-  ];
+  const suspiciousCount = summary?.suspiciousCount ?? 0;
+  const qcmBlockedCount = summary?.qcmBlockedCount ?? 0;
+  const suspendedCount = summary?.suspendedCount ?? 0;
+  const safetyAlertsTotal = qcmBlockedCount + suspiciousCount;
 
   const statusPills: Array<{ key: StatusFilter; label: string; tone?: "default" | "danger" }> = [
     { key: "all", label: t("adminUsers.filterStatusAll") },
@@ -363,17 +464,12 @@ export default function AdminUsersPage() {
     { key: "free", label: t("adminUsers.filterPlanFree") },
   ];
 
-  const suspiciousCount = summary?.suspiciousCount ?? 0;
-  const qcmBlockedCount = summary?.qcmBlockedCount ?? 0;
-
   return (
     <PageShell
       user={user}
       isHydrated={isHydrated}
       onLogout={handleLogout}
       width="wide"
-      title={t("adminUsers.title")}
-      description={t("adminUsers.subtitle")}
       loadingLabel={t("common.loading")}
     >
       {!isAdmin ? (
@@ -385,27 +481,216 @@ export default function AdminUsersPage() {
           />
         </div>
       ) : (
-        <div className="mt-section-gap space-y-section-gap">
-          {/* Top 4 KPI Cards (2x2 mobile / 4-col desktop) */}
-          <div className="grid grid-cols-2 gap-card-gap lg:grid-cols-4">
-            {kpiItems.map((item) => (
-              <Card key={item.label} as="section" aria-label={item.label} className="flex flex-col gap-1">
-                <p className="text-caption font-medium text-text-secondary sm:text-meta">
-                  {item.label}
-                </p>
-                {usersRes.isLoading && !usersRes.data ? (
-                  <LoadingSkeleton className="mt-1 h-8 w-20 rounded-control" />
-                ) : (
-                  <p className="font-display text-h2 font-bold tabular-nums text-text-primary sm:text-hero">
-                    {item.value.toLocaleString(localeFor(lang))}
+        <div className="space-y-section-gap">
+          {/* Hero Header Card */}
+          <Card className="rounded-2xl border-border bg-gradient-to-br from-surface-1 via-surface-1 to-emerald-500/[0.06]">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-3.5">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="h-6 w-6"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    aria-hidden
+                  >
+                    <circle cx="9" cy="8" r="3.2" />
+                    <path d="M3.5 19c.7-3 3-4.6 5.5-4.6s4.8 1.6 5.5 4.6" strokeLinecap="round" />
+                    <circle cx="16.8" cy="9.2" r="2.4" />
+                    <path d="M16.5 14.5c2 .3 3.6 1.6 4 4" strokeLinecap="round" />
+                  </svg>
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="font-display text-h2 font-bold text-text-primary">
+                      {t("adminUsers.title")}
+                    </h1>
+                    {summary ? (
+                      <span className="rounded-pill border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-caption font-semibold text-emerald-700 tabular-nums dark:text-emerald-300">
+                        {summary.totalActive.toLocaleString(localeFor(lang))}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="max-w-2xl text-meta text-text-secondary">
+                    {t("adminUsers.subtitle")}
                   </p>
-                )}
-              </Card>
-            ))}
+                </div>
+              </div>
+
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={usersRes.isLoading}
+                onClick={() => void usersRes.refetch()}
+                className="shrink-0"
+              >
+                {t("adminUsers.refresh")}
+              </Button>
+            </div>
+          </Card>
+
+          {/* 4 Clickable KPI Stat Cards */}
+          <div className="grid grid-cols-2 gap-card-gap lg:grid-cols-4">
+            {/* 1. Total Active Users */}
+            <button
+              type="button"
+              onClick={() => {
+                setSuspiciousOnly(false);
+                setStatusFilter("all");
+                setPage(1);
+              }}
+              className={cx(
+                "flex flex-col gap-2 rounded-2xl border bg-surface-1 p-4 text-left transition hover:border-border-strong",
+                !suspiciousOnly && statusFilter === "all"
+                  ? "border-emerald-500/50 ring-1 ring-emerald-500/20"
+                  : "border-border"
+              )}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-caption font-medium text-text-secondary">
+                  {t("adminUsers.kpiActive")}
+                </span>
+                <span className="flex h-8 w-8 items-center justify-center rounded-control bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                  <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden>
+                    <circle cx="10" cy="6.5" r="3" />
+                    <path d="M4.5 16.5c.8-2.8 2.8-4.2 5.5-4.2s4.7 1.4 5.5 4.2" strokeLinecap="round" />
+                  </svg>
+                </span>
+              </div>
+              {usersRes.isLoading && !summary ? (
+                <LoadingSkeleton className="h-8 w-16 rounded-control" />
+              ) : (
+                <p className="font-display text-h2 font-bold tabular-nums text-text-primary">
+                  {(summary?.totalActive ?? 0).toLocaleString(localeFor(lang))}
+                </p>
+              )}
+              {summary ? (
+                <p className="text-[11px] text-text-tertiary tabular-nums">
+                  {t("adminUsers.kpiPremium")}: {summary.premiumCount.toLocaleString(localeFor(lang))} ·{" "}
+                  {t("adminUsers.kpiActive7d")}: {summary.activeLast7d.toLocaleString(localeFor(lang))}
+                </p>
+              ) : null}
+            </button>
+
+            {/* 2. Verified Emails */}
+            <button
+              type="button"
+              onClick={() => {
+                setSuspiciousOnly(false);
+                setStatusFilter("active");
+                setPage(1);
+              }}
+              className={cx(
+                "flex flex-col gap-2 rounded-2xl border bg-surface-1 p-4 text-left transition hover:border-border-strong",
+                !suspiciousOnly && statusFilter === "active"
+                  ? "border-emerald-500/50 ring-1 ring-emerald-500/20"
+                  : "border-border"
+              )}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-caption font-medium text-text-secondary">
+                  {t("adminUsers.kpiVerified")}
+                </span>
+                <span className="flex h-8 w-8 items-center justify-center rounded-control bg-teal-500/15 text-teal-700 dark:text-teal-300">
+                  <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden>
+                    <path d="m4.5 10.5 3.5 3.5 7.5-8" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </span>
+              </div>
+              {usersRes.isLoading && !summary ? (
+                <LoadingSkeleton className="h-8 w-16 rounded-control" />
+              ) : (
+                <p className="font-display text-h2 font-bold tabular-nums text-text-primary">
+                  {(summary?.verifiedCount ?? 0).toLocaleString(localeFor(lang))}
+                </p>
+              )}
+            </button>
+
+            {/* 3. Suspended */}
+            <button
+              type="button"
+              onClick={() => {
+                setSuspiciousOnly(false);
+                setStatusFilter("suspended");
+                setPage(1);
+              }}
+              className={cx(
+                "flex flex-col gap-2 rounded-2xl border bg-surface-1 p-4 text-left transition hover:border-border-strong",
+                !suspiciousOnly && statusFilter === "suspended"
+                  ? "border-amber-500/50 ring-1 ring-amber-500/20"
+                  : "border-border"
+              )}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-caption font-medium text-text-secondary">
+                  {t("adminUsers.kpiSuspended")}
+                </span>
+                <span className="flex h-8 w-8 items-center justify-center rounded-control bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                  <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden>
+                    <circle cx="10" cy="10" r="6.5" />
+                    <path d="m6 6 8 8" strokeLinecap="round" />
+                  </svg>
+                </span>
+              </div>
+              {usersRes.isLoading && !summary ? (
+                <LoadingSkeleton className="h-8 w-16 rounded-control" />
+              ) : (
+                <p className="font-display text-h2 font-bold tabular-nums text-text-primary">
+                  {suspendedCount.toLocaleString(localeFor(lang))}
+                </p>
+              )}
+            </button>
+
+            {/* 4. QCM Blocked / Suspicious */}
+            <button
+              type="button"
+              onClick={() => {
+                if (qcmBlockedCount > 0 || suspiciousCount === 0) {
+                  setSuspiciousOnly(false);
+                  setStatusFilter("qcm_blocked");
+                } else {
+                  setStatusFilter("all");
+                  setSuspiciousOnly(true);
+                }
+                setPage(1);
+              }}
+              className={cx(
+                "flex flex-col gap-2 rounded-2xl border bg-surface-1 p-4 text-left transition hover:border-border-strong",
+                statusFilter === "qcm_blocked" || suspiciousOnly
+                  ? "border-rose-500/50 ring-1 ring-rose-500/20"
+                  : "border-border"
+              )}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-caption font-medium text-text-secondary">
+                  {t("adminUsers.kpiSafety")}
+                </span>
+                <span className="flex h-8 w-8 items-center justify-center rounded-control bg-rose-500/15 text-rose-700 dark:text-rose-300">
+                  <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden>
+                    <path d="M10 3 3.5 16h13L10 3Z" strokeLinejoin="round" />
+                    <path d="M10 8v3.5m0 2.3h.01" strokeLinecap="round" />
+                  </svg>
+                </span>
+              </div>
+              {usersRes.isLoading && !summary ? (
+                <LoadingSkeleton className="h-8 w-16 rounded-control" />
+              ) : (
+                <p
+                  className={cx(
+                    "font-display text-h2 font-bold tabular-nums",
+                    safetyAlertsTotal > 0 ? "text-rose-600 dark:text-rose-400" : "text-text-primary"
+                  )}
+                >
+                  {safetyAlertsTotal.toLocaleString(localeFor(lang))}
+                </p>
+              )}
+            </button>
           </div>
 
-          {/* Subtle red alert banners when suspicious or QCM-blocked accounts exist */}
-          {suspiciousCount > 0 || qcmBlockedCount > 0 ? (
+          {/* Red Alert Banners when QCM-blocked or suspicious accounts exist */}
+          {qcmBlockedCount > 0 || suspiciousCount > 0 ? (
             <div className="flex flex-col gap-2 sm:flex-row">
               {qcmBlockedCount > 0 ? (
                 <button
@@ -415,15 +700,15 @@ export default function AdminUsersPage() {
                     setStatusFilter("qcm_blocked");
                     setPage(1);
                   }}
-                  className="flex flex-1 flex-wrap items-center justify-between gap-2 rounded-card border border-danger/40 bg-danger/10 px-4 py-3 text-left transition hover:bg-danger/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  className="flex flex-1 flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-left transition hover:bg-rose-500/15"
                 >
-                  <span className="flex items-center gap-2 text-meta font-medium text-danger">
-                    <span aria-hidden className="inline-block h-2 w-2 rounded-full bg-danger" />
+                  <span className="flex items-center gap-2 text-meta font-medium text-rose-700 dark:text-rose-300">
+                    <span aria-hidden className="h-2 w-2 rounded-full bg-rose-500" />
                     {t("adminUsers.qcmBlockedBanner", {
                       count: qcmBlockedCount.toLocaleString(localeFor(lang)),
                     })}
                   </span>
-                  <span className="text-caption font-semibold text-danger underline underline-offset-2">
+                  <span className="text-caption font-semibold text-rose-700 underline underline-offset-2 dark:text-rose-300">
                     {t("adminUsers.qcmBlockedBannerCta")}
                   </span>
                 </button>
@@ -436,15 +721,15 @@ export default function AdminUsersPage() {
                     setSuspiciousOnly(true);
                     setPage(1);
                   }}
-                  className="flex flex-1 flex-wrap items-center justify-between gap-2 rounded-card border border-danger/40 bg-danger/10 px-4 py-3 text-left transition hover:bg-danger/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  className="flex flex-1 flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-left transition hover:bg-rose-500/15"
                 >
-                  <span className="flex items-center gap-2 text-meta font-medium text-danger">
-                    <span aria-hidden className="inline-block h-2 w-2 rounded-full bg-danger" />
+                  <span className="flex items-center gap-2 text-meta font-medium text-rose-700 dark:text-rose-300">
+                    <span aria-hidden className="h-2 w-2 rounded-full bg-rose-500" />
                     {t("adminUsers.suspiciousBanner", {
                       count: suspiciousCount.toLocaleString(localeFor(lang)),
                     })}
                   </span>
-                  <span className="text-caption font-semibold text-danger underline underline-offset-2">
+                  <span className="text-caption font-semibold text-rose-700 underline underline-offset-2 dark:text-rose-300">
                     {t("adminUsers.suspiciousBannerCta")}
                   </span>
                 </button>
@@ -452,35 +737,35 @@ export default function AdminUsersPage() {
             </div>
           ) : null}
 
-          {/* Search & Filter Bar */}
-          <Card as="section" aria-label={t("adminUsers.searchLabel")} className="space-y-4">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-              <div className="min-w-0 flex-1">
-                <Input
-                  id="admin-users-search"
-                  label={t("adminUsers.searchLabel")}
-                  placeholder={t("adminUsers.searchPh")}
-                  value={searchInput}
-                  className="text-base sm:text-body"
-                  onChange={(e) => {
-                    setSearchInput(e.target.value);
-                    setPage(1);
-                  }}
-                />
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => void usersRes.refetch()}
-                disabled={usersRes.isLoading}
-                className="shrink-0"
+          {/* Unified Filter Toolbar */}
+          <Card as="section" aria-label={t("adminUsers.searchLabel")} className="rounded-2xl space-y-4">
+            <div className="relative">
+              <svg
+                viewBox="0 0 20 20"
+                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-tertiary"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                aria-hidden
               >
-                {t("adminUsers.refresh")}
-              </Button>
+                <circle cx="9" cy="9" r="5.5" />
+                <path d="m13.5 13.5 3.5 3.5" strokeLinecap="round" />
+              </svg>
+              <input
+                id="admin-users-search"
+                type="search"
+                value={searchInput}
+                placeholder={t("adminUsers.searchPh")}
+                aria-label={t("adminUsers.searchLabel")}
+                onChange={(e) => {
+                  setManualSearch(e.target.value);
+                  setPage(1);
+                }}
+                className="w-full rounded-control border border-border bg-surface-1 py-2.5 pl-10 pr-3.5 text-base text-text-primary placeholder:text-text-tertiary transition focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 sm:text-body"
+              />
             </div>
 
             <div className="flex flex-col gap-3 border-t border-border pt-3 lg:flex-row lg:items-center lg:justify-between">
-              {/* Status & Suspicious pills */}
               <div className="flex flex-wrap items-center gap-1.5">
                 {statusPills.map((pill) => {
                   const active = !suspiciousOnly && statusFilter === pill.key;
@@ -524,7 +809,6 @@ export default function AdminUsersPage() {
                 </button>
               </div>
 
-              {/* Plan filter pills */}
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="mr-1 text-caption font-medium text-text-tertiary">
                   {t("adminUsers.filterPlanLabel")}:
@@ -569,25 +853,25 @@ export default function AdminUsersPage() {
             </div>
 
             {usersRes.isLoading && !usersRes.data ? (
-              <LoadingSkeleton className="h-64 w-full rounded-card" />
+              <LoadingSkeleton className="h-64 w-full rounded-2xl" />
             ) : usersRes.error ? (
               <ErrorState message={usersRes.error} onRetry={() => void usersRes.refetch()} />
             ) : users.length === 0 ? (
-              <Card>
+              <Card className="rounded-2xl py-10 text-center">
                 <p className="text-meta text-text-secondary">
-                  {debouncedSearch
-                    ? t("adminUsers.emptySearch", { query: debouncedSearch })
+                  {effectiveSearch
+                    ? t("adminUsers.emptySearch", { query: effectiveSearch })
                     : t("adminUsers.empty")}
                 </p>
               </Card>
             ) : (
               <>
                 {/* Desktop Table */}
-                <Card className="hidden overflow-hidden p-0 lg:block">
+                <Card className="hidden overflow-visible rounded-2xl p-0 lg:block">
                   <div className="overflow-x-auto">
                     <table className="w-full border-collapse text-left">
                       <thead>
-                        <tr className="border-b border-border bg-surface-2/70 text-caption font-semibold uppercase tracking-wide text-text-secondary">
+                        <tr className="border-b border-border bg-surface-2/60 text-caption font-semibold uppercase tracking-wide text-text-secondary">
                           <th scope="col" className="px-4 py-3">
                             {t("adminUsers.colName")}
                           </th>
@@ -615,25 +899,43 @@ export default function AdminUsersPage() {
                         {users.map((row) => {
                           const displayName = row.fullName || row.name;
                           const roleList = row.roles.length > 0 ? row.roles : [row.role];
+                          const isCopied = copiedPhoneId === row.id;
                           return (
-                            <tr key={row.id} className="transition hover:bg-surface-2/50">
-                              <td className="px-4 py-3 align-top">
-                                <p
-                                  className={cx(
-                                    "font-medium",
-                                    displayName ? "text-text-primary" : "italic text-text-tertiary"
-                                  )}
-                                >
-                                  {displayName ?? t("adminUsers.noName")}
-                                </p>
-                                {row.facultyName || row.yearLabel ? (
-                                  <p className="mt-0.5 text-caption text-text-tertiary">
-                                    {[row.facultyName, row.yearLabel].filter(Boolean).join(" · ")}
-                                  </p>
-                                ) : null}
+                            <tr key={row.id} className="transition hover:bg-surface-2/40">
+                              <td className="px-4 py-3.5 align-top">
+                                <div className="flex items-start gap-2.5">
+                                  <div
+                                    aria-hidden
+                                    className={cx(
+                                      "flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-caption font-bold ring-1",
+                                      avatarGradientClass(roleList)
+                                    )}
+                                  >
+                                    {getInitials(displayName, row.email)}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p
+                                      className={cx(
+                                        "font-semibold",
+                                        displayName
+                                          ? "text-text-primary"
+                                          : "italic text-text-tertiary"
+                                      )}
+                                    >
+                                      {displayName ?? t("adminUsers.noName")}
+                                    </p>
+                                    {row.facultyName || row.yearLabel ? (
+                                      <p className="mt-0.5 text-caption text-text-tertiary">
+                                        {[row.facultyName, row.yearLabel]
+                                          .filter(Boolean)
+                                          .join(" · ")}
+                                      </p>
+                                    ) : null}
+                                  </div>
+                                </div>
                               </td>
 
-                              <td className="px-4 py-3 align-top">
+                              <td className="px-4 py-3.5 align-top">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="break-all text-text-primary">
                                     {row.email ?? "—"}
@@ -641,10 +943,10 @@ export default function AdminUsersPage() {
                                   {row.email ? (
                                     <span
                                       className={cx(
-                                        "rounded-pill border px-2 py-0.5 text-caption font-medium",
+                                        "rounded-pill border px-2 py-0.5 text-[11px] font-medium",
                                         row.emailVerifiedAt
-                                          ? "border-success/40 bg-success/10 text-success"
-                                          : "border-warning/40 bg-warning/10 text-warning"
+                                          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                          : "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300"
                                       )}
                                     >
                                       {row.emailVerifiedAt
@@ -656,49 +958,32 @@ export default function AdminUsersPage() {
                                 {row.phone ? (
                                   <button
                                     type="button"
-                                    onClick={() => void handleCopyPhone(row.phone!)}
+                                    onClick={() => void handleCopyPhone(row.id, row.phone!)}
                                     title={t("adminUsers.copyPhone")}
-                                    className="mt-1 inline-flex items-center gap-1 rounded-control px-1.5 py-0.5 text-caption text-text-secondary tabular-nums transition hover:bg-surface-3 hover:text-text-primary"
+                                    className="mt-1 inline-flex items-center gap-1 rounded-pill border border-border bg-surface-2 px-2 py-0.5 text-caption text-text-secondary tabular-nums transition hover:border-border-strong hover:text-text-primary"
                                   >
                                     <span>{row.phone}</span>
-                                    <svg
-                                      viewBox="0 0 16 16"
-                                      className="h-3.5 w-3.5 shrink-0 opacity-70"
-                                      fill="none"
-                                      stroke="currentColor"
-                                      strokeWidth="1.5"
-                                      aria-hidden
-                                    >
-                                      <rect x="5" y="5" width="8" height="9" rx="1.5" />
-                                      <path d="M3 11V3.5A1.5 1.5 0 0 1 4.5 2H10" />
-                                    </svg>
+                                    {isCopied ? (
+                                      <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
+                                        {t("adminUsers.copiedShort")}
+                                      </span>
+                                    ) : null}
                                   </button>
                                 ) : null}
                               </td>
 
-                              <td className="px-4 py-3 align-top">
+                              <td className="px-4 py-3.5 align-top">
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  {roleList.map((r) => (
-                                    <span
-                                      key={r}
-                                      className={cx(
-                                        "rounded-pill border px-2 py-0.5 text-caption font-medium",
-                                        roleBadgeClass(r)
-                                      )}
-                                    >
-                                      {r}
-                                    </span>
-                                  ))}
                                   <span
                                     className={cx(
-                                      "rounded-pill border px-2 py-0.5 text-caption font-medium",
+                                      "rounded-pill border px-2 py-0.5 text-[11px] font-semibold",
                                       statusBadgeClass(row.status)
                                     )}
                                   >
                                     {statusLabel(row.status)}
                                   </span>
                                   {row.status === "suspended" && row.suspendedUntil ? (
-                                    <span className="text-caption text-warning tabular-nums">
+                                    <span className="text-[11px] text-amber-700 tabular-nums dark:text-amber-300">
                                       {t("adminUsers.suspendedUntil", {
                                         date: formatShortDate(row.suspendedUntil, lang),
                                       })}
@@ -707,20 +992,31 @@ export default function AdminUsersPage() {
                                   {row.qcmBlockedAt ? (
                                     <span
                                       title={row.qcmBlockedReason ?? t("adminUsers.qcmBlockedBadge")}
-                                      className="rounded-pill border border-danger/50 bg-danger/15 px-2 py-0.5 text-caption font-semibold text-danger"
+                                      className="rounded-pill border border-rose-500/50 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300"
                                     >
                                       {t("adminUsers.qcmBlockedBadge")}
                                     </span>
                                   ) : null}
+                                  {roleList.map((r) => (
+                                    <span
+                                      key={r}
+                                      className={cx(
+                                        "rounded-pill border px-2 py-0.5 text-[11px] font-medium",
+                                        roleBadgeClass(r)
+                                      )}
+                                    >
+                                      {r}
+                                    </span>
+                                  ))}
                                 </div>
                               </td>
 
-                              <td className="px-4 py-3 align-top">
+                              <td className="px-4 py-3.5 align-top">
                                 <span
                                   className={cx(
-                                    "inline-block rounded-pill border px-2 py-0.5 text-caption font-medium",
+                                    "inline-block rounded-pill border px-2.5 py-0.5 text-caption font-medium",
                                     row.plan
-                                      ? "border-accent-primary/40 bg-accent-primary/15 text-accent-soft"
+                                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                                       : "border-border bg-surface-2 text-text-secondary"
                                   )}
                                 >
@@ -728,23 +1024,25 @@ export default function AdminUsersPage() {
                                 </span>
                               </td>
 
-                              <td className="whitespace-nowrap px-4 py-3 text-right align-top tabular-nums">
+                              <td className="whitespace-nowrap px-4 py-3.5 text-right align-top tabular-nums">
                                 <div className="flex items-center justify-end gap-1.5">
                                   <span
                                     className={cx(
                                       "font-semibold",
-                                      row.isSuspicious ? "text-danger" : "text-text-primary"
+                                      row.isSuspicious
+                                        ? "text-rose-600 dark:text-rose-400"
+                                        : "text-text-primary"
                                     )}
                                   >
                                     {row.sessionsLast24h.toLocaleString(localeFor(lang))}
                                   </span>
                                   {row.isSuspicious ? (
-                                    <span className="rounded-pill border border-danger/40 bg-danger/15 px-2 py-0.5 text-caption font-semibold text-danger">
+                                    <span className="rounded-pill border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300">
                                       {t("adminUsers.suspiciousBadge")}
                                     </span>
                                   ) : null}
                                 </div>
-                                <p className="mt-0.5 text-caption text-text-tertiary">
+                                <p className="mt-0.5 text-[11px] text-text-tertiary">
                                   {t("adminUsers.qcm24hActivity", {
                                     opened: row.openedQuestions24h.toLocaleString(localeFor(lang)),
                                     answered: row.answeredQuestions24h.toLocaleString(localeFor(lang)),
@@ -752,7 +1050,7 @@ export default function AdminUsersPage() {
                                 </p>
                               </td>
 
-                              <td className="whitespace-nowrap px-4 py-3 align-top text-caption text-text-secondary tabular-nums">
+                              <td className="whitespace-nowrap px-4 py-3.5 align-top text-caption text-text-secondary tabular-nums">
                                 <p>
                                   <span className="text-text-tertiary">
                                     {t("adminUsers.lastActiveLabel")}{" "}
@@ -769,8 +1067,8 @@ export default function AdminUsersPage() {
                                 </p>
                               </td>
 
-                              <td className="px-4 py-3 align-top text-right">
-                                {renderQuickActions(row)}
+                              <td className="px-4 py-3.5 align-top text-right">
+                                {renderTidyActions(row)}
                               </td>
                             </tr>
                           );
@@ -780,40 +1078,53 @@ export default function AdminUsersPage() {
                   </div>
                 </Card>
 
-                {/* Mobile Cards (no sideways scrolling) */}
+                {/* Mobile Cards (zero horizontal scroll) */}
                 <div className="space-y-3 lg:hidden">
                   {users.map((row) => {
                     const displayName = row.fullName || row.name;
                     const roleList = row.roles.length > 0 ? row.roles : [row.role];
+                    const isCopied = copiedPhoneId === row.id;
                     return (
-                      <Card key={row.id} className="space-y-3">
+                      <Card key={row.id} className="rounded-2xl space-y-3">
                         <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <div
+                              aria-hidden
                               className={cx(
-                                "truncate text-body font-semibold",
-                                displayName ? "text-text-primary" : "italic text-text-tertiary"
+                                "flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-caption font-bold ring-1",
+                                avatarGradientClass(roleList)
                               )}
                             >
-                              {displayName ?? t("adminUsers.noName")}
-                            </p>
-                            {row.facultyName || row.yearLabel ? (
-                              <p className="text-caption text-text-tertiary">
-                                {[row.facultyName, row.yearLabel].filter(Boolean).join(" · ")}
+                              {getInitials(displayName, row.email)}
+                            </div>
+                            <div className="min-w-0">
+                              <p
+                                className={cx(
+                                  "truncate text-body font-semibold",
+                                  displayName ? "text-text-primary" : "italic text-text-tertiary"
+                                )}
+                              >
+                                {displayName ?? t("adminUsers.noName")}
                               </p>
-                            ) : null}
+                              {row.facultyName || row.yearLabel ? (
+                                <p className="truncate text-caption text-text-tertiary">
+                                  {[row.facultyName, row.yearLabel].filter(Boolean).join(" · ")}
+                                </p>
+                              ) : null}
+                            </div>
                           </div>
+
                           <div className="flex shrink-0 flex-col items-end gap-0.5">
                             <span
                               className={cx(
-                                "rounded-pill border px-2 py-0.5 text-caption font-medium",
+                                "rounded-pill border px-2 py-0.5 text-[11px] font-semibold",
                                 statusBadgeClass(row.status)
                               )}
                             >
                               {statusLabel(row.status)}
                             </span>
                             {row.status === "suspended" && row.suspendedUntil ? (
-                              <span className="text-[11px] text-warning tabular-nums">
+                              <span className="text-[11px] text-amber-700 tabular-nums dark:text-amber-300">
                                 {t("adminUsers.suspendedUntil", {
                                   date: formatShortDate(row.suspendedUntil, lang),
                                 })}
@@ -828,10 +1139,10 @@ export default function AdminUsersPage() {
                             {row.email ? (
                               <span
                                 className={cx(
-                                  "rounded-pill border px-2 py-0.5 text-caption font-medium",
+                                  "rounded-pill border px-2 py-0.5 text-[11px] font-medium",
                                   row.emailVerifiedAt
-                                    ? "border-success/40 bg-success/10 text-success"
-                                    : "border-warning/40 bg-warning/10 text-warning"
+                                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                    : "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300"
                                 )}
                               >
                                 {row.emailVerifiedAt
@@ -844,22 +1155,16 @@ export default function AdminUsersPage() {
                           {row.phone ? (
                             <button
                               type="button"
-                              onClick={() => void handleCopyPhone(row.phone!)}
+                              onClick={() => void handleCopyPhone(row.id, row.phone!)}
                               title={t("adminUsers.copyPhone")}
-                              className="inline-flex items-center gap-1.5 rounded-control border border-border bg-surface-2 px-2.5 py-1 text-caption font-medium text-text-primary tabular-nums transition active:scale-[0.98]"
+                              className="inline-flex items-center gap-1.5 rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-caption font-medium text-text-primary tabular-nums transition active:scale-[0.98]"
                             >
                               <span>{row.phone}</span>
-                              <svg
-                                viewBox="0 0 16 16"
-                                className="h-3.5 w-3.5 shrink-0 opacity-70"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="1.5"
-                                aria-hidden
-                              >
-                                <rect x="5" y="5" width="8" height="9" rx="1.5" />
-                                <path d="M3 11V3.5A1.5 1.5 0 0 1 4.5 2H10" />
-                              </svg>
+                              {isCopied ? (
+                                <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
+                                  {t("adminUsers.copiedShort")}
+                                </span>
+                              ) : null}
                             </button>
                           ) : null}
                         </div>
@@ -869,7 +1174,7 @@ export default function AdminUsersPage() {
                             <span
                               key={r}
                               className={cx(
-                                "rounded-pill border px-2 py-0.5 text-caption font-medium",
+                                "rounded-pill border px-2 py-0.5 text-[11px] font-medium",
                                 roleBadgeClass(r)
                               )}
                             >
@@ -878,26 +1183,15 @@ export default function AdminUsersPage() {
                           ))}
                           <span
                             className={cx(
-                              "rounded-pill border px-2 py-0.5 text-caption font-medium",
+                              "rounded-pill border px-2 py-0.5 text-[11px] font-medium",
                               row.plan
-                                ? "border-accent-primary/40 bg-accent-primary/15 text-accent-soft"
+                                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                                 : "border-border bg-surface-2 text-text-secondary"
                             )}
                           >
                             {row.plan ?? t("adminUsers.planFree")}
                           </span>
-                          <span
-                            className={cx(
-                              "rounded-pill border px-2 py-0.5 text-caption font-medium tabular-nums",
-                              row.isSuspicious
-                                ? "border-danger/40 bg-danger/15 text-danger"
-                                : "border-border bg-surface-2 text-text-secondary"
-                            )}
-                          >
-                            {t("adminUsers.colSessions24h")}: {row.sessionsLast24h}
-                            {row.isSuspicious ? ` · ${t("adminUsers.suspiciousBadge")}` : ""}
-                          </span>
-                          <span className="rounded-pill border border-border bg-surface-2 px-2 py-0.5 text-caption text-text-secondary tabular-nums">
+                          <span className="rounded-pill border border-border bg-surface-2 px-2 py-0.5 text-[11px] text-text-secondary tabular-nums">
                             {t("adminUsers.qcm24hActivity", {
                               opened: row.openedQuestions24h.toLocaleString(localeFor(lang)),
                               answered: row.answeredQuestions24h.toLocaleString(localeFor(lang)),
@@ -906,7 +1200,7 @@ export default function AdminUsersPage() {
                           {row.qcmBlockedAt ? (
                             <span
                               title={row.qcmBlockedReason ?? t("adminUsers.qcmBlockedBadge")}
-                              className="rounded-pill border border-danger/50 bg-danger/15 px-2 py-0.5 text-caption font-semibold text-danger"
+                              className="rounded-pill border border-rose-500/50 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300"
                             >
                               {t("adminUsers.qcmBlockedBadge")}
                             </span>
@@ -931,7 +1225,7 @@ export default function AdminUsersPage() {
                         </div>
 
                         <div className="border-t border-border pt-2.5">
-                          {renderQuickActions(row)}
+                          {renderTidyActions(row)}
                         </div>
                       </Card>
                     );
@@ -979,5 +1273,13 @@ export default function AdminUsersPage() {
         }}
       />
     </PageShell>
+  );
+}
+
+export default function AdminUsersPage() {
+  return (
+    <Suspense fallback={null}>
+      <AdminUsersPageContent />
+    </Suspense>
   );
 }
