@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useLanguage } from "@/context/LanguageContext";
@@ -8,6 +8,7 @@ import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { extractParagraphs, extractRichContent } from "@/lib/richtext";
 import { EnqueueReviewButton, LoadingSkeleton, Modal, NoteComposer, NotesDrawerButton, QuestionCard, StudyTimer } from "@/components";
+import type { PlayerTextSize } from "@/components/QuestionCard";
 import { Icon } from "@/components/Icon";
 import { useToast } from "@/components/Toast";
 import type { AnswerAttemptResponse, AnswerStatsResponse, SessionDetail, SessionQuestionEntry } from "@/lib/types";
@@ -70,6 +71,45 @@ function formatRemaining(totalSeconds: number): string {
 // Interrupted-session marker read by the dashboard resume bar. localStorage is the
 // resume source of truth — the backend has no active-session endpoint.
 const ACTIVE_SESSION_KEY = "hamame_active_session";
+const PLAYER_FOCUS_KEY = "hamame_player_focus";
+const PLAYER_TEXT_SIZE_KEY = "hamame_player_text_size";
+const TEXT_SIZE_STEPS: readonly PlayerTextSize[] = ["sm", "md", "lg"];
+
+function sessionStateKey(id: string) {
+  return `hamame_session_state_${id}`;
+}
+
+interface PersistedSessionState {
+  answers: Record<string, AnswerState>;
+  markedForReview: Record<string, boolean>;
+  currentIndex: number;
+}
+
+function readPersistedSessionState(id: string): PersistedSessionState | null {
+  try {
+    const raw = window.sessionStorage.getItem(sessionStateKey(id));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedSessionState>;
+    return {
+      answers: parsed.answers && typeof parsed.answers === "object" ? parsed.answers : {},
+      markedForReview:
+        parsed.markedForReview && typeof parsed.markedForReview === "object"
+          ? parsed.markedForReview
+          : {},
+      currentIndex: typeof parsed.currentIndex === "number" ? parsed.currentIndex : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function clearPersistedSessionState(id: string) {
+  try {
+    window.sessionStorage.removeItem(sessionStateKey(id));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 const NAV_PAGE_SIZE = 100;
 type NavFilter = "all" | "unanswered" | "marked" | "wrong";
@@ -105,6 +145,8 @@ export default function SessionQuestionPage() {
   const [answers, setAnswers] = useState<Record<string, AnswerState>>({});
   const answersRef = useRef(answers);
   answersRef.current = answers;
+  const activeSessionIdRef = useRef(sessionId);
+  activeSessionIdRef.current = sessionId;
   const [markedForReview, setMarkedForReview] = useState<Record<string, boolean>>({});
   const [isSubmittingAnswer, setIsSubmittingAnswer] = useState(false);
   const inFlightSubmitRef = useRef<Promise<void> | null>(null);
@@ -113,6 +155,10 @@ export default function SessionQuestionPage() {
   const [finishError, setFinishError] = useState<string | null>(null);
   const [exitOpen, setExitOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [focusMode, setFocusMode] = useState(false);
+  const [textSize, setTextSize] = useState<PlayerTextSize>("md");
+  const hydratedSessionIdRef = useRef<string | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   // Exam-expiry state: set when a timed exam hits remainingSeconds === 0 or an
   // answer call comes back SESSION_TIME_EXPIRED / SESSION_ALREADY_COMPLETED.
   // Locks every answer control (see the mutators + isSubmitting below) and
@@ -120,9 +166,48 @@ export default function SessionQuestionPage() {
   const [timeUp, setTimeUp] = useState(false);
   const autoFinishRef = useRef(false);
 
+  // Hydrate focus mode & reading text size preferences once on mount
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem(PLAYER_FOCUS_KEY) === "1") setFocusMode(true);
+      const savedSize = window.localStorage.getItem(PLAYER_TEXT_SIZE_KEY);
+      if (savedSize === "sm" || savedSize === "md" || savedSize === "lg") setTextSize(savedSize);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  function toggleFocusMode() {
+    setFocusMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(PLAYER_FOCUS_KEY, next ? "1" : "0");
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }
+
+  function stepTextSize(delta: -1 | 1) {
+    setTextSize((prev) => {
+      const idx = TEXT_SIZE_STEPS.indexOf(prev);
+      const next = TEXT_SIZE_STEPS[Math.min(Math.max(0, idx + delta), TEXT_SIZE_STEPS.length - 1)]!;
+      try {
+        window.localStorage.setItem(PLAYER_TEXT_SIZE_KEY, next);
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }
+
   // Fresh session id = fresh per-session state (the component itself is not
   // remounted when navigating between sessions).
   useEffect(() => {
+    hydratedSessionIdRef.current = null;
     setCurrentIndex(0);
     setAnswers({});
     setMarkedForReview({});
@@ -137,11 +222,73 @@ export default function SessionQuestionPage() {
     setExitOpen(false);
   }, [sessionId]);
 
+  // Hydrate persisted in-progress state (sessionStorage + defensive API attempts) once per session.
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    if (!session || session.completedAt || hydratedSessionIdRef.current === session.id) return;
+    hydratedSessionIdRef.current = session.id;
+    const saved = readPersistedSessionState(session.id);
+    const mergedAnswers: Record<string, AnswerState> = { ...(saved?.answers ?? {}) };
+
+    // Defensive hydration if backend ever includes latestAttempt on session.questions
+    for (const entry of session.questions as Array<
+      SessionQuestionEntry & {
+        latestAttempt?: {
+          selectedOptionIds?: string[] | null;
+          freeTextAnswer?: string | null;
+          isCorrect?: boolean | null;
+        } | null;
+      }
+    >) {
+      if (entry.latestAttempt && !mergedAnswers[entry.sessionQuestionId]?.submitted) {
+        mergedAnswers[entry.sessionQuestionId] = {
+          selectedOptionIds: Array.isArray(entry.latestAttempt.selectedOptionIds)
+            ? entry.latestAttempt.selectedOptionIds
+            : [],
+          freeText: entry.latestAttempt.freeTextAnswer ?? "",
+          submitted: true,
+          isCorrect: session.mode === "practice" ? entry.latestAttempt.isCorrect : undefined,
+        };
+      }
+    }
+
+    const hasRestoredAnswers = Object.keys(mergedAnswers).length > 0;
+    const hasRestoredMarks = Boolean(saved && Object.keys(saved.markedForReview).length > 0);
+    if (hasRestoredAnswers) setAnswers(mergedAnswers);
+    if (hasRestoredMarks && saved) setMarkedForReview(saved.markedForReview);
+
+    if (session.questions.length > 0) {
+      if (saved && saved.currentIndex > 0 && saved.currentIndex < session.questions.length) {
+        setCurrentIndex(saved.currentIndex);
+      } else if (hasRestoredAnswers) {
+        const firstUnanswered = session.questions.findIndex(
+          (q) => !mergedAnswers[q.sessionQuestionId]?.submitted
+        );
+        if (firstUnanswered > 0) setCurrentIndex(firstUnanswered);
+      }
+    }
+  }, [session]);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  // Persist in-progress session state to sessionStorage so refresh/pause never loses progress.
+  useEffect(() => {
+    if (!session || session.completedAt || hydratedSessionIdRef.current !== session.id) return;
+    try {
+      window.sessionStorage.setItem(
+        sessionStateKey(session.id),
+        JSON.stringify({ answers, markedForReview, currentIndex })
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }, [session, answers, markedForReview, currentIndex]);
+
   // A completed session has nothing left to answer here — drop the resume marker and
   // send the user straight to its results instead of showing (now-frozen) question UI.
   useEffect(() => {
     if (session && session.completedAt) {
       clearActiveSession();
+      clearPersistedSessionState(sessionId);
       router.replace(`/sessions/${sessionId}/results`);
     }
   }, [session, sessionId, router]);
@@ -191,6 +338,64 @@ export default function SessionQuestionPage() {
     () => questions.filter((q) => answers[q.sessionQuestionId]?.submitted).length,
     [questions, answers]
   );
+  const unansweredCount = Math.max(0, questions.length - answeredCount);
+  const markedCount = useMemo(
+    () => questions.filter((q) => Boolean(markedForReview[q.sessionQuestionId])).length,
+    [questions, markedForReview]
+  );
+  const wrongCount = useMemo(
+    () => questions.filter((q) => answers[q.sessionQuestionId]?.isCorrect === false).length,
+    [questions, answers]
+  );
+
+  // Practice-mode live score & consecutive combo streak (NEVER rendered in exam mode — BR-4).
+  const practiceStats = useMemo(() => {
+    if (session?.mode !== "practice") return null;
+    let correct = 0;
+    let wrong = 0;
+    let currentStreak = 0;
+    for (const q of questions) {
+      const state = answers[q.sessionQuestionId];
+      if (!state?.submitted) continue;
+      if (state.isCorrect === true) {
+        correct++;
+        currentStreak++;
+      } else if (state.isCorrect === false) {
+        wrong++;
+        currentStreak = 0;
+      }
+    }
+    const graded = correct + wrong;
+    if (graded === 0) return null;
+    return {
+      correct,
+      wrong,
+      accuracy: Math.round((correct / graded) * 100),
+      streak: currentStreak,
+    };
+  }, [session?.mode, questions, answers]);
+
+  const hasUnsubmittedEdits = useMemo(
+    () =>
+      questions.some((entry) => {
+        const state = answers[entry.sessionQuestionId];
+        if (!state || state.submitted) return false;
+        const isChoice = entry.question.type === "QCM" || entry.question.type === "QCS";
+        return isChoice ? state.selectedOptionIds.length > 0 : state.freeText.trim().length > 0;
+      }),
+    [questions, answers]
+  );
+
+  // Warn before accidental browser close/refresh during an active exam with unsubmitted answers.
+  useEffect(() => {
+    if (!session || session.mode !== "exam" || session.completedAt || !hasUnsubmittedEdits) return;
+    function onBeforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [session, hasUnsubmittedEdits]);
 
   const progressPct = questions.length > 0 ? ((currentIndex + 1) / questions.length) * 100 : 0;
 
@@ -254,6 +459,8 @@ export default function SessionQuestionPage() {
           }
         );
 
+        if (activeSessionIdRef.current !== activeSessionId) return;
+
         const explanationContent = attempt.explanation ? extractRichContent(attempt.explanation) : null;
         setAnswers((prev) => ({
           ...prev,
@@ -276,6 +483,7 @@ export default function SessionQuestionPage() {
           const statsSessionQuestionId = targetEntry.sessionQuestionId;
           void apiFetch<AnswerStatsResponse>(`/questions/${statsQuestionId}/answer-stats`)
             .then((stats) => {
+              if (activeSessionIdRef.current !== activeSessionId) return;
               if (stats.options.length > 0) {
                 const byOption: Record<string, number> = {};
                 for (const option of stats.options) byOption[option.optionId] = option.percentage;
@@ -291,6 +499,7 @@ export default function SessionQuestionPage() {
             .catch(() => undefined);
         }
       } catch (err) {
+        if (activeSessionIdRef.current !== activeSessionId) return;
         if (
           err instanceof ApiError &&
           (err.code === "SESSION_TIME_EXPIRED" || err.code === "SESSION_ALREADY_COMPLETED")
@@ -310,7 +519,9 @@ export default function SessionQuestionPage() {
           },
         }));
       } finally {
-        setIsSubmittingAnswer(false);
+        if (activeSessionIdRef.current === activeSessionId) {
+          setIsSubmittingAnswer(false);
+        }
       }
     })();
 
@@ -324,12 +535,53 @@ export default function SessionQuestionPage() {
     }
   }
 
+  const flushUnsubmittedAnswers = useCallback(async () => {
+    if (!session) return;
+    const activeSessionId = sessionId;
+    if (inFlightSubmitRef.current) {
+      await inFlightSubmitRef.current.catch(() => undefined);
+    }
+    const latestAnswers = answersRef.current;
+    const unsubmitted = session.questions.filter((entry) => {
+      const state = latestAnswers[entry.sessionQuestionId];
+      if (!state || state.submitted) return false;
+      const isChoiceType = entry.question.type === "QCM" || entry.question.type === "QCS";
+      return isChoiceType ? state.selectedOptionIds.length > 0 : state.freeText.trim().length > 0;
+    });
+    if (unsubmitted.length === 0) return;
+
+    await Promise.allSettled(
+      unsubmitted.map(async (entry) => {
+        const state = latestAnswers[entry.sessionQuestionId]!;
+        const isChoiceType = entry.question.type === "QCM" || entry.question.type === "QCS";
+        await apiFetch<{ attempt: AnswerAttemptResponse }>(`/sessions/${activeSessionId}/answers`, {
+          method: "POST",
+          body: JSON.stringify({
+            questionId: entry.question.id,
+            ...(isChoiceType
+              ? { selectedOptionIds: state.selectedOptionIds }
+              : { freeTextAnswer: state.freeText }),
+          }),
+        });
+        if (activeSessionIdRef.current !== activeSessionId) return;
+        setAnswers((prev) => ({
+          ...prev,
+          [entry.sessionQuestionId]: {
+            ...(prev[entry.sessionQuestionId] ?? emptyAnswerState()),
+            submitted: true,
+          },
+        }));
+      })
+    );
+  }, [session, sessionId]);
+
   async function handleFinishSession(destination: "results" | "sessions" | "dashboard" = "results") {
     if (isFinishing) return;
     setFinishError(null);
     setIsFinishing(true);
     setFinishingTarget(destination);
     try {
+      await flushUnsubmittedAnswers();
       // Persist unitIds for wrong/marked questions so results can start a targeted redo
       // without a backend shape change (results payload has no unitId).
       try {
@@ -345,6 +597,7 @@ export default function SessionQuestionPage() {
       }
       await apiFetch(`/sessions/${sessionId}/submit`, { method: "POST" });
       clearActiveSession();
+      clearPersistedSessionState(sessionId);
       setExitOpen(false);
       if (destination === "sessions") {
         router.push("/historique");
@@ -360,6 +613,12 @@ export default function SessionQuestionPage() {
     }
   }
 
+  function handlePauseSession() {
+    if (isFinishing) return;
+    setExitOpen(false);
+    router.push("/dashboard");
+  }
+
   function openExitDialog() {
     setFinishError(null);
     setExitOpen(true);
@@ -368,7 +627,7 @@ export default function SessionQuestionPage() {
   const isTimedExam = !!session && session.mode === "exam" && timed && !session.completedAt;
 
   // Timed-exam auto-finish: when the countdown hits zero, lock the controls,
-  // flush a pending selection/text once (the server still accepts it inside
+  // flush any pending selection/text once (the server still accepts it inside
   // its 30 s grace — failures, including late grace, are ignored), then run
   // the exact same finalize path as a manual submit. The ref guard makes
   // re-renders and double ticks unable to fire twice; practice and untimed
@@ -379,44 +638,11 @@ export default function SessionQuestionPage() {
     autoFinishRef.current = true;
     setTimeUp(true);
     void (async () => {
-      if (inFlightSubmitRef.current) {
-        await inFlightSubmitRef.current.catch(() => undefined);
-      }
-      const latestAnswers = answersRef.current;
-      const unsubmitted = session.questions.filter((entry) => {
-        const state = latestAnswers[entry.sessionQuestionId];
-        if (!state || state.submitted) return false;
-        const isChoiceType = entry.question.type === "QCM" || entry.question.type === "QCS";
-        return isChoiceType ? state.selectedOptionIds.length > 0 : state.freeText.trim().length > 0;
-      });
-      if (unsubmitted.length > 0) {
-        await Promise.allSettled(
-          unsubmitted.map(async (entry) => {
-            const state = latestAnswers[entry.sessionQuestionId]!;
-            const isChoiceType = entry.question.type === "QCM" || entry.question.type === "QCS";
-            await apiFetch<{ attempt: AnswerAttemptResponse }>(`/sessions/${sessionId}/answers`, {
-              method: "POST",
-              body: JSON.stringify({
-                questionId: entry.question.id,
-                ...(isChoiceType
-                  ? { selectedOptionIds: state.selectedOptionIds }
-                  : { freeTextAnswer: state.freeText }),
-              }),
-            });
-            setAnswers((prev) => ({
-              ...prev,
-              [entry.sessionQuestionId]: {
-                ...(prev[entry.sessionQuestionId] ?? emptyAnswerState()),
-                submitted: true,
-              },
-            }));
-          })
-        );
-      }
+      await flushUnsubmittedAnswers();
       await handleFinishSession();
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isTimedExam, remainingSeconds, sessionId]);
+  }, [isTimedExam, remainingSeconds, sessionId, flushUnsubmittedAnswers]);
 
   // Fullscreen toggle state (mirrors the reference "Plein écran" control).
   // Synced from the fullscreenchange event so Esc-exits update the icon too.
@@ -505,11 +731,49 @@ export default function SessionQuestionPage() {
   const [navPage, setNavPage] = useState(0);
   const [jumpValue, setJumpValue] = useState("");
 
-  function openNavigator() {
-    setNavFilter("all");
-    setNavPage(Math.floor(currentIndex / NAV_PAGE_SIZE));
+  function openNavigator(initialFilter: NavFilter = "all") {
+    setNavFilter(initialFilter);
+    setNavPage(initialFilter === "all" ? Math.floor(currentIndex / NAV_PAGE_SIZE) : 0);
     setJumpValue("");
     setNavOpen(true);
+  }
+
+  function jumpToNextUnanswered() {
+    if (questions.length === 0) return;
+    for (let offset = 1; offset <= questions.length; offset += 1) {
+      const idx = (currentIndex + offset) % questions.length;
+      const entry = questions[idx]!;
+      if (!answers[entry.sessionQuestionId]?.submitted) {
+        goTo(idx);
+        setNavOpen(false);
+        return;
+      }
+    }
+  }
+
+  function handleTouchStart(event: TouchEvent<HTMLDivElement>) {
+    if (navOpen || reportOpen || exitOpen || event.touches.length !== 1) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+    const touch = event.touches[0]!;
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+  }
+
+  function handleTouchEnd(event: TouchEvent<HTMLDivElement>) {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || event.changedTouches.length !== 1) return;
+    if (navOpen || reportOpen || exitOpen) return;
+    const touch = event.changedTouches[0]!;
+    const deltaX = touch.clientX - start.x;
+    const deltaY = touch.clientY - start.y;
+    if (Math.abs(deltaX) > 65 && Math.abs(deltaY) < 45) {
+      if (deltaX < 0 && !isLast) {
+        goTo(currentIndex + 1);
+      } else if (deltaX > 0 && currentIndex > 0) {
+        goTo(currentIndex - 1);
+      }
+    }
   }
 
   const navIndices = useMemo(
@@ -544,22 +808,49 @@ export default function SessionQuestionPage() {
   }
 
   // Keyboard shortcuts (MBset-style): letters/digits pick, Enter validates then
-  // advances, arrows navigate. Inert while typing or while a dialog is open.
+  // advances (or opens finish on last), arrows navigate, M marks, G toggles navigator.
+  // Inert while typing or while a dialog is open.
   const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
   useEffect(() => {
     keyHandlerRef.current = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isTypingTarget = Boolean(
+        target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable)
+      );
       if (navOpen) {
-        if (event.key === "Escape") setNavOpen(false);
+        if (event.key === "Escape") {
+          setNavOpen(false);
+        } else if (
+          !isTypingTarget &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          (event.key === "g" || event.key === "G")
+        ) {
+          event.preventDefault();
+          setNavOpen(false);
+        }
         return;
       }
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (!session || session.completedAt || !currentEntry || reportOpen || exitOpen) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
+      if (isTypingTarget) return;
+      const key = event.key;
+      if (key === "g" || key === "G") {
+        event.preventDefault();
+        openNavigator();
         return;
       }
-      const key = event.key;
+      if (key === "m" || key === "M") {
+        event.preventDefault();
+        toggleMarkForReview();
+        return;
+      }
       if (key === "ArrowRight") {
         event.preventDefault();
         goTo(currentIndex + 1);
@@ -580,6 +871,7 @@ export default function SessionQuestionPage() {
         event.preventDefault();
         if (canSubmitCurrent) void handleSubmitAnswer();
         else if (currentAnswer.submitted && !isLast) goTo(currentIndex + 1);
+        else if (currentAnswer.submitted && isLast) openExitDialog();
         return;
       }
       if (!isChoiceCurrent || currentAnswer.submitted || timeUp || isSubmittingAnswer) return;
@@ -601,7 +893,7 @@ export default function SessionQuestionPage() {
 
   if (!isHydrated || !user) {
     return (
-      <main className="flex min-h-screen items-center justify-center px-card-padding">
+      <main className="flex min-h-dvh items-center justify-center px-card-padding">
         <p className="text-meta text-text-secondary">{t("common.loadingMore")}</p>
       </main>
     );
@@ -634,7 +926,7 @@ export default function SessionQuestionPage() {
             </button>
             <button
               type="button"
-              onClick={openNavigator}
+              onClick={() => openNavigator()}
               aria-haspopup="dialog"
               aria-label={t("player.navOpen")}
               className={`inline-flex min-h-touch-target items-center gap-2 rounded-control px-2 text-body font-semibold tabular-nums transition hover:bg-surface-2 ${focusRing}`}
@@ -648,6 +940,26 @@ export default function SessionQuestionPage() {
             <span className="hidden text-caption text-text-tertiary md:inline">
               {t("player.answered", { count: answeredCount })}
             </span>
+            {session.mode === "practice" && practiceStats ? (
+              <span
+                aria-label={t("player.liveScoreAria", {
+                  correct: practiceStats.correct,
+                  wrong: practiceStats.wrong,
+                  accuracy: practiceStats.accuracy,
+                })}
+                className="hidden items-center gap-1.5 rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-caption font-semibold tabular-nums sm:inline-flex"
+              >
+                <span className="text-success">✓ {practiceStats.correct}</span>
+                <span className="text-border" aria-hidden="true">·</span>
+                <span className="text-danger">✕ {practiceStats.wrong}</span>
+                <span className="text-text-secondary">({practiceStats.accuracy}%)</span>
+                {practiceStats.streak >= 3 ? (
+                  <span className="ml-0.5 rounded-pill bg-warning/15 px-1.5 py-0.5 text-[11px] font-bold text-warning">
+                    🔥 {practiceStats.streak}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
 
             <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
               {timerSeconds !== null ? (
@@ -663,6 +975,48 @@ export default function SessionQuestionPage() {
                   {formatRemaining(timerSeconds)}
                 </span>
               ) : null}
+              <div
+                className="hidden items-center rounded-control border border-border bg-surface-2 p-0.5 md:inline-flex"
+                role="group"
+                aria-label={t("player.textLarger")}
+              >
+                <button
+                  type="button"
+                  onClick={() => stepTextSize(-1)}
+                  disabled={textSize === "sm"}
+                  aria-label={t("player.textSmaller")}
+                  title={t("player.textSmaller")}
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-input text-caption font-semibold text-text-secondary transition hover:bg-surface-3 hover:text-text-primary disabled:opacity-35 ${focusRing}`}
+                >
+                  A-
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stepTextSize(1)}
+                  disabled={textSize === "lg"}
+                  aria-label={t("player.textLarger")}
+                  title={t("player.textLarger")}
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-input text-caption font-semibold text-text-secondary transition hover:bg-surface-3 hover:text-text-primary disabled:opacity-35 ${focusRing}`}
+                >
+                  A+
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={toggleFocusMode}
+                aria-pressed={focusMode}
+                aria-label={focusMode ? t("player.focusExit") : t("player.focusEnter")}
+                title={focusMode ? t("player.focusExit") : t("player.focusEnter")}
+                className={[
+                  `hidden min-h-touch-target items-center gap-1 rounded-control px-2.5 text-caption font-medium transition sm:inline-flex ${focusRing}`,
+                  focusMode
+                    ? "bg-accent-qcm/15 text-accent-soft"
+                    : "text-text-secondary hover:bg-surface-2 hover:text-text-primary",
+                ].join(" ")}
+              >
+                <Icon name="panelLeft" size={16} />
+                <span className="hidden lg:inline">{t("player.focusMode")}</span>
+              </button>
               <NotesDrawerButton
                 className={iconButtonBase}
                 sessionContext={
@@ -733,7 +1087,12 @@ export default function SessionQuestionPage() {
         </header>
       ) : null}
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        ref={scrollRef}
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        className="min-h-0 flex-1 overflow-y-auto"
+      >
         <div className="mx-auto w-full max-w-3xl px-3 py-3 sm:px-4 sm:py-5">
         {isLoading && !session && (
           <div className="mx-auto max-w-xl" aria-busy aria-label={t("player.loadingSession")}>
@@ -825,34 +1184,39 @@ export default function SessionQuestionPage() {
               onRetrySubmit={handleSubmitAnswer}
               isSubmitting={isSubmittingAnswer || timeUp}
               hideSubmit
+              textSize={textSize}
             />
-            <div className="mt-3 flex flex-wrap items-start gap-3">
-              <EnqueueReviewButton questionId={currentEntry.question.id} />
-              <NoteComposer
-                questionId={currentEntry.question.id}
-                quickInsert={{
-                  stem: extractRichContent(currentEntry.question.bodyRichtext).paragraphs.join("\n\n"),
-                  explanation:
-                    session.mode === "practice" &&
-                    currentAnswer.submitted &&
-                    !currentAnswer.explanationLocked &&
-                    currentAnswer.explanationParagraphs?.length
-                      ? currentAnswer.explanationParagraphs.join("\n")
-                      : undefined,
-                }}
-              />
-              {session.mode === "practice" ? (
-                <div className="min-w-[14rem] flex-1">
-                  <StudyTimer embedded />
-                </div>
-              ) : null}
-            </div>
+            {!focusMode ? (
+              <div className="mt-3 flex flex-wrap items-start gap-3">
+                <EnqueueReviewButton questionId={currentEntry.question.id} />
+                <NoteComposer
+                  questionId={currentEntry.question.id}
+                  quickInsert={{
+                    stem: extractRichContent(currentEntry.question.bodyRichtext).paragraphs.join("\n\n"),
+                    explanation:
+                      session.mode === "practice" &&
+                      currentAnswer.submitted &&
+                      !currentAnswer.explanationLocked &&
+                      currentAnswer.explanationParagraphs?.length
+                        ? currentAnswer.explanationParagraphs.join("\n")
+                        : undefined,
+                  }}
+                />
+                {session.mode === "practice" ? (
+                  <div className="min-w-[14rem] flex-1">
+                    <StudyTimer embedded />
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             {finishError ? (
               <p role="alert" className="mt-3 text-meta text-danger">
                 {finishError}
               </p>
             ) : null}
-            <p className="mt-4 hidden text-caption text-text-tertiary md:block">{t("player.shortcuts")}</p>
+            {!focusMode ? (
+              <p className="mt-4 hidden text-caption text-text-tertiary md:block">{t("player.shortcuts")}</p>
+            ) : null}
           </>
         )}
         </div>
@@ -934,27 +1298,53 @@ export default function SessionQuestionPage() {
               </button>
             </div>
 
+            {unansweredCount > 0 ? (
+              <div className="px-4 pt-3">
+                <button
+                  type="button"
+                  onClick={jumpToNextUnanswered}
+                  className={`inline-flex min-h-touch-target w-full items-center justify-center gap-1.5 rounded-control border border-accent-qcm/40 bg-accent-qcm/10 px-3 text-meta font-semibold text-accent-soft transition hover:bg-accent-qcm/15 ${focusRing}`}
+                >
+                  <span>{t("player.nextUnanswered")}</span>
+                  <Icon name="chevronRight" size={16} />
+                </button>
+              </div>
+            ) : null}
+
             <div className="flex flex-wrap gap-1.5 px-4 pt-3" role="group">
               {(["all", "unanswered", "marked", ...(session.mode === "practice" ? (["wrong"] as const) : [])] as NavFilter[]).map(
-                (filter) => (
-                  <button
-                    key={filter}
-                    type="button"
-                    aria-pressed={navFilter === filter}
-                    onClick={() => {
-                      setNavFilter(filter);
-                      setNavPage(0);
-                    }}
-                    className={[
-                      `rounded-pill border px-3 py-1 text-caption font-medium transition ${focusRing}`,
-                      navFilter === filter
-                        ? "border-accent-qcm bg-accent-qcm/15 text-accent-soft"
-                        : "border-border text-text-secondary hover:bg-surface-2",
-                    ].join(" ")}
-                  >
-                    {t(NAV_FILTER_KEYS[filter])}
-                  </button>
-                )
+                (filter) => {
+                  const filterCount =
+                    filter === "all"
+                      ? questions.length
+                      : filter === "unanswered"
+                        ? unansweredCount
+                        : filter === "marked"
+                          ? markedCount
+                          : wrongCount;
+                  return (
+                    <button
+                      key={filter}
+                      type="button"
+                      aria-pressed={navFilter === filter}
+                      onClick={() => {
+                        setNavFilter(filter);
+                        setNavPage(0);
+                      }}
+                      className={[
+                        `inline-flex items-center gap-1.5 rounded-pill border px-3 py-1 text-caption font-medium transition ${focusRing}`,
+                        navFilter === filter
+                          ? "border-accent-qcm bg-accent-qcm/15 text-accent-soft"
+                          : "border-border text-text-secondary hover:bg-surface-2",
+                      ].join(" ")}
+                    >
+                      <span>{t(NAV_FILTER_KEYS[filter])}</span>
+                      <span className="rounded-pill bg-surface-3/80 px-1.5 py-0.2 text-[11px] tabular-nums">
+                        {filterCount}
+                      </span>
+                    </button>
+                  );
+                }
               )}
             </div>
 
@@ -1167,6 +1557,45 @@ export default function SessionQuestionPage() {
             {t("player.exitDesc", { answered: answeredCount, total: questions.length })}
           </p>
 
+          {unansweredCount > 0 || markedCount > 0 ? (
+            <div className="rounded-panel border border-warning/40 bg-warning/10 p-3">
+              <div className="flex flex-col gap-1 text-caption font-medium text-warning">
+                {unansweredCount > 0 ? (
+                  <p>{t("player.exitWarningUnanswered", { count: unansweredCount })}</p>
+                ) : null}
+                {markedCount > 0 ? (
+                  <p>{t("player.exitWarningMarked", { count: markedCount })}</p>
+                ) : null}
+              </div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {unansweredCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExitOpen(false);
+                      openNavigator("unanswered");
+                    }}
+                    className={`inline-flex items-center rounded-pill border border-warning/40 bg-surface-1 px-2.5 py-1 text-caption font-semibold text-warning transition hover:bg-warning/15 ${focusRing}`}
+                  >
+                    {t("player.viewUnanswered")}
+                  </button>
+                ) : null}
+                {markedCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExitOpen(false);
+                      openNavigator("marked");
+                    }}
+                    className={`inline-flex items-center rounded-pill border border-warning/40 bg-surface-1 px-2.5 py-1 text-caption font-semibold text-warning transition hover:bg-warning/15 ${focusRing}`}
+                  >
+                    {t("player.viewMarked")}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
           {finishError ? (
             <p role="alert" className="rounded-input border border-danger/40 bg-danger/10 px-3 py-2 text-meta text-danger">
               {finishError}
@@ -1174,6 +1603,16 @@ export default function SessionQuestionPage() {
           ) : null}
 
           <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={handlePauseSession}
+              disabled={isFinishing}
+              className={`flex min-h-touch-target w-full flex-col items-start justify-center rounded-control border border-accent-qcm/40 bg-accent-qcm/10 px-4 py-2.5 text-left text-accent-soft transition hover:bg-accent-qcm/15 active:scale-[0.99] disabled:opacity-60 ${focusRing}`}
+            >
+              <span className="text-body font-semibold">{t("player.pauseTitle")}</span>
+              <span className="text-caption text-text-secondary">{t("player.pauseHint")}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => void handleFinishSession("results")}

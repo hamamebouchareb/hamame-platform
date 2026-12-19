@@ -31,6 +31,8 @@ export interface QuestionAnswerState {
   answerStats?: { attempts: number; byOption: Record<string, number> } | null;
 }
 
+export type PlayerTextSize = "sm" | "md" | "lg";
+
 export interface QuestionCardProps {
   meta?: ReactNode;
   questionText: string[];
@@ -40,6 +42,8 @@ export interface QuestionCardProps {
   clinicalCaseParts?: ClinicalCasePartRef[];
   answer: QuestionAnswerState;
   mode: "practice" | "exam";
+  /** Reading font size scale ("sm" | "md" | "lg"), defaults to "md". */
+  textSize?: PlayerTextSize;
   /** P5 player chips: course + sitting labels. Omitted chips simply don't render. */
   unitName?: string;
   moduleName?: string;
@@ -74,6 +78,7 @@ export function QuestionCard({
   clinicalCaseParts,
   answer,
   mode,
+  textSize = "md",
   unitName,
   moduleName,
   examYear,
@@ -169,6 +174,25 @@ export function QuestionCard({
   const choiceVariant = type === "QCM" ? "multi" : "single";
   const graded = answer.isCorrect === true || answer.isCorrect === false;
 
+  const caseTextClass =
+    textSize === "sm"
+      ? "text-[0.875rem] leading-relaxed"
+      : textSize === "lg"
+        ? "text-[1.0625rem] leading-relaxed"
+        : "text-[0.9375rem] leading-relaxed";
+  const stemTextClass =
+    textSize === "sm"
+      ? "text-[0.9375rem] sm:text-body"
+      : textSize === "lg"
+        ? "text-[1.125rem] sm:text-[1.25rem]"
+        : "text-body sm:text-[1.0625rem]";
+  const optionsTextClass =
+    textSize === "sm"
+      ? "[&_button]:text-[0.9rem]"
+      : textSize === "lg"
+        ? "[&_button]:text-[1.0625rem] [&_button]:leading-relaxed"
+        : "";
+
   return (
     <article className={cx("w-full rounded-card border border-border bg-surface-1 p-4 shadow-card sm:p-card-padding", className)}>
       <div className="flex items-start justify-between gap-2">
@@ -213,7 +237,7 @@ export function QuestionCard({
         <div className="mt-3 rounded-input border-l-4 border-accent-qcm/60 bg-surface-2 px-3 py-2.5">
           <p className="mb-1 text-caption font-semibold uppercase tracking-wide text-accent-soft">{t("qcard.caseLabel")}</p>
           {caseBlocks.map((block, index) => (
-            <p key={index} className="mt-1.5 whitespace-pre-line text-[0.9375rem] leading-relaxed text-text-secondary first:mt-0">
+            <p key={index} className={cx("mt-1.5 whitespace-pre-line text-text-secondary first:mt-0", caseTextClass)}>
               {block}
             </p>
           ))}
@@ -221,7 +245,7 @@ export function QuestionCard({
       ) : null}
 
       {stem ? (
-        <p className="mt-3 whitespace-pre-line text-body font-semibold leading-relaxed text-text-primary sm:text-[1.0625rem]">
+        <p className={cx("mt-3 whitespace-pre-line font-semibold leading-relaxed text-text-primary", stemTextClass)}>
           {stem}
         </p>
       ) : null}
@@ -241,7 +265,12 @@ export function QuestionCard({
         </ol>
       ) : null}
 
-      <div className="mt-3 flex flex-col gap-1.5" role="group" aria-label={t("qcard.optionsAria")} data-answer-options>
+      <div
+        className={cx("mt-3 flex flex-col gap-1.5", optionsTextClass)}
+        role="group"
+        aria-label={t("qcard.optionsAria")}
+        data-answer-options
+      >
         {isChoiceType(type) &&
           options.map((option, index) => (
             <AnswerOption
