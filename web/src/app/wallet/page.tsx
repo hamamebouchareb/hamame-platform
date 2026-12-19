@@ -5,6 +5,9 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useLanguage } from "@/context/LanguageContext";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { apiFetch, ApiError } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
+import { isAllPacksFree } from "@/lib/pack-free-mode";
+import type { PacksCatalogResponse } from "@/lib/types";
 import { useIsNativeApp } from "@/lib/capacitor";
 import { localeFor, type I18nKey, type UiLanguage } from "@/lib/i18n";
 import { cx } from "@/lib/cx";
@@ -156,6 +159,8 @@ function WalletContent() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const canFetch = isHydrated && !!user;
+  const packsRes = useApiResource<PacksCatalogResponse>(canFetch ? "/packs" : null);
+  const allPacksFree = isAllPacksFree(packsRes.data);
 
   const load = useCallback(async () => {
     const walletData = await apiFetch<WalletState>("/wallet");
@@ -386,12 +391,14 @@ function WalletContent() {
                 <p className="mt-2 text-meta text-text-tertiary">{t("wal.rate", { dzd: wallet.pricing.dzdPerJeton })}</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Link
-                  href="/subscription"
-                  className="inline-flex min-h-touch-target items-center justify-center rounded-control border border-border bg-surface-2 px-3 text-meta font-medium text-text-primary transition hover:bg-surface-3"
-                >
-                  {t("wal.goSubscription")}
-                </Link>
+                {!allPacksFree ? (
+                  <Link
+                    href="/offres"
+                    className="inline-flex min-h-touch-target items-center justify-center rounded-control border border-border bg-surface-2 px-3 text-meta font-medium text-text-primary transition hover:bg-surface-3"
+                  >
+                    {t("wal.goSubscription")}
+                  </Link>
+                ) : null}
                 <Button variant="outline" size="sm" onClick={() => void refresh()}>
                   {t("wal.refresh")}
                 </Button>
@@ -697,7 +704,9 @@ function WalletContent() {
             </h2>
             <div className="mt-3 grid grid-cols-1 gap-card-gap sm:grid-cols-2">
               {[
-                { href: "/subscription", title: t("wal.spendPremium"), desc: t("wal.spendPremiumDesc") },
+                ...(!allPacksFree
+                  ? [{ href: "/offres", title: t("wal.spendPremium"), desc: t("wal.spendPremiumDesc") }]
+                  : []),
                 { href: "/resources", title: t("wal.spendResources"), desc: t("wal.spendResourcesDesc") },
               ].map((item) => (
                 <Link

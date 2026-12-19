@@ -3,10 +3,12 @@
 import { useEffect, useState } from "react";
 import { useLanguage } from "@/context/LanguageContext";
 import { apiFetch, ApiError } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
+import { isAllPacksFree } from "@/lib/pack-free-mode";
 import { useIsNativeApp } from "@/lib/capacitor";
 import { cx } from "@/lib/cx";
 import { ButtonLink } from "@/components/Button";
-import type { Entitlements } from "@/lib/types";
+import type { Entitlements, PacksCatalogResponse } from "@/lib/types";
 
 export function isDailyLimitError(err: unknown): boolean {
   return err instanceof ApiError && err.code === "DAILY_QUESTION_LIMIT";
@@ -25,11 +27,13 @@ export interface DailyQuestionsBannerProps {
 // other years still draw on the same budget, which the server enforces anyway.
 export function DailyQuestionsBanner({
   refreshKey = 0,
-  upgradeHref = "/subscription",
+  upgradeHref = "/offres",
   className,
 }: DailyQuestionsBannerProps) {
   const { t } = useLanguage();
   const isNative = useIsNativeApp();
+  const packsRes = useApiResource<PacksCatalogResponse>("/packs");
+  const allPacksFree = isAllPacksFree(packsRes.data);
   const [entitlements, setEntitlements] = useState<Entitlements | null>(null);
 
   useEffect(() => {
@@ -46,7 +50,7 @@ export function DailyQuestionsBanner({
     };
   }, [refreshKey]);
 
-  if (!entitlements || entitlements.premium || entitlements.dailyQuestions.isUnlimited) return null;
+  if (allPacksFree || !entitlements || entitlements.premium || entitlements.dailyQuestions.isUnlimited) return null;
   const { remaining, limit } = entitlements.dailyQuestions;
   const exhausted = remaining === 0;
 

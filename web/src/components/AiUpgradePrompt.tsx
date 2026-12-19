@@ -2,9 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
+import { useApiResource } from "@/lib/useApiResource";
+import { isAllPacksFree } from "@/lib/pack-free-mode";
 import { cx } from "@/lib/cx";
 import { useLanguage } from "@/context/LanguageContext";
 import { ButtonLink } from "@/components/Button";
+import type { PacksCatalogResponse } from "@/lib/types";
 
 interface AiCreditUpgrade {
   planName: string;
@@ -22,6 +25,8 @@ function capitalize(value: string): string {
  */
 export function AiUpgradePrompt({ className }: { className?: string }) {
   const { t } = useLanguage();
+  const packsRes = useApiResource<PacksCatalogResponse>("/packs");
+  const allPacksFree = isAllPacksFree(packsRes.data);
   const [loaded, setLoaded] = useState(false);
   const [upgrade, setUpgrade] = useState<AiCreditUpgrade | null>(null);
 
@@ -54,8 +59,8 @@ export function AiUpgradePrompt({ className }: { className?: string }) {
       )}
       <p className="mt-1 text-meta text-text-secondary">{t("wal.aiDesc")}</p>
       <div className="mt-3 flex flex-col gap-2">
-        {upgrade && plan && (
-          <ButtonLink href="/subscription" accent="secondary" width="full">
+        {!allPacksFree && upgrade && plan && (
+          <ButtonLink href="/offres" accent="secondary" width="full">
             {t("aiUpgrade.cta", { plan })}
           </ButtonLink>
         )}

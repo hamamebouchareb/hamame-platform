@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
@@ -8,7 +8,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import type { I18nKey } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
-import { computeAllPacksFree, isPackSummaryFree } from "@/lib/pack-free-mode";
+import { isAllPacksFree, isPackSummaryFree } from "@/lib/pack-free-mode";
 import { cx } from "@/lib/cx";
 import { ErrorState, LoadingSkeleton, PageShell } from "@/components";
 import PackDetailClient from "@/app/qcm/packs/[slug]/PackDetailClient";
@@ -46,6 +46,19 @@ export default function QcmPage() {
   const [pickedPackKey, setPickedPackKey] = useState<string | null>(null);
   const [pickedFacultySlug, setPickedFacultySlug] = useState<string | null>(null);
 
+  // Read initial ?pack=...&faculty=... deep links once on mount
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const urlPack = params.get("pack");
+    const urlFaculty = params.get("faculty");
+    if (urlPack || urlFaculty) {
+      queueMicrotask(() => {
+        if (urlPack) setPickedPackKey(urlPack);
+        if (urlFaculty) setPickedFacultySlug(urlFaculty);
+      });
+    }
+  }, []);
+
   const packsRes = useApiResource<PacksCatalogResponse>(canFetch ? "/packs" : null);
   const entitlementsRes = useApiResource<Entitlements>(
     canFetch ? "/subscriptions/me/entitlements" : null
@@ -55,7 +68,7 @@ export default function QcmPage() {
   );
 
   const activePackAccess = entitlementsRes.data?.premium?.packAccess ?? null;
-  const allPacksFree = useMemo(() => computeAllPacksFree(packsRes.data?.packs), [packsRes.data]);
+  const allPacksFree = isAllPacksFree(packsRes.data);
 
   const userYearLabel = useMemo(() => {
     if (!userYearId || !profileYearsRes.data?.years) return null;
@@ -146,6 +159,32 @@ export default function QcmPage() {
     });
   }
 
+  function selectPackInUrl(nextPackKey: string, nextFacultySlug?: string | null) {
+    setPickedPackKey(nextPackKey);
+    const nextPack = availablePacks.find((p) => p.packKey === nextPackKey);
+    const facForUrl =
+      nextPack?.kind === "externat"
+        ? (nextFacultySlug === undefined
+            ? effectiveFacultySlug
+            : nextFacultySlug === "__national__"
+              ? null
+              : nextFacultySlug)
+        : null;
+    if (nextPack?.kind !== "externat") {
+      setPickedFacultySlug(null);
+    }
+    const qs = new URLSearchParams({ pack: nextPackKey });
+    if (facForUrl) qs.set("faculty", facForUrl);
+    router.replace(`/qcm?${qs.toString()}`, { scroll: false });
+  }
+
+  function selectFacultyInUrl(nextSlug: string) {
+    setPickedFacultySlug(nextSlug);
+    const qs = new URLSearchParams({ pack: effectivePackKey });
+    if (nextSlug !== "__national__") qs.set("faculty", nextSlug);
+    router.replace(`/qcm?${qs.toString()}`, { scroll: false });
+  }
+
   function handleLogout() {
     logout();
     router.push("/login");
@@ -194,7 +233,7 @@ export default function QcmPage() {
                       type="button"
                       role="tab"
                       aria-selected={active}
-                      onClick={() => setPickedPackKey(pack.packKey)}
+                      onClick={() => selectPackInUrl(pack.packKey)}
                       className={cx(
                         "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 rounded-pill border px-3.5 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                         active
@@ -243,7 +282,7 @@ export default function QcmPage() {
                 <button
                   type="button"
                   aria-pressed={effectiveFacultySlug === null}
-                  onClick={() => setPickedFacultySlug("__national__")}
+                  onClick={() => selectFacultyInUrl("__national__")}
                   className={cx(
                     "inline-flex h-8 shrink-0 items-center rounded-pill border px-3 text-caption font-semibold transition",
                     effectiveFacultySlug === null
@@ -260,7 +299,7 @@ export default function QcmPage() {
                       key={fac.slug}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => setPickedFacultySlug(fac.slug)}
+                      onClick={() => selectFacultyInUrl(fac.slug)}
                       className={cx(
                         "inline-flex h-8 shrink-0 items-center rounded-pill border px-3 text-caption font-semibold transition",
                         active

@@ -171,6 +171,10 @@ export function adminNavForRoles(roles: string[] | undefined): NavKeyEntry[] {
  * → Bibliothèque), so nested curriculum pages highlight the right primary tab.
  */
 export function isNavActive(pathname: string, href: string): boolean {
+  const isPackCheckout = /^\/qcm\/packs\/[^/]+\/acheter(?:\/|$)/.test(pathname);
+  if (isPackCheckout) {
+    return href === "/offres";
+  }
   if (pathname === href) return true;
   return pathname.startsWith(`${href}/`);
 }

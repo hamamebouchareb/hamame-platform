@@ -434,6 +434,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
 
   const needsStrictPackCheck = enforceDailyLimit && !isUnrestricted;
   const configsMap = needsStrictPackCheck ? await loadPackConfigsMap(prisma) : null;
+  let requestedPackIsFree = false;
 
   // If a packKey was explicitly requested and is hidden by Admin, or is a locked
   // premium externat pack for this viewer, block immediately (even if a specific
@@ -446,6 +447,9 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     const reqCfg = resolvePackConfig(configsMap, packKey, reqFacSlug);
     if (reqCfg.accessMode === "hidden") {
       throw new ApiError(403, "PACK_LOCKED", "Ce pack n'est pas disponible.");
+    }
+    if (reqCfg.accessMode === "free") {
+      requestedPackIsFree = true;
     }
     if (packKey.startsWith("externat-") && reqCfg.accessMode === "premium") {
       // Allowed when ANY owned pack covers the request: a Résidanat pack (covers its
@@ -639,7 +643,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
 
   let allowedCandidates = shuffled;
 
-  if (needsStrictPackCheck && configsMap) {
+  if (needsStrictPackCheck && configsMap && !requestedPackIsFree) {
     // Batch-fetch unit -> year -> faculty metadata once and strictly filter candidates.
     const distinctUnitIds = [
       ...new Set(

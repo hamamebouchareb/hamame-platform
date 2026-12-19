@@ -61,10 +61,18 @@ export function PackCard({
     pack.kind === "externat" && selectedFacultySlug
       ? `?faculty=${encodeURIComponent(selectedFacultySlug)}`
       : "";
-  const detailHref = `/qcm/packs/${encodeURIComponent(pack.packKey)}${facultyQuery}`;
+  const studyHref = `/qcm?pack=${encodeURIComponent(pack.packKey)}${
+    pack.kind === "externat" && selectedFacultySlug
+      ? `&faculty=${encodeURIComponent(selectedFacultySlug)}`
+      : ""
+  }`;
   const buyHref = `/qcm/packs/${encodeURIComponent(pack.packKey)}/acheter${facultyQuery}`;
 
-  const isFree = pack.access === "free" || pack.accessMode === "free" || pack.isFree;
+  const isFree =
+    pack.access === "free" ||
+    pack.accessMode === "free" ||
+    pack.isFree ||
+    (pack.pricing?.startingPriceDzd ?? null) === 0;
   const isUnlocked = isFree || pack.access === "unlocked";
   const pct =
     pack.totalQuestions > 0
@@ -237,7 +245,7 @@ export function PackCard({
         <div className="mt-3.5">
           {isUnlocked ? (
             <Link
-              href={detailHref}
+              href={studyHref}
               data-pack-access-btn
               className={cx(
                 "inline-flex min-h-touch-target w-full items-center justify-center gap-1 rounded-pill px-4 text-meta font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",

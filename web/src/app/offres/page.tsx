@@ -7,7 +7,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type I18nKey, type UiLanguage } from "@/lib/i18n";
 import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { useIsNativeApp } from "@/lib/capacitor";
-import { computeAllPacksFree } from "@/lib/pack-free-mode";
+import { isAllPacksFree } from "@/lib/pack-free-mode";
 import { cx } from "@/lib/cx";
 import {
   ActivationCodeCard,
@@ -160,10 +160,7 @@ export default function OffersPage() {
   }, [userYearId, profileYearsRes.data]);
   const userYearNumber = useMemo(() => extractYearNumber(userYearLabel), [userYearLabel]);
 
-  const allPacksFree = useMemo(
-    () => computeAllPacksFree(packsRes.data?.packs),
-    [packsRes.data]
-  );
+  const allPacksFree = isAllPacksFree(packsRes.data);
 
   const faculties = packsRes.data?.faculties ?? [];
   const activeFacultyObj = faculties.find((f) => f.slug === selectedFaculty) ?? null;

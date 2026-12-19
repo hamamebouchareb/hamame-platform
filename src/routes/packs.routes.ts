@@ -862,10 +862,16 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
 
+    const visiblePacks = packs.filter((p) => p.accessMode !== "hidden");
+    const allPacksFree =
+      visiblePacks.length > 0 &&
+      visiblePacks.every((p) => p.isFree || p.accessMode === "free" || p.pricing.startingPriceDzd === 0);
+
     res.status(200).json({
       faculties: catalog.faculties,
       selectedFaculty: catalog.selectedFaculty,
       pricingSettings,
+      allPacksFree,
       packs,
     });
   } catch (err) {

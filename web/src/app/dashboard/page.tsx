@@ -8,7 +8,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, readinessLabel, type I18nKey, type UiLanguage } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
-import { computeAllPacksFree, isPackSummaryFree } from "@/lib/pack-free-mode";
+import { isAllPacksFree, isPackSummaryFree } from "@/lib/pack-free-mode";
 import { cx } from "@/lib/cx";
 import {
   ActivationCodeCard,
@@ -240,7 +240,7 @@ export default function DashboardPage() {
   const isStaff = Boolean(user?.roles.some((role) => role === "admin" || role === "super_admin"));
   const activePackAccess = subscription.data?.packAccess ?? null;
   const userFacultyId = user?.facultyId ?? null;
-  const allPacksFree = useMemo(() => computeAllPacksFree(packsRes.data?.packs), [packsRes.data]);
+  const allPacksFree = isAllPacksFree(packsRes.data);
 
   const showcasePacks = useMemo(() => {
     const raw = (packsRes.data?.packs ?? []).filter((p) => p.accessMode !== "hidden");
@@ -644,7 +644,7 @@ export default function DashboardPage() {
                     const openDirect = allPacksFree || owned || free;
                     const packHref = pack.packKey
                       ? openDirect
-                        ? `/qcm/packs/${encodeURIComponent(pack.packKey)}`
+                        ? `/qcm?pack=${encodeURIComponent(pack.packKey)}`
                         : `/qcm/packs/${encodeURIComponent(pack.packKey)}/acheter`
                       : "/offres";
                     const progressPct =

@@ -228,6 +228,7 @@ export interface PacksCatalogResponse {
   faculties: PackFacultyOption[];
   selectedFaculty: string | null;
   pricingSettings?: PricingSettings;
+  allPacksFree?: boolean;
   packs: PackSummary[];
 }
 

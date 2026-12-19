@@ -396,6 +396,44 @@ export default function PackCheckoutClient({
       ? `/qcm/packs/${encodeURIComponent(packSlug)}?faculty=${encodeURIComponent(effectiveFacultySlug)}`
       : `/qcm/packs/${encodeURIComponent(packSlug)}`;
 
+  const isPackCurrentlyFree = Boolean(
+    pack && (pack.isFree || pack.accessMode === "free" || pack.access === "free")
+  );
+  const directStudyHref = `/qcm?pack=${encodeURIComponent(packSlug)}${
+    effectiveFacultySlug ? `&faculty=${encodeURIComponent(effectiveFacultySlug)}` : ""
+  }`;
+
+  if (isPackCurrentlyFree && step !== 3) {
+    return (
+      <PageShell
+        user={user}
+        isHydrated={isHydrated}
+        onLogout={handleLogout}
+        width="content"
+        title={packTitle}
+        loadingLabel={t("common.loading")}
+      >
+        <Card className="mt-section-gap flex flex-col gap-4 border-emerald-500/45 bg-emerald-500/[0.08]">
+          <span className="w-fit rounded-pill border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-caption font-bold text-emerald-700 dark:text-emerald-300">
+            {t("freeMode.badge")}
+          </span>
+          <h2 className="font-display text-h2 font-bold text-text-primary">
+            {t("checkout.packFreeNoticeTitle")}
+          </h2>
+          <p className="text-body text-text-secondary">{t("checkout.packFreeNoticeDesc")}</p>
+          <div className="flex flex-wrap gap-2">
+            <ButtonLink href={directStudyHref} variant="primary">
+              {t("dashboard.packLaunchQcm")}
+            </ButtonLink>
+            <ButtonLink href="/offres" variant="outline">
+              {t("offers.tabCatalog")}
+            </ButtonLink>
+          </div>
+        </Card>
+      </PageShell>
+    );
+  }
+
   return (
     <PageShell
       user={user}
