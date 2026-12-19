@@ -17,7 +17,7 @@ import type { ConversationSummary, DirectMessageItem } from "@/lib/dm-types";
 
 export type { ConversationSummary } from "@/lib/dm-types";
 
-const POLL_MS = 12000;
+const POLL_MS = 15000;
 
 function formatWhen(iso: string, lang: UiLanguage): string {
   try {
@@ -122,6 +122,8 @@ function MiniChat({
   const windowRef = useRef<HTMLDivElement>(null);
   const minimizedRef = useRef(minimized);
   const onMinimizeRef = useRef(onMinimize);
+  const lastMessageAtRef = useRef<string | undefined>(undefined);
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     minimizedRef.current = minimized;
@@ -131,33 +133,47 @@ function MiniChat({
     onMinimizeRef.current = onMinimize;
   }, [onMinimize]);
 
+  useEffect(() => {
+    lastMessageAtRef.current = messages[messages.length - 1]?.createdAt;
+  }, [messages]);
+
   const load = useCallback(async (after?: string) => {
-    if (minimizedRef.current) return; // frozen while minimized — no polls, no mark-read
-    const query = after ? `?after=${encodeURIComponent(after)}&limit=40` : "?limit=40";
-    const data = await apiFetch<{ messages: DirectMessageItem[] }>(
-      `/dms/conversations/${conversation.id}/messages${query}`
-    );
-    setMessages((prev) => {
-      if (!after) return data.messages;
-      const known = new Set(prev.map((m) => m.id));
-      return [...prev, ...data.messages.filter((m) => !known.has(m.id))];
-    });
-    setLoadState("ready");
-    if (data.messages.some((m) => m.senderId !== userId)) {
-      await apiFetch(`/dms/conversations/${conversation.id}/read`, { method: "POST" });
+    if (minimizedRef.current || inFlightRef.current) return; // frozen while minimized or already polling
+    inFlightRef.current = true;
+    try {
+      const query = after ? `?after=${encodeURIComponent(after)}&limit=40` : "?limit=40";
+      const data = await apiFetch<{ messages: DirectMessageItem[] }>(
+        `/dms/conversations/${conversation.id}/messages${query}`
+      );
+      setMessages((prev) => {
+        if (!after) return data.messages;
+        const known = new Set(prev.map((m) => m.id));
+        return [...prev, ...data.messages.filter((m) => !known.has(m.id))];
+      });
+      setLoadState("ready");
+      if (data.messages.some((m) => m.senderId !== userId)) {
+        await apiFetch(`/dms/conversations/${conversation.id}/read`, { method: "POST" });
+      }
+    } finally {
+      inFlightRef.current = false;
     }
   }, [conversation.id, userId]);
 
   useEffect(() => {
     void load().catch(() => { if (!minimizedRef.current) setLoadState("error"); });
     const tick = setInterval(() => {
-      if (document.hidden || minimizedRef.current) return;
-      const last = messages[messages.length - 1];
-      void load(last?.createdAt).catch(() => undefined);
+      if (document.visibilityState !== "visible" || minimizedRef.current) return;
+      void load(lastMessageAtRef.current).catch(() => undefined);
     }, POLL_MS);
-    return () => clearInterval(tick);
-    // messages length is read inside the interval via closure on each fire of load's after — refresh last via ref
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    function onVisible() {
+      if (document.visibilityState !== "visible" || minimizedRef.current) return;
+      void load(lastMessageAtRef.current).catch(() => undefined);
+    }
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(tick);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [load]);
 
   // Escape minimizes the focused window (Facebook parity) — only while open.
@@ -325,7 +341,9 @@ function MiniChat({
       <div className="shrink-0">
         <DmComposer
           conversationId={conversation.id}
-          onSent={(message) => setMessages((prev) => [...prev, message])}
+          onSent={(message) =>
+            setMessages((prev) => (prev.some((m) => m.id === message.id) ? prev : [...prev, message]))
+          }
         />
       </div>
     </div>
@@ -347,6 +365,7 @@ export function MessengerDock({ userId }: { userId: string }) {
   const [windows, setWindows] = useState<DockWindow[]>([]);
   const [viewportCap, setViewportCap] = useState(() => computeViewportCap());
   const headerRef = useRef<HTMLDivElement>(null);
+  const listInFlightRef = useRef(false);
   const onMessagesPage = pathname === "/messages" || pathname.startsWith("/messages/");
 
   useEffect(() => {
@@ -360,6 +379,8 @@ export function MessengerDock({ userId }: { userId: string }) {
   }, []);
 
   const load = useCallback(async () => {
+    if (listInFlightRef.current) return;
+    listInFlightRef.current = true;
     try {
       const data = await apiFetch<{ conversations: ConversationSummary[] }>("/dms/conversations?page=1&limit=20");
       setConversations(data.conversations);
@@ -372,6 +393,7 @@ export function MessengerDock({ userId }: { userId: string }) {
     } catch {
       setListError(true);
     } finally {
+      listInFlightRef.current = false;
       setListLoading(false);
     }
   }, []);
@@ -381,10 +403,18 @@ export function MessengerDock({ userId }: { userId: string }) {
     void load();
     /* eslint-enable react-hooks/set-state-in-effect */
     const tick = setInterval(() => {
-      if (document.hidden) return;
+      if (document.visibilityState !== "visible") return;
       void load().catch(() => undefined);
     }, POLL_MS);
-    return () => clearInterval(tick);
+    function onVisible() {
+      if (document.visibilityState !== "visible") return;
+      void load().catch(() => undefined);
+    }
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(tick);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [load]);
 
   useEffect(() => {

@@ -25,6 +25,7 @@ import {
   getNotificationCategoryMeta,
   getNotificationDateBucket,
   inferNotificationRoute,
+  normalizeNotificationText,
   type NotificationDateBucket,
   type UnreadByCategory,
 } from "@/lib/notification-helpers";
@@ -152,7 +153,7 @@ export default function NotificationsPage() {
     }
   }
 
-  async function openNotification(item: NotificationItem) {
+  function openNotification(item: NotificationItem) {
     const dest = inferNotificationRoute(item);
     if (!item.isRead) {
       setActionError(null);
@@ -163,12 +164,11 @@ export default function NotificationsPage() {
       );
       setUnreadCount((c) => Math.max(0, c - 1));
       decrementCategory(item.category);
-      try {
-        await apiFetch(`/notifications/${item.id}/read`, { method: "PATCH" });
-        emitNotificationsChanged();
-      } catch (err) {
-        setActionError(err instanceof ApiError ? err.message : t("notifs.actionError"));
-      }
+      void apiFetch(`/notifications/${item.id}/read`, { method: "PATCH" })
+        .then(() => emitNotificationsChanged())
+        .catch((err) => {
+          setActionError(err instanceof ApiError ? err.message : t("notifs.actionError"));
+        });
     }
     router.push(dest);
   }
@@ -246,13 +246,13 @@ export default function NotificationsPage() {
     }
   }
 
-  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const normalizedSearch = normalizeNotificationText(searchQuery.trim());
   const visibleItems = useMemo(() => {
     if (!normalizedSearch) return items;
     return items.filter(
       (n) =>
-        n.title.toLowerCase().includes(normalizedSearch) ||
-        n.body.toLowerCase().includes(normalizedSearch)
+        normalizeNotificationText(n.title).includes(normalizedSearch) ||
+        normalizeNotificationText(n.body).includes(normalizedSearch)
     );
   }, [items, normalizedSearch]);
 

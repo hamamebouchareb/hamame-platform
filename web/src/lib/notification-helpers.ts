@@ -46,36 +46,97 @@ export function getNotificationCategoryMeta(category: string): NotificationCateg
   }
 }
 
+export function normalizeNotificationText(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
 /**
- * Infer the most helpful destination route from a notification's category + keywords.
+ * Infer the most helpful verified destination route from a notification's
+ * accent-normalized title + body and category. Every returned route exists
+ * under `web/src/app/`.
  */
 export function inferNotificationRoute(item: {
   category: string;
   title: string;
   body: string;
 }): string {
-  const text = `${item.title} ${item.body}`.toLowerCase();
+  const text = normalizeNotificationText(`${item.title} ${item.body}`);
 
-  if (/\b(dm|message|conversation|chat)\b/.test(text)) return "/messages";
-  if (/\b(groupe|group)\b/.test(text)) return "/groups";
-  if (/\b(ami|amis|friend|friends|demande d'ami)\b/.test(text)) return "/profile";
-  if (/\b(wallet|portefeuille|jeton|jetons|reçu|recu|receipt|paiement|payment|crédit|credit)\b/.test(text)) {
-    return "/wallet";
+  // 1. Friend requests / new friends → inline Friends panel on /messages
+  if (/(demande d['’]ami|nouvel ami|nouvelle amie|\bami\b|\bamis\b|\bfriend\b|\bfriends\b)/.test(text)) {
+    return "/messages?tab=friends";
   }
-  if (/\b(pack|offre|offres|abonnement|subscription|promo|code d'activation|activation)\b/.test(text)) {
+
+  // 2. Direct messages & study invites
+  if (/(vous a ecrit|invitation d['’]etude|\betudier\b|\bdm\b|\bmessage\b|\bmessages\b|\bconversation\b|\bchat\b)/.test(text)) {
+    return "/messages";
+  }
+
+  // 3. Study groups
+  if (/\b(groupe|groupes|group|groups)\b/.test(text)) {
+    return "/groups";
+  }
+
+  // 4. Admin-facing new-order alerts
+  if (/(nouvelle commande|commande en attente|a verifier|nouveau recu|en attente de validation)/.test(text)) {
+    return "/admin/packs";
+  }
+
+  // 5. Pack activated / Premium activated / Pack orders / Offers
+  if (/(pack active|premium active|\bcommande\b|\bpack\b|\boffre\b|\boffres\b|\babonnement\b|\bsubscription\b|\bpromo\b|code d['’]activation|\bactivation\b)/.test(text)) {
     return "/offres";
   }
-  if (/\b(badge|rang|classement|leaderboard|podium|trophée|trophee)\b/.test(text)) {
+
+  // 6. Referral rewards
+  if (/\b(parrainage|filleul|parrain|referral)\b/.test(text)) {
+    return "/profile";
+  }
+
+  // 7. Wallet / Recharge / Deposit
+  if (/\b(recharge|versement|jeton|jetons|portefeuille|wallet|recu|receipt|paiement|payment)\b/.test(text)) {
+    return "/wallet";
+  }
+
+  // 8. AI Credits
+  if (/(credits ia|credit ia|\bai credit)/.test(text)) {
+    return "/ai-chat";
+  }
+
+  // 9. Points
+  if (/\bpoints\b/.test(text)) {
+    return "/points";
+  }
+
+  // 10. Leaderboard vs Badges / Streak
+  if (/\b(classement|leaderboard|podium|\brang\b)\b/.test(text)) {
     return "/classement";
   }
-  if (/\b(révision|revision|rappel|spaced|flashcard)\b/.test(text)) {
+  if (/\b(badge|badges|trophee|trophees|serie|streak)\b/.test(text)) {
+    return "/profile";
+  }
+
+  // 11. Spaced repetition / Flashcards & Simulations
+  if (/\b(revision|rappel|spaced|flashcard|flashcards)\b/.test(text)) {
     return "/revision";
   }
-  if (/\b(simulation|concours blanc|mock)\b/.test(text)) {
+  if (/\b(simulation|simulations|concours blanc|mock)\b/.test(text)) {
     return "/simulations";
   }
 
-  if (item.category === "social") return "/profile";
+  // 12. Internship reviews (no /stages route exists — route safely to /dashboard)
+  if (/\b(stage|stages)\b/.test(text)) {
+    return "/dashboard";
+  }
+
+  // 13. Moderation / Content review
+  if (/\b(approuve|approuvee|refuse|refusee|question|lecon|moderation)\b/.test(text)) {
+    return "/review";
+  }
+
+  if (item.category === "social") return "/messages";
   if (item.category === "prix") return "/offres";
   return "/dashboard";
 }

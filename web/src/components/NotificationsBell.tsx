@@ -193,7 +193,7 @@ export function NotificationsBell() {
     }
   }
 
-  async function handleOpenNotification(item: NotificationItem) {
+  function handleOpenNotification(item: NotificationItem) {
     const dest = inferNotificationRoute(item);
     if (!item.isRead) {
       setActionError(null);
@@ -204,12 +204,9 @@ export function NotificationsBell() {
       );
       setUnreadCount((c) => Math.max(0, c - 1));
       decrementCategory(item.category);
-      try {
-        await apiFetch(`/notifications/${item.id}/read`, { method: "PATCH" });
-        emitNotificationsChanged();
-      } catch {
-        void refreshUnread();
-      }
+      void apiFetch(`/notifications/${item.id}/read`, { method: "PATCH" })
+        .then(() => emitNotificationsChanged())
+        .catch(() => void refreshUnread());
     }
     setOpen(false);
     router.push(dest);

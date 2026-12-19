@@ -311,6 +311,13 @@ async function composeBody(
     return { stored: SHARE_PREFIX + JSON.stringify(payload), preview: "Photo" };
   }
   if (input.attachment) {
+    if (process.env.ALLOW_DM_BASE64_ATTACHMENTS !== "true") {
+      throw new ApiError(
+        400,
+        "DM_ATTACHMENTS_DISABLED",
+        "File and photo uploads in chat are temporarily disabled."
+      );
+    }
     // Server-side trust boundary for file/image attachments (kind "file") —
     // mirror-imported so the route stays thin. throws on bad type/size.
     const attachment = validateAttachment({
@@ -345,6 +352,14 @@ async function sendMessage(req: Request, res: Response, next: NextFunction) {
     const me = req.auth!.userId;
     const { id } = req.params;
     const input = req.body as z.infer<typeof sendMessageSchema>;
+
+    if (input.attachment && process.env.ALLOW_DM_BASE64_ATTACHMENTS !== "true") {
+      throw new ApiError(
+        400,
+        "DM_ATTACHMENTS_DISABLED",
+        "File and photo uploads in chat are temporarily disabled."
+      );
+    }
 
     const { conversation, other } = await getConversationForMe(me, id);
     if (other.status !== "active") {
