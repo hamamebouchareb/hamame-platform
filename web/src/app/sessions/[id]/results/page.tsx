@@ -1,24 +1,29 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useLanguage } from "@/context/LanguageContext";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
-import { extractParagraphs, extractRichContent } from "@/lib/richtext";
+import { extractRichContent } from "@/lib/richtext";
 import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
 import { ExplanationBody } from "@/components/ExplanationBody";
+import { AiExplainPanel } from "@/components/AiExplainPanel";
+import { EnqueueReviewButton } from "@/components/EnqueueReviewButton";
 import { Icon } from "@/components/Icon";
 import { NoteComposer } from "@/components/NoteComposer";
 import { ShareWithFriend } from "@/components/ShareWithFriend";
+import { useToast } from "@/components/Toast";
 import type { SessionDetail, SessionResultItem, SessionSummary } from "@/lib/types";
 
 const LETTERS = "ABCDEFGHIJ".split("");
 const RESULTS_PAGE_SIZE = 25;
+const RING_RADIUS = 46;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-type ResultFilter = "all" | "incorrect" | "correct" | "unanswered";
+type ResultFilter = "all" | "incorrect" | "correct" | "unanswered" | "marked";
 
 /** Paper letter (explanation text) → letter shown for this session's option order. */
 function presentedLetterMap(options: { orderIndex?: number }[]): Record<string, string> {
@@ -36,12 +41,44 @@ function isGradable(type: string): boolean {
   return type === "QCM" || type === "QCS";
 }
 
+function isUnanswered(item: SessionResultItem): boolean {
+  return item.studentAnswer === null;
+}
+
+function formatDuration(startedAt: string, completedAt: string | null): string | null {
+  if (!completedAt) return null;
+  const startMs = Date.parse(startedAt);
+  const endMs = Date.parse(completedAt);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return null;
+  const totalSeconds = Math.max(1, Math.round((endMs - startMs) / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  if (minutes > 0) return `${minutes}m ${seconds}s`;
+  return `${seconds}s`;
+}
+
+function readMarkedIds(sessionId: string): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = sessionStorage.getItem(`hamame_session_meta_${sessionId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { markedSessionQuestionIds?: unknown };
+    if (!Array.isArray(parsed.markedSessionQuestionIds)) return [];
+    return parsed.markedSessionQuestionIds.filter((id): id is string => typeof id === "string");
+  } catch {
+    return [];
+  }
+}
+
 export default function SessionResultsPage() {
   const { user, isHydrated } = useRequireAuth();
   const router = useRouter();
   const params = useParams<{ id: string }>();
   const sessionId = params.id;
   const { t } = useLanguage();
+  const toast = useToast();
 
   const { data, error, errorCode, isLoading, refetch } = useApiResource<{
     session: SessionSummary;
@@ -49,38 +86,86 @@ export default function SessionResultsPage() {
   }>(isHydrated && user ? `/sessions/${sessionId}/results` : null);
 
   const [activeFilter, setActiveFilter] = useState<ResultFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(RESULTS_PAGE_SIZE);
+  const [pendingScrollId, setPendingScrollId] = useState<string | null>(null);
   const [redoError, setRedoError] = useState<string | null>(null);
   const [isRedoing, setIsRedoing] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
+  const [isEnqueuingErrors, setIsEnqueuingErrors] = useState(false);
+  const [enqueuedSessionId, setEnqueuedSessionId] = useState<string | null>(null);
+  const [markedIdsList, setMarkedIdsList] = useState<string[]>([]);
+  const enqueuedErrorsDone = enqueuedSessionId === sessionId;
+
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      setMarkedIdsList(readMarkedIds(sessionId));
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [sessionId]);
+
+  const markedIdSet = useMemo(() => new Set(markedIdsList), [markedIdsList]);
 
   const stats = useMemo(() => {
     const results = data?.results ?? [];
     const gradable = results.filter((r) => isGradable(r.question.type));
     const correct = gradable.filter((r) => r.isCorrect === true).length;
     const incorrect = gradable.filter((r) => r.isCorrect === false).length;
-    const unanswered = gradable.filter((r) => r.isCorrect === null || r.studentAnswer === null).length;
+    const unanswered = results.filter(isUnanswered).length;
+    const marked = results.filter((r) => markedIdSet.has(r.sessionQuestionId)).length;
     const weak = results.filter((r) => r.isCorrect === false || (isGradable(r.question.type) && r.studentAnswer === null));
-    return { correct, incorrect, unanswered, weak, gradableCount: gradable.length };
-  }, [data]);
+    const incorrectItems = results.filter((r) => r.isCorrect === false);
+    return {
+      correct,
+      incorrect,
+      unanswered,
+      marked,
+      weak,
+      incorrectItems,
+      gradableCount: gradable.length,
+      totalCount: results.length,
+    };
+  }, [data, markedIdSet]);
 
   // FR-16 read side — the builder's "Statistiques détaillées" switch gates the results
-  // screen's detailed accuracy/breakdown (stat chips + weak-points list). The score card
-  // and the per-question review stay visible either way.
+  // screen's detailed accuracy/breakdown (stat chips, ratio bar, weak-points list). The
+  // score card and the per-question review stay visible either way.
   const showDetailedStats = data?.session.showStats !== false;
 
   const filteredResults = useMemo(() => {
     if (!data) return [];
+    let list: SessionResultItem[];
     switch (activeFilter) {
       case "incorrect":
-        return data.results.filter((r) => r.isCorrect === false);
+        list = data.results.filter((r) => r.isCorrect === false);
+        break;
       case "correct":
-        return data.results.filter((r) => r.isCorrect === true);
+        list = data.results.filter((r) => r.isCorrect === true);
+        break;
       case "unanswered":
-        return data.results.filter((r) => r.studentAnswer === null);
+        list = data.results.filter(isUnanswered);
+        break;
+      case "marked":
+        list = data.results.filter((r) => markedIdSet.has(r.sessionQuestionId));
+        break;
       default:
-        return data.results;
+        list = data.results;
+        break;
     }
-  }, [data, activeFilter]);
+
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return list;
+
+    return list.filter((item) => {
+      const numLabel = `q${item.presentedOrder + 1} question ${item.presentedOrder + 1}`;
+      if (numLabel.includes(q)) return true;
+      const bodyText = extractRichContent(item.question.bodyRichtext).paragraphs.join(" ").toLowerCase();
+      if (bodyText.includes(q)) return true;
+      if (item.options.some((opt) => opt.bodyText.toLowerCase().includes(q))) return true;
+      if (item.clinicalCaseParts.some((part) => part.promptText.toLowerCase().includes(q))) return true;
+      return false;
+    });
+  }, [data, activeFilter, markedIdSet, searchQuery]);
 
   const paginatedResults = useMemo(
     () => filteredResults.slice(0, visibleCount),
@@ -96,19 +181,92 @@ export default function SessionResultsPage() {
 
   function jumpToResultCard(sessionQuestionId: string) {
     if (!data) return;
-    // Ensure the target card is rendered (switch to "all" if hidden by current filter
-    // and expand visibleCount to include its index) before scrolling to it.
+    // Ensure the target card is rendered (switch to "all" & clear search if hidden,
+    // and expand visibleCount to include its index) before scrolling in useEffect.
     let targetIdx = filteredResults.findIndex((r) => r.sessionQuestionId === sessionQuestionId);
     if (targetIdx === -1) {
       setActiveFilter("all");
+      setSearchQuery("");
       targetIdx = data.results.findIndex((r) => r.sessionQuestionId === sessionQuestionId);
     }
     if (targetIdx >= visibleCount) {
       setVisibleCount(Math.ceil((targetIdx + 1) / RESULTS_PAGE_SIZE) * RESULTS_PAGE_SIZE);
     }
-    window.requestAnimationFrame(() => {
-      document.getElementById(`result-${sessionQuestionId}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    setPendingScrollId(sessionQuestionId);
+  }
+
+  useEffect(() => {
+    if (!pendingScrollId) return;
+    const el = document.getElementById(`result-${pendingScrollId}`);
+    if (!el) return;
+    const frame = window.requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      setPendingScrollId(null);
     });
+    return () => window.cancelAnimationFrame(frame);
+  }, [pendingScrollId, activeFilter, visibleCount, searchQuery]);
+
+  async function handleShareScore() {
+    if (!data) return;
+    const roundedScore = data.session.score === null ? null : Math.round(data.session.score);
+    const shareText =
+      roundedScore !== null
+        ? t("results.shareText", {
+            score: roundedScore,
+            name: data.session.name,
+            correct: stats.correct,
+            total: stats.gradableCount,
+          })
+        : t("results.shareTextNoScore", {
+            name: data.session.name,
+            total: stats.totalCount,
+          });
+
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({
+          title: t("results.shareTitle"),
+          text: shareText,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareText);
+      setShareCopied(true);
+      toast.success({ title: t("results.shareCopiedToast") });
+      window.setTimeout(() => setShareCopied(false), 2000);
+    } catch {
+      toast.error({ title: t("results.shareFail") });
+    }
+  }
+
+  async function handleEnqueueAllErrors() {
+    if (isEnqueuingErrors || enqueuedErrorsDone || stats.incorrectItems.length === 0) return;
+    setIsEnqueuingErrors(true);
+    try {
+      const uniqueQuestionIds = [...new Set(stats.incorrectItems.map((r) => r.question.id))];
+      const settled = await Promise.allSettled(
+        uniqueQuestionIds.map((questionId) =>
+          apiFetch("/reviews/enqueue", {
+            method: "POST",
+            body: JSON.stringify({ questionId }),
+          })
+        )
+      );
+      const succeeded = settled.filter((r) => r.status === "fulfilled").length;
+      if (succeeded > 0) {
+        setEnqueuedSessionId(sessionId);
+        toast.success({ title: t("results.enqueueErrorsSuccess", { count: succeeded }) });
+      } else {
+        toast.error({ title: t("results.enqueueErrorsFail") });
+      }
+    } finally {
+      setIsEnqueuingErrors(false);
+    }
   }
 
   async function startTargetedSession() {
@@ -157,22 +315,47 @@ export default function SessionResultsPage() {
       });
       router.push(`/sessions/${session.id}`);
     } catch (err) {
-      const limited = err instanceof ApiError && err.code === "DAILY_QUESTION_LIMIT";
-      setRedoError(limited ? t("quota.reachedDesc") : err instanceof ApiError ? err.message : t("player.submitError"));
+      setRedoError(err instanceof ApiError ? err.message : t("player.submitError"));
       setIsRedoing(false);
     }
   }
 
   if (!isHydrated || !user) {
     return (
-      <main className="flex min-h-screen items-center justify-center px-card-padding">
+      <main className="flex min-h-dvh items-center justify-center px-card-padding">
         <p className="text-meta text-text-secondary">{t("common.loadingMore")}</p>
       </main>
     );
   }
 
+  const roundedScore = data?.session.score === null || data?.session.score === undefined ? null : Math.round(data.session.score);
+  const scoreStrokeClass =
+    roundedScore === null
+      ? "stroke-border"
+      : roundedScore >= 75
+        ? "stroke-success"
+        : roundedScore >= 50
+          ? "stroke-warning"
+          : "stroke-danger";
+  const scoreTier =
+    roundedScore === null
+      ? null
+      : roundedScore >= 85
+        ? { label: t("results.tierExcellent"), tone: "border-success/40 bg-success/10 text-success" }
+        : roundedScore >= 75
+          ? { label: t("results.tierVeryGood"), tone: "border-success/40 bg-success/10 text-success" }
+          : roundedScore >= 50
+            ? { label: t("results.tierGood"), tone: "border-warning/40 bg-warning/10 text-warning" }
+            : { label: t("results.tierReview"), tone: "border-danger/40 bg-danger/10 text-danger" };
+  const ringOffset =
+    roundedScore === null
+      ? RING_CIRCUMFERENCE
+      : RING_CIRCUMFERENCE * (1 - Math.max(0, Math.min(100, roundedScore)) / 100);
+  const durationLabel = data ? formatDuration(data.session.startedAt, data.session.completedAt) : null;
+  const ratioTotal = stats.correct + stats.incorrect + stats.unanswered;
+
   return (
-    <main className="min-h-screen bg-background pb-16 text-text-primary">
+    <main className="min-h-dvh bg-background pb-16 text-text-primary">
       <div className="h-0.5 w-full bg-accent-qcm" aria-hidden />
 
       {/* Sticky top navigation bar — users can always jump straight to Dashboard,
@@ -245,34 +428,121 @@ export default function SessionResultsPage() {
             <p className="text-meta font-medium uppercase tracking-wide text-text-tertiary">{data.session.name}</p>
             <h1 className="mt-1 font-display text-h1 font-semibold text-text-primary">{t("results.title")}</h1>
 
-            {/* Score summary */}
+            {/* Visual Score Hero Card */}
             <section aria-live="polite" className="mt-6 rounded-card-lg border border-border bg-surface-2 p-card-padding shadow-card">
-              <p className="text-meta text-text-secondary">{t("results.score")}</p>
-              <p className="mt-1 font-display text-display font-bold leading-none text-text-primary">
-                {data.session.score === null ? "—" : `${Math.round(data.session.score)}%`}
-              </p>
-              <p className="mt-2 text-body text-text-secondary">
-                {data.session.score === null
-                  ? t("results.noGraded")
-                  : t(stats.gradableCount === 1 ? "results.accuracyOne" : "results.accuracyMany", { count: stats.gradableCount })}
-              </p>
+              <div className="flex flex-col items-start gap-5 sm:flex-row sm:items-center">
+                {/* Circular Score Ring */}
+                <div className="relative flex h-28 w-28 shrink-0 items-center justify-center">
+                  <svg className="h-28 w-28 -rotate-90" viewBox="0 0 112 112" aria-hidden="true">
+                    <circle
+                      cx="56"
+                      cy="56"
+                      r={RING_RADIUS}
+                      fill="none"
+                      strokeWidth="9"
+                      className="stroke-surface-3"
+                    />
+                    <circle
+                      cx="56"
+                      cy="56"
+                      r={RING_RADIUS}
+                      fill="none"
+                      strokeWidth="9"
+                      strokeLinecap="round"
+                      strokeDasharray={RING_CIRCUMFERENCE}
+                      strokeDashoffset={ringOffset}
+                      className={`${scoreStrokeClass} transition-[stroke-dashoffset] duration-500`}
+                    />
+                  </svg>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                    <span className="font-display text-2xl font-bold leading-none tabular-nums text-text-primary">
+                      {roundedScore === null ? "—" : `${roundedScore}%`}
+                    </span>
+                    <span className="mt-1 text-[11px] font-medium uppercase tracking-wide text-text-tertiary">
+                      {t("results.score")}
+                    </span>
+                  </div>
+                </div>
 
-              {showDetailedStats && (
-                <div className="mt-5 flex flex-wrap gap-4">
-                  <p className="flex items-center gap-2 text-meta text-text-secondary">
-                    <span className="h-2.5 w-2.5 rounded-full bg-success" aria-hidden />
-                    {t("results.correct", { count: stats.correct })}
+                {/* Tier, Accuracy, Duration & Share */}
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {scoreTier ? (
+                      <span className={`inline-flex items-center rounded-pill border px-2.5 py-0.5 text-caption font-semibold ${scoreTier.tone}`}>
+                        {scoreTier.label}
+                      </span>
+                    ) : null}
+                    {durationLabel ? (
+                      <span className="inline-flex items-center gap-1 rounded-pill border border-border bg-surface-1 px-2.5 py-0.5 text-caption font-medium tabular-nums text-text-secondary">
+                        <Icon name="history" size={13} />
+                        {t("results.duration", { duration: durationLabel })}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <p className="mt-2 text-body text-text-secondary">
+                    {roundedScore === null
+                      ? t("results.noGraded")
+                      : t(stats.gradableCount === 1 ? "results.accuracyOne" : "results.accuracyMany", { count: stats.gradableCount })}
                   </p>
-                  <p className="flex items-center gap-2 text-meta text-text-secondary">
-                    <span className="h-2.5 w-2.5 rounded-full bg-danger" aria-hidden />
-                    {t("results.incorrect", { count: stats.incorrect })}
-                  </p>
-                  {stats.unanswered > 0 && (
-                    <p className="flex items-center gap-2 text-meta text-text-tertiary">
-                      <span className="h-2.5 w-2.5 rounded-full bg-text-tertiary" aria-hidden />
-                      {t("results.unanswered", { count: stats.unanswered })}
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleShareScore()}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-control border border-border bg-surface-1 px-3 text-meta font-medium text-text-primary transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                    >
+                      <Icon name="send" size={15} />
+                      <span>{shareCopied ? t("results.shareCopied") : t("results.shareScore")}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {showDetailedStats && ratioTotal > 0 && (
+                <div className="mt-5 border-t border-border pt-4">
+                  {/* Segmented ratio bar */}
+                  <div
+                    role="img"
+                    aria-label={t("results.ratioBarAria")}
+                    className="flex h-2.5 w-full overflow-hidden rounded-pill bg-surface-3"
+                  >
+                    {stats.correct > 0 ? (
+                      <div
+                        className="h-full bg-success transition-[width] duration-300"
+                        style={{ width: `${(stats.correct / ratioTotal) * 100}%` }}
+                      />
+                    ) : null}
+                    {stats.incorrect > 0 ? (
+                      <div
+                        className="h-full bg-danger transition-[width] duration-300"
+                        style={{ width: `${(stats.incorrect / ratioTotal) * 100}%` }}
+                      />
+                    ) : null}
+                    {stats.unanswered > 0 ? (
+                      <div
+                        className="h-full bg-text-tertiary/50 transition-[width] duration-300"
+                        style={{ width: `${(stats.unanswered / ratioTotal) * 100}%` }}
+                      />
+                    ) : null}
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap gap-4">
+                    <p className="flex items-center gap-2 text-meta text-text-secondary">
+                      <span className="h-2.5 w-2.5 rounded-full bg-success" aria-hidden />
+                      {t("results.correct", { count: stats.correct })}
                     </p>
-                  )}
+                    <p className="flex items-center gap-2 text-meta text-text-secondary">
+                      <span className="h-2.5 w-2.5 rounded-full bg-danger" aria-hidden />
+                      {t("results.incorrect", { count: stats.incorrect })}
+                    </p>
+                    {stats.unanswered > 0 && (
+                      <p className="flex items-center gap-2 text-meta text-text-tertiary">
+                        <span className="h-2.5 w-2.5 rounded-full bg-text-tertiary" aria-hidden />
+                        {t("results.unanswered", { count: stats.unanswered })}
+                      </p>
+                    )}
+                  </div>
                 </div>
               )}
             </section>
@@ -292,13 +562,39 @@ export default function SessionResultsPage() {
               </button>
               <button
                 type="button"
-                onClick={startTargetedSession}
+                onClick={() => void startTargetedSession()}
                 disabled={isRedoing || stats.weak.length === 0}
                 className="inline-flex min-h-touch-target flex-1 items-center justify-center rounded-control bg-accent-qcm px-4 text-body font-semibold text-on-accent shadow-glow-qcm transition hover:brightness-110 disabled:opacity-50"
               >
                 {isRedoing ? t("results.creating") : t("results.redo")}
               </button>
             </div>
+
+            {stats.incorrect > 0 && (
+              <div className="mt-3">
+                <button
+                  type="button"
+                  onClick={() => void handleEnqueueAllErrors()}
+                  disabled={isEnqueuingErrors || enqueuedErrorsDone}
+                  className={[
+                    "inline-flex min-h-touch-target w-full items-center justify-center gap-2 rounded-control border px-4 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                    enqueuedErrorsDone
+                      ? "border-success/50 bg-success/10 text-success"
+                      : "border-accent-qcm/40 bg-accent-qcm/10 text-accent-soft hover:bg-accent-qcm/15 disabled:opacity-60",
+                  ].join(" ")}
+                >
+                  <Icon name="revision" size={16} />
+                  <span>
+                    {isEnqueuingErrors
+                      ? t("results.enqueueErrorsBusy")
+                      : enqueuedErrorsDone
+                        ? t("results.enqueueErrorsDone")
+                        : t("results.enqueueErrors")}
+                  </span>
+                </button>
+              </div>
+            )}
+
             {redoError && (
               <p role="alert" className="mt-2 text-meta text-danger">
                 {redoError}
@@ -307,52 +603,52 @@ export default function SessionResultsPage() {
 
             {/* Points à revoir — scannable list (hidden by the FR-16 showStats toggle) */}
             {showDetailedStats && (
-            <section className="mt-section-gap" aria-label={t("results.weakPoints")}>
-              <h2 className="font-display text-h2 font-semibold text-text-primary">{t("results.weakPoints")}</h2>
-              {stats.weak.length === 0 ? (
-                <p className="mt-2 text-body text-text-secondary">
-                  {t("results.noWeak")}
-                </p>
-              ) : (
-                <>
-                  <ol className="mt-3 divide-y divide-border border-y border-border">
-                    {stats.weak.slice(0, 10).map((item, index) => {
-                      const snippet = extractParagraphs(item.question.bodyRichtext)[0] ?? t("results.questionFallback");
-                      return (
-                        <li key={item.sessionQuestionId} className="flex gap-3 py-3">
-                          <span className="mt-0.5 h-2.5 w-2.5 shrink-0 rounded-full bg-danger" aria-hidden />
-                          <button
-                            type="button"
-                            onClick={() => jumpToResultCard(item.sessionQuestionId)}
-                            title={snippet}
-                            className="min-w-0 flex-1 rounded-control text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                          >
-                            <p className="text-meta text-text-tertiary">
-                              Q{item.presentedOrder + 1} · {item.question.type}
-                              {item.studentAnswer === null ? ` · ${t("results.unansweredShort")}` : ` · ${t("results.incorrectShort")}`}
-                            </p>
-                            <p className="truncate text-body text-text-primary">{snippet}</p>
-                          </button>
-                          <span className="sr-only">item {index + 1}</span>
-                        </li>
-                      );
-                    })}
-                  </ol>
-                  {stats.weak.length > 10 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        selectFilter(stats.incorrect > 0 ? "incorrect" : "unanswered");
-                        document.getElementById("results-detail-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
-                      }}
-                      className="mt-2 text-meta font-medium text-accent-soft hover:underline"
-                    >
-                      {t("results.showingCount", { shown: 10, total: stats.weak.length })} — {t("results.reviewErrors")}
-                    </button>
-                  )}
-                </>
-              )}
-            </section>
+              <section className="mt-section-gap" aria-label={t("results.weakPoints")}>
+                <h2 className="font-display text-h2 font-semibold text-text-primary">{t("results.weakPoints")}</h2>
+                {stats.weak.length === 0 ? (
+                  <p className="mt-2 text-body text-text-secondary">
+                    {t("results.noWeak")}
+                  </p>
+                ) : (
+                  <>
+                    <ol className="mt-3 divide-y divide-border border-y border-border">
+                      {stats.weak.slice(0, 10).map((item, index) => {
+                        const snippet = extractRichContent(item.question.bodyRichtext).paragraphs[0] ?? t("results.questionFallback");
+                        return (
+                          <li key={item.sessionQuestionId} className="flex gap-3 py-3">
+                            <span className="mt-0.5 h-2.5 w-2.5 shrink-0 rounded-full bg-danger" aria-hidden />
+                            <button
+                              type="button"
+                              onClick={() => jumpToResultCard(item.sessionQuestionId)}
+                              title={snippet}
+                              className="min-w-0 flex-1 rounded-control text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                            >
+                              <p className="text-meta text-text-tertiary">
+                                Q{item.presentedOrder + 1} · {item.question.type}
+                                {item.studentAnswer === null ? ` · ${t("results.unansweredShort")}` : ` · ${t("results.incorrectShort")}`}
+                              </p>
+                              <p className="truncate text-body text-text-primary">{snippet}</p>
+                            </button>
+                            <span className="sr-only">item {index + 1}</span>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                    {stats.weak.length > 10 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectFilter(stats.incorrect > 0 ? "incorrect" : "unanswered");
+                          document.getElementById("results-detail-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                        }}
+                        className="mt-2 text-meta font-medium text-accent-soft hover:underline"
+                      >
+                        {t("results.showingCount", { shown: 10, total: stats.weak.length })} — {t("results.reviewErrors")}
+                      </button>
+                    )}
+                  </>
+                )}
+              </section>
             )}
 
             {/* Detailed results */}
@@ -368,15 +664,50 @@ export default function SessionResultsPage() {
                 )}
               </div>
 
+              {/* Compact search input */}
+              <div className="relative mt-3">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-tertiary">
+                  <Icon name="search" size={16} />
+                </span>
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => {
+                    setSearchQuery(event.target.value);
+                    setVisibleCount(RESULTS_PAGE_SIZE);
+                  }}
+                  placeholder={t("results.searchPlaceholder")}
+                  aria-label={t("results.searchPlaceholder")}
+                  className="min-h-touch-target w-full rounded-input border border-border bg-surface-1 pl-9 pr-10 text-[16px] text-text-primary placeholder:text-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:text-meta"
+                />
+                {searchQuery.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setVisibleCount(RESULTS_PAGE_SIZE);
+                    }}
+                    aria-label={t("results.searchClear")}
+                    title={t("results.searchClear")}
+                    className="absolute right-1.5 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-input text-text-secondary transition hover:bg-surface-2 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  >
+                    <Icon name="close" size={16} />
+                  </button>
+                ) : null}
+              </div>
+
               {/* Filter pills */}
               <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label={t("results.detailTitle")}>
                 {(
                   [
-                    { id: "all", label: t("results.filterAll"), count: data.results.length },
-                    { id: "incorrect", label: t("results.filterIncorrect"), count: stats.incorrect },
-                    { id: "correct", label: t("results.filterCorrect"), count: stats.correct },
-                    { id: "unanswered", label: t("results.filterUnanswered"), count: stats.unanswered },
-                  ] as const
+                    { id: "all" as const, label: t("results.filterAll"), count: data.results.length },
+                    { id: "incorrect" as const, label: t("results.filterIncorrect"), count: stats.incorrect },
+                    { id: "correct" as const, label: t("results.filterCorrect"), count: stats.correct },
+                    { id: "unanswered" as const, label: t("results.filterUnanswered"), count: stats.unanswered },
+                    ...(stats.marked > 0
+                      ? [{ id: "marked" as const, label: t("results.filterMarked"), count: stats.marked }]
+                      : []),
+                  ]
                 ).map((pill) => {
                   const selected = activeFilter === pill.id;
                   return (
@@ -402,169 +733,205 @@ export default function SessionResultsPage() {
               </div>
 
               {paginatedResults.length === 0 ? (
-                <p className="mt-4 rounded-card border border-border bg-surface-1 p-card-padding text-body text-text-secondary">
-                  {t("results.filterEmpty")}
-                </p>
+                <div className="mt-4 rounded-card border border-border bg-surface-1 p-card-padding">
+                  <p className="text-body text-text-secondary">
+                    {searchQuery.trim() ? t("results.searchEmpty") : t("results.filterEmpty")}
+                  </p>
+                  {searchQuery.trim() ? (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery("")}
+                      className="mt-2 text-meta font-medium text-accent-soft hover:underline"
+                    >
+                      {t("results.searchClear")}
+                    </button>
+                  ) : null}
+                </div>
               ) : (
-              <ul className="mt-4 flex flex-col gap-card-gap">
-                {paginatedResults.map((result) => (
-                  <li
-                    key={result.sessionQuestionId}
-                    id={`result-${result.sessionQuestionId}`}
-                    className="rounded-card border border-border bg-surface-1 p-card-padding"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-meta font-medium uppercase tracking-wide text-text-tertiary">
-                        Question {result.presentedOrder + 1} · {result.question.type}
-                      </p>
-                      {result.isCorrect === true && (
-                        <span className="inline-flex items-center gap-1 text-meta text-success">
-                          <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden />
-                          Correct
-                        </span>
-                      )}
-                      {result.isCorrect === false && (
-                        <span className="inline-flex items-center gap-1 text-meta text-danger">
-                          <span className="h-1.5 w-1.5 rounded-full bg-danger" aria-hidden />
-                          Incorrect
-                        </span>
-                      )}
-                      {result.isCorrect === null && (
-                        <span className="text-meta text-text-tertiary">
-                          {isGradable(result.question.type) && result.studentAnswer === null
-                            ? t("results.unansweredShort")
-                            : t("results.ungraded")}
-                        </span>
-                      )}
-                      <span className="ml-auto">
-                        <ShareWithFriend
-                          questionId={result.question.id}
-                          preview={{
-                            text: extractParagraphs(result.question.bodyRichtext).join("\n\n"),
-                            options: result.options.map((option) => option.bodyText),
-                          }}
-                        />
-                      </span>
-                    </div>
+                <ul className="mt-4 flex flex-col gap-card-gap">
+                  {paginatedResults.map((result) => {
+                    const richBody = extractRichContent(result.question.bodyRichtext);
+                    const letterMap = presentedLetterMap(result.options);
+                    const isMarked = markedIdSet.has(result.sessionQuestionId);
+                    const expl = result.explanationLocked ? null : extractRichContent(result.explanation);
+                    return (
+                      <li
+                        key={result.sessionQuestionId}
+                        id={`result-${result.sessionQuestionId}`}
+                        className="rounded-card border border-border bg-surface-1 p-card-padding"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-meta font-medium uppercase tracking-wide text-text-tertiary">
+                            Question {result.presentedOrder + 1} · {result.question.type}
+                          </p>
+                          {result.isCorrect === true && (
+                            <span className="inline-flex items-center gap-1 text-meta text-success">
+                              <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden />
+                              {t("results.badgeCorrect")}
+                            </span>
+                          )}
+                          {result.isCorrect === false && (
+                            <span className="inline-flex items-center gap-1 text-meta text-danger">
+                              <span className="h-1.5 w-1.5 rounded-full bg-danger" aria-hidden />
+                              {t("results.badgeIncorrect")}
+                            </span>
+                          )}
+                          {result.isCorrect === null && (
+                            <span className="text-meta text-text-tertiary">
+                              {isGradable(result.question.type) && result.studentAnswer === null
+                                ? t("results.unansweredShort")
+                                : t("results.ungraded")}
+                            </span>
+                          )}
+                          {isMarked ? (
+                            <span className="inline-flex items-center gap-1 rounded-pill border border-accent-secondary/40 bg-accent-secondary/10 px-2 py-0.5 text-caption font-medium text-accent-secondary">
+                              <Icon name="bookmark" size={12} />
+                              {t("results.markedBadge")}
+                            </span>
+                          ) : null}
+                          <span className="ml-auto">
+                            <ShareWithFriend
+                              questionId={result.question.id}
+                              preview={{
+                                text: richBody.paragraphs.join("\n\n"),
+                                options: result.options.map((option) => option.bodyText),
+                              }}
+                            />
+                          </span>
+                        </div>
 
-                    <div className="mt-2 flex flex-col gap-2 text-body font-medium leading-relaxed text-text-primary">
-                      {extractRichContent(result.question.bodyRichtext).paragraphs.map((paragraph, i) => (
-                        <p key={i} className="whitespace-pre-line">{paragraph}</p>
-                      ))}
-                    </div>
-                    {extractRichContent(result.question.bodyRichtext).images.length > 0 ? (
-                      <QuestionMediaGallery
-                        images={extractRichContent(result.question.bodyRichtext).images}
-                        className="mt-3"
-                      />
-                    ) : null}
+                        <div className="mt-2 flex flex-col gap-2 text-body font-medium leading-relaxed text-text-primary">
+                          {richBody.paragraphs.map((paragraph, i) => (
+                            <p key={i} className="whitespace-pre-line">{paragraph}</p>
+                          ))}
+                        </div>
+                        {richBody.images.length > 0 ? (
+                          <QuestionMediaGallery images={richBody.images} className="mt-3" />
+                        ) : null}
 
-                    {result.clinicalCaseParts.length > 0 && (
-                      <ol className="mt-3 flex flex-col gap-2">
-                        {result.clinicalCaseParts.map((part) => (
-                          <li
-                            key={part.id}
-                            className="rounded-input border border-border bg-surface-2 px-3 py-2 text-meta text-text-primary"
-                          >
-                            <p className="whitespace-pre-line font-medium">
-                              <span className="mr-1.5 text-accent-soft">{part.partOrder}.</span>
-                              {part.promptText}
-                            </p>
-                            {part.expectedAnswerText ? (
-                              <p className="mt-1 whitespace-pre-line text-success">{part.expectedAnswerText}</p>
-                            ) : null}
-                          </li>
-                        ))}
-                      </ol>
-                    )}
-
-                    {result.options.length > 0 && (
-                      <ul className="mt-3 flex flex-col gap-1.5">
-                        {result.options.map((option, index) => {
-                          const wasSelected =
-                            result.studentAnswer?.selectedOptionIds?.includes(option.id) ?? false;
-                          // Correct and selected-wrong must be distinguishable at once.
-                          const tone =
-                            option.isCorrect && wasSelected
-                              ? "border-success bg-success/10 text-success"
-                              : option.isCorrect
-                                ? "border-success/60 text-success"
-                                : wasSelected
-                                  ? "border-danger bg-danger/10 text-danger"
-                                  : "border-border text-text-secondary";
-                          return (
-                            <li
-                              key={option.id}
-                              className={`flex items-start gap-2.5 rounded-input border px-3 py-2 text-meta ${tone}`}
-                            >
-                              <span
-                                aria-hidden
-                                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-caption font-bold ${
-                                  option.isCorrect
-                                    ? "bg-success text-on-accent"
-                                    : wasSelected
-                                      ? "bg-danger text-on-accent"
-                                      : "bg-surface-3 text-text-secondary"
-                                }`}
+                        {result.clinicalCaseParts.length > 0 && (
+                          <ol className="mt-3 flex flex-col gap-2">
+                            {result.clinicalCaseParts.map((part) => (
+                              <li
+                                key={part.id}
+                                className="rounded-input border border-border bg-surface-2 px-3 py-2 text-meta text-text-primary"
                               >
-                                {LETTERS[index]}
-                              </span>
-                              <span className="min-w-0 flex-1 pt-0.5">
-                                {option.bodyText}
-                                {wasSelected ? t("results.yourChoice") : ""}
-                                {option.isCorrect ? t("results.rightAnswer") : ""}
-                              </span>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
+                                <p className="whitespace-pre-line font-medium">
+                                  <span className="mr-1.5 text-accent-soft">{part.partOrder}.</span>
+                                  {part.promptText}
+                                </p>
+                                {part.expectedAnswerText ? (
+                                  <p className="mt-1 whitespace-pre-line text-success">{part.expectedAnswerText}</p>
+                                ) : null}
+                              </li>
+                            ))}
+                          </ol>
+                        )}
 
-                    {result.options.length === 0 && (
-                      <p className="mt-3 text-meta text-text-secondary">
-                        {t("results.yourAnswer", {
-                          answer: result.studentAnswer?.freeTextAnswer || t("results.noAnswer"),
-                        })}
-                      </p>
-                    )}
+                        {result.options.length > 0 && (
+                          <ul className="mt-3 flex flex-col gap-1.5">
+                            {result.options.map((option, index) => {
+                              const wasSelected =
+                                result.studentAnswer?.selectedOptionIds?.includes(option.id) ?? false;
+                              // Correct and selected-wrong must be distinguishable at once.
+                              const tone =
+                                option.isCorrect && wasSelected
+                                  ? "border-success bg-success/10 text-success"
+                                  : option.isCorrect
+                                    ? "border-success/60 text-success"
+                                    : wasSelected
+                                      ? "border-danger bg-danger/10 text-danger"
+                                      : "border-border text-text-secondary";
+                              return (
+                                <li
+                                  key={option.id}
+                                  className={`flex items-start gap-2.5 rounded-input border px-3 py-2 text-meta ${tone}`}
+                                >
+                                  <span
+                                    aria-hidden
+                                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-caption font-bold ${
+                                      option.isCorrect
+                                        ? "bg-success text-on-accent"
+                                        : wasSelected
+                                          ? "bg-danger text-on-accent"
+                                          : "bg-surface-3 text-text-secondary"
+                                    }`}
+                                  >
+                                    {LETTERS[index]}
+                                  </span>
+                                  <span className="min-w-0 flex-1 pt-0.5">
+                                    {option.bodyText}
+                                    {wasSelected ? t("results.yourChoice") : ""}
+                                    {option.isCorrect ? t("results.rightAnswer") : ""}
+                                  </span>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
 
-                    {result.explanationLocked ? (
-                      <section className="mt-3 rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
-                        <p className="text-meta font-semibold text-text-primary">
-                          🔒 {t("qcard.explanationLockedTitle")}
-                        </p>
-                        <p className="mt-1 text-caption text-text-secondary">{t("qcard.explanationLockedDesc")}</p>
-                        <Link
-                          href="/offres"
-                          className="mt-2 inline-flex text-meta font-semibold text-accent-soft hover:underline"
-                        >
-                          {t("qcard.unlockExplanations")}
-                        </Link>
-                      </section>
-                    ) : (() => {
-                      const expl = extractRichContent(result.explanation);
-                      if (expl.paragraphs.length === 0 && expl.images.length === 0) return null;
-                      return (
-                        <section className="mt-3 rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
-                          <h3 className="mb-2 text-meta font-semibold uppercase tracking-wide text-accent-soft">
-                            {t("qcard.explanation")}
-                          </h3>
-                          <ExplanationBody
-                            paragraphs={expl.paragraphs}
-                            images={expl.images}
-                            letterMap={presentedLetterMap(result.options)}
-                            correctLetters={result.options
-                              .map((option, index) => (option.isCorrect ? LETTERS[index] : null))
-                              .filter((letter): letter is string => letter !== null)}
+                        {result.options.length === 0 && (
+                          <p className="mt-3 text-meta text-text-secondary">
+                            {t("results.yourAnswer", {
+                              answer: result.studentAnswer?.freeTextAnswer || t("results.noAnswer"),
+                            })}
+                          </p>
+                        )}
+
+                        {result.explanationLocked ? (
+                          <section className="mt-3 rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
+                            <p className="text-meta font-semibold text-text-primary">
+                              🔒 {t("qcard.explanationLockedTitle")}
+                            </p>
+                            <p className="mt-1 text-caption text-text-secondary">{t("qcard.explanationLockedDesc")}</p>
+                            <Link
+                              href="/offres"
+                              className="mt-2 inline-flex text-meta font-semibold text-accent-soft hover:underline"
+                            >
+                              {t("qcard.unlockExplanations")}
+                            </Link>
+                          </section>
+                        ) : expl && (expl.paragraphs.length > 0 || expl.images.length > 0) ? (
+                          <section className="mt-3 rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
+                            <h3 className="mb-2 text-meta font-semibold uppercase tracking-wide text-accent-soft">
+                              {t("qcard.explanation")}
+                            </h3>
+                            <ExplanationBody
+                              paragraphs={expl.paragraphs}
+                              images={expl.images}
+                              letterMap={letterMap}
+                              correctLetters={result.options
+                                .map((option, index) => (option.isCorrect ? LETTERS[index] : null))
+                                .filter((letter): letter is string => letter !== null)}
+                            />
+                          </section>
+                        ) : null}
+
+                        <div className="mt-3">
+                          <AiExplainPanel
+                            questionId={result.question.id}
+                            sessionId={sessionId}
+                            letterMap={letterMap}
                           />
-                        </section>
-                      );
-                    })()}
+                        </div>
 
-                    <NoteComposer questionId={result.question.id} className="mt-3" />
-                  </li>
-                ))}
-              </ul>
+                        <div className="mt-3 flex flex-wrap items-start gap-2.5">
+                          <EnqueueReviewButton questionId={result.question.id} />
+                          <NoteComposer
+                            questionId={result.question.id}
+                            quickInsert={{
+                              stem: richBody.paragraphs.join("\n\n"),
+                              explanation:
+                                expl && expl.paragraphs.length > 0
+                                  ? expl.paragraphs.join("\n")
+                                  : undefined,
+                            }}
+                          />
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
 
               {remainingCount > 0 && (
