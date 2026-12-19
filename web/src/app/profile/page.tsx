@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
+import type { I18nKey } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
@@ -15,10 +16,13 @@ import {
   BadgeShelf,
   Button,
   ButtonLink,
+  Card,
   EmptyState,
   Footer,
   MetricCard,
+  ProgressBar,
   UserAvatar,
+  useToast,
 } from "@/components";
 import { avatarBannerGradient } from "@/components/UserAvatar";
 import type { EarnedBadge } from "@/components";
@@ -27,11 +31,48 @@ import { LoadingSkeleton } from "@/components/LoadingSkeleton";
 import type {
   ExamReadiness,
   FriendSummary,
+  LeaderboardEntry,
   ProgressSummary,
   QcmStats,
   Subscription,
   UserSearchResult,
 } from "@/lib/types";
+
+interface MasteryTier {
+  level: number;
+  nameKey: I18nKey;
+  minQcms: number;
+}
+
+const MASTERY_TIERS: readonly MasteryTier[] = [
+  { level: 1, nameKey: "profile.tier1", minQcms: 0 },
+  { level: 2, nameKey: "profile.tier2", minQcms: 50 },
+  { level: 3, nameKey: "profile.tier3", minQcms: 200 },
+  { level: 4, nameKey: "profile.tier4", minQcms: 500 },
+  { level: 5, nameKey: "profile.tier5", minQcms: 1000 },
+];
+
+function computeMasteryTier(totalQcms: number, sessionsCompleted: number) {
+  // Bonus weight for completed sessions so early students feel momentum too.
+  const effectivePoints = totalQcms + sessionsCompleted * 5;
+  let currentIdx = 0;
+  for (let i = MASTERY_TIERS.length - 1; i >= 0; i--) {
+    if (effectivePoints >= MASTERY_TIERS[i]!.minQcms) {
+      currentIdx = i;
+      break;
+    }
+  }
+  const current = MASTERY_TIERS[currentIdx]!;
+  const next = MASTERY_TIERS[currentIdx + 1] ?? null;
+  if (!next) {
+    return { current, next: null, pct: 100, remaining: 0 };
+  }
+  const span = Math.max(1, next.minQcms - current.minQcms);
+  const gained = Math.max(0, effectivePoints - current.minQcms);
+  const pct = Math.min(100, Math.round((gained / span) * 100));
+  const remaining = Math.max(1, next.minQcms - effectivePoints);
+  return { current, next, pct, remaining };
+}
 
 function subscriptionStatusLabel(
   sub: Subscription | null,
@@ -43,51 +84,40 @@ function subscriptionStatusLabel(
   return sub.status;
 }
 
-/**
- * P16 cohort-rank chip for the metrics row. Reads the same Phase 3 leaderboard
- * snapshots as /classement (score board, viewer's own cohort) and matches the
- * viewer's row by display name — the response carries no user ids by design.
- * Renders "—" while loading, on error, or when unranked: never an error card.
- */
-function RankMetricCard({ facultyId, yearId, fullName }: { facultyId: string; yearId: string; fullName: string }) {
-  const board = useApiResource<{ leaderboard: { rank: number; score: number; fullName: string }[] }>(
-    `/leaderboard?facultyId=${facultyId}&yearId=${yearId}`
-  );
-  const rank = useMemo(
-    () => board.data?.leaderboard.find((row) => row.fullName === fullName)?.rank ?? null,
-    [board.data, fullName]
-  );
-  const { t } = useLanguage();
-  return (
-    <MetricCard
-      label={t("nav.leaderboard")}
-      value={rank !== null ? `#${rank}` : "—"}
-      subtitle={t("profile.cohort")}
-      loading={board.isLoading}
-      tone="primary"
-    />
-  );
-}
-
 export default function ProfilePage() {
   const { logout } = useAuth();
   const router = useRouter();
   const { user, isHydrated } = useRequireAuth();
   const { t } = useLanguage();
+  const toast = useToast();
   // Admin/super-admin are silently treated as lifetime Premium by the backend
   // (entitlements.ts resolves an unrestricted scope) — the status chip mirrors that.
   const isStaff = user?.roles.some((role) => role === "admin" || role === "super_admin") ?? false;
   const canFetch = isHydrated && !!user;
 
-  const streak = useApiResource<{ streak: { currentStreakDays: number; longestStreakDays: number } }>(
-    canFetch ? "/streaks/me" : null
-  );
+  // Single /progress/me fetch covers both progress AND streak (no redundant /streaks/me).
   const progress = useApiResource<ProgressSummary>(canFetch ? "/progress/me" : null);
   const qcmStats = useApiResource<QcmStats>(canFetch ? "/progress/qcm-stats" : null);
   const badgesData = useApiResource<{ badges: EarnedBadge[] }>(canFetch ? "/badges/me" : null);
   const readiness = useApiResource<ExamReadiness>(canFetch ? "/progress/readiness" : null);
   const friendsData = useApiResource<{ friends: FriendSummary[] }>(canFetch ? "/friends" : null);
   const subscription = useApiResource<{ subscription: Subscription | null }>(canFetch ? "/subscriptions/me" : null);
+
+  // Cohort leaderboard fetched once when cohort is set — drives both RankMetricCard and Share Stats.
+  const leaderboard = useApiResource<{ leaderboard: LeaderboardEntry[] }>(
+    canFetch && user?.facultyId && user?.yearId
+      ? `/leaderboard?facultyId=${user.facultyId}&yearId=${user.yearId}`
+      : null
+  );
+  const cohortRows = useMemo(() => leaderboard.data?.leaderboard ?? [], [leaderboard.data]);
+  const cohortRank = useMemo(() => {
+    const match = cohortRows.find((row) =>
+      row.isCurrentUser !== undefined
+        ? row.isCurrentUser === true
+        : Boolean(user?.fullName) && row.fullName === user?.fullName
+    );
+    return match?.rank ?? null;
+  }, [cohortRows, user]);
 
   const facultyData = useApiResource<{ faculties: { id: string; name: string }[] }>(
     canFetch ? "/faculties" : null
@@ -106,17 +136,13 @@ export default function ProfilePage() {
   }, [user, yearData]);
 
   const [friendSearch, setFriendSearch] = useState("");
-  const friends = useMemo(() => friendsData.data?.friends ?? [], [friendsData.data]);  const filteredFriends = useMemo(() => {
+  const friends = useMemo(() => friendsData.data?.friends ?? [], [friendsData.data]);
+  const filteredFriends = useMemo(() => {
     if (!friendSearch.trim()) return friends;
     const q = friendSearch.toLowerCase();
     return friends.filter((f) => (f.fullName ?? "").toLowerCase().includes(q));
   }, [friends, friendSearch]);
 
-  // Find-new-friends search (GET /api/users/search — id + fullName +
-  // server-derived relationship, min 3 chars server-side). The old client-side
-  // sentRequests map is gone: a locally-tracked "request sent" flag went stale
-  // the instant the other person accepted the request (the reported bug) —
-  // the relationship field is the database's truth at search time.
   const [userQuery, setUserQuery] = useState("");
   const [userResults, setUserResults] = useState<UserSearchResult[]>([]);
   const [userSearching, setUserSearching] = useState(false);
@@ -126,30 +152,25 @@ export default function ProfilePage() {
   const [friendActionError, setFriendActionError] = useState<string | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
   const [avatarOpen, setAvatarOpen] = useState(false);
+  const [sharedCopied, setSharedCopied] = useState(false);
   const findFriendsRef = useRef<HTMLInputElement | null>(null);
 
-  // The query as SUBMITTED (not the live input value): convergence below must
-  // re-run exactly the search that is on screen, even if the user kept typing.
   const submittedQueryRef = useRef("");
 
-  // The OTHER person accepts the request OUTSIDE this tab while the results
-  // sit on screen; without a re-fetch the chip stayed "Demande envoyée" until
-  // a manual re-search (FriendsPanel had this convergence, /profile did not —
-  // the remaining half of the reported "En attente" bug). Focus, visibility
-  // and a quiet 20s poll re-run the active search so it converges to server
-  // truth without any user action. The friends LIST refreshes on
-  // focus/visibility only: refetch() flips isLoading, which would flicker the
-  // list to a skeleton every 20s if it rode the interval too.
-  const convergeSearch = useCallback((refetchList: boolean) => {
-    if (document.visibilityState !== "visible") return;
-    const q = submittedQueryRef.current.trim();
-    if (userSearched && q.length >= 3) {
-      void apiFetch<{ users: UserSearchResult[] }>(`/users/search?q=${encodeURIComponent(q)}`)
-        .then((data) => setUserResults(data.users))
-        .catch(() => undefined);
-    }
-    if (refetchList) friendsData.refetch();
-  }, [userSearched, friendsData]);
+  // Live convergence on focus/visibility + quiet 20s poll for active friend search
+  const convergeSearch = useCallback(
+    (refetchList: boolean) => {
+      if (document.visibilityState !== "visible") return;
+      const q = submittedQueryRef.current.trim();
+      if (userSearched && q.length >= 3) {
+        void apiFetch<{ users: UserSearchResult[] }>(`/users/search?q=${encodeURIComponent(q)}`)
+          .then((data) => setUserResults(data.users))
+          .catch(() => undefined);
+      }
+      if (refetchList) friendsData.refetch();
+    },
+    [userSearched, friendsData]
+  );
 
   useEffect(() => {
     const onFocus = () => convergeSearch(true);
@@ -173,7 +194,9 @@ export default function ProfilePage() {
       });
       router.push(`/messages?c=${data.conversation.id}`);
     } catch (err) {
-      setFriendActionError(err instanceof ApiError ? err.message : t("friends.messageFailed"));
+      const msg = err instanceof ApiError ? err.message : t("friends.messageFailed");
+      setFriendActionError(msg);
+      toast.error({ title: msg });
     }
   }
 
@@ -208,23 +231,19 @@ export default function ProfilePage() {
         method: "POST",
         body: JSON.stringify({ userId: targetId }),
       });
-      // 200 (already pending) and 201 (created) both mean a request now exists.
-      // The chip flips WITHOUT a re-search for snappiness; the next search
-      // (or re-search on focus) replaces it with fresh server truth.
       setUserResults((prev) =>
         prev.map((row) => (row.id === targetId ? { ...row, relationship: "pending_sent" as const } : row))
       );
       emitFriendsChanged();
     } catch (err) {
-      setRequestError(err instanceof ApiError ? err.message : t("profile.friendActionError"));
+      const msg = err instanceof ApiError ? err.message : t("profile.friendActionError");
+      setRequestError(msg);
+      toast.error({ title: msg });
     } finally {
       setSendingId(null);
     }
   }
 
-  // Inline accept for a search hit whose row is pending_received (THEY sent
-  // the request to me) — mirrors FriendsPanel so both search surfaces behave
-  // alike and a caught-up chip can never claim an unaccepted request.
   async function handleAcceptRequest(targetId: string) {
     setSendingId(targetId);
     setRequestError(null);
@@ -236,25 +255,68 @@ export default function ProfilePage() {
       emitFriendsChanged();
       friendsData.refetch();
     } catch (err) {
-      setRequestError(err instanceof ApiError ? err.message : t("profile.friendActionError"));
+      const msg = err instanceof ApiError ? err.message : t("profile.friendActionError");
+      setRequestError(msg);
+      toast.error({ title: msg });
     } finally {
       setSendingId(null);
     }
   }
 
   const readinessData = readiness.data && !readiness.data.insufficientData ? readiness.data : null;
+  const curriculumCoverage = readiness.data?.components.curriculumCoverage;
 
-  // Overall accuracy straight from the qcm-stats counts (graded attempts only —
-  // correctCount + incorrectCount excludes ungraded QROC rows by construction).
-  const gradedCount = (qcmStats.data?.correctCount ?? 0) + (qcmStats.data?.incorrectCount ?? 0);
+  const qcmCorrect = qcmStats.data?.correctCount ?? 0;
+  const qcmIncorrect = qcmStats.data?.incorrectCount ?? 0;
+  const gradedCount = qcmCorrect + qcmIncorrect;
   const overallAccuracy =
-    qcmStats.data && gradedCount > 0 ? Math.round((qcmStats.data.correctCount / gradedCount) * 100) : null;
+    qcmStats.data && gradedCount > 0 ? Math.round((qcmCorrect / gradedCount) * 100) : null;
+
+  const totalQcms = qcmStats.data?.totalQuestionsAnswered ?? 0;
+  const sessionsCompleted = qcmStats.data?.sessionsCompleted ?? progress.data?.totalCompletedSessions ?? 0;
+  const tier = useMemo(
+    () => computeMasteryTier(totalQcms, sessionsCompleted),
+    [totalQcms, sessionsCompleted]
+  );
 
   function formatDuration(seconds: number): string {
     if (seconds <= 0) return "—";
     const m = Math.floor(seconds / 60);
     const s = seconds % 60;
     return m > 0 ? `${m} min ${s.toString().padStart(2, "0")}s` : `${s}s`;
+  }
+
+  async function handleShareStats() {
+    const currentStreak = progress.data?.streak.currentStreakDays ?? 0;
+    const rankPart =
+      cohortRank !== null
+        ? t("profile.shareRankPart", { rank: cohortRank, total: cohortRows.length })
+        : "";
+    const text = t("profile.shareText", {
+      tier: t(tier.current.nameKey),
+      streak: currentStreak,
+      accuracy: overallAccuracy !== null ? `${overallAccuracy}%` : "—",
+      sessions: sessionsCompleted,
+      rankPart,
+    });
+
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        await navigator.share({ title: t("profile.shareTitle"), text });
+        return;
+      }
+    } catch {
+      // User dismissed or share unavailable — fall through to clipboard
+    }
+
+    try {
+      await navigator.clipboard.writeText(text);
+      setSharedCopied(true);
+      toast.success({ title: t("profile.shareCopied") });
+      setTimeout(() => setSharedCopied(false), 2500);
+    } catch {
+      toast.error({ title: t("profile.shareError") });
+    }
   }
 
   function handleLogout() {
@@ -270,16 +332,18 @@ export default function ProfilePage() {
     );
   }
 
+  const profileIncomplete = !user.facultyId || !user.yearId || !user.wilaya;
+
   return (
     <>
       <AppHeader user={user} onLogout={handleLogout} />
 
       <main className="mx-auto w-full max-w-4xl flex-1 px-card-padding py-section-gap">
-        {/* Hero — one card: cover band + overlapping avatar + identity.
-            A3-REDO preview (profile hero only): band mirrors MedSparkDZ's
-            measured 96px cover using the approved Blue→Violet stops; avatar
-            pulled up to overlap it. Decorative band is aria-hidden. */}
-        <section aria-label={t("profile.aria")} className="overflow-hidden rounded-card-lg border border-border bg-surface-1 shadow-card">
+        {/* Hero card: cover band + overlapping avatar + identity + mastery tier + headline KPIs */}
+        <section
+          aria-label={t("profile.aria")}
+          className="overflow-hidden rounded-card-lg border border-border bg-surface-1 shadow-card"
+        >
           <div
             aria-hidden
             className="h-28"
@@ -287,7 +351,7 @@ export default function ProfilePage() {
               backgroundImage: avatarBannerGradient(user.profilePhotoUrl),
             }}
           />
-          <div className="space-y-6 p-card-padding">
+          <div className="space-y-5 p-card-padding">
             {/* Top row: overlapping avatar + identity + action buttons */}
             <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-end sm:justify-between">
               <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-end">
@@ -297,7 +361,7 @@ export default function ProfilePage() {
                     seed={user.id}
                     photoUrl={user.profilePhotoUrl}
                     size={88}
-                    className="ring-4 ring-surface-1 shadow-md"
+                    className="shadow-md ring-4 ring-surface-1"
                   />
                 </div>
                 <div className="min-w-0 text-center sm:text-left">
@@ -331,28 +395,70 @@ export default function ProfilePage() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-end shrink-0">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setAvatarOpen(true)}
-                >
+              <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 sm:justify-end">
+                <Button type="button" variant="outline" size="sm" onClick={() => setAvatarOpen(true)}>
                   {t("avatar.editButton")}
                 </Button>
                 <ButtonLink href="/settings" variant="outline" size="sm">
                   {t("profile.editProfile")}
                 </ButtonLink>
+                <Button type="button" variant="outline" size="sm" onClick={() => void handleShareStats()}>
+                  <Icon name="send" size={14} />
+                  <span>{sharedCopied ? `✓ ${t("aiExplain.copied")}` : t("profile.shareStats")}</span>
+                </Button>
               </div>
             </div>
 
-            {/* Bottom row: full-width headline KPIs */}
+            {/* Study Level / Mastery Tier Strip */}
+            <div className="rounded-panel border border-border bg-surface-2/60 px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="rounded-pill bg-accent-primary px-2.5 py-0.5 text-caption font-bold text-on-accent">
+                    {t("profile.levelBadge", { level: tier.current.level })}
+                  </span>
+                  <span className="font-display text-body font-bold text-text-primary">
+                    {t(tier.current.nameKey)}
+                  </span>
+                </div>
+                <span className="text-caption text-text-secondary">
+                  {tier.next
+                    ? t("profile.nextTierHint", {
+                        remaining: tier.remaining,
+                        nextTier: t(tier.next.nameKey),
+                      })
+                    : t("profile.maxTierReached")}
+                </span>
+              </div>
+              <ProgressBar
+                className="mt-2"
+                value={tier.pct}
+                label={t("profile.tierProgressAria")}
+                tone={tier.next ? "primary" : "success"}
+              />
+            </div>
+
+            {/* Profile Completeness Nudge */}
+            {profileIncomplete ? (
+              <div className="flex flex-col items-start justify-between gap-2.5 rounded-panel border border-warning/40 bg-warning/10 px-4 py-3 sm:flex-row sm:items-center">
+                <p className="text-meta text-text-primary">{t("profile.incompleteNudge")}</p>
+                <Link
+                  href="/settings"
+                  className="inline-flex h-8 shrink-0 items-center rounded-pill border border-warning/60 bg-surface-1 px-3 text-caption font-semibold text-warning transition hover:bg-warning/15"
+                >
+                  {t("profile.completeProfileCta")}
+                </Link>
+              </div>
+            ) : null}
+
+            {/* Headline 5-KPI Row (Streak, Accuracy, Avg Score, Readiness, Clickable Cohort Rank) */}
             <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
               <MetricCard
                 label={t("profile.streak")}
-                value={streak.data?.streak.currentStreakDays ?? 0}
-                subtitle={t("profile.streakBest", { n: streak.data?.streak.longestStreakDays ?? 0 })}
-                loading={streak.isLoading}
+                value={progress.data?.streak.currentStreakDays ?? 0}
+                subtitle={t("profile.streakBest", {
+                  n: progress.data?.streak.longestStreakDays ?? 0,
+                })}
+                loading={progress.isLoading}
                 tone="primary"
               />
               <MetricCard
@@ -378,19 +484,47 @@ export default function ProfilePage() {
                 value={readinessData ? readinessData.score : "—"}
                 subtitle="/100"
                 loading={readiness.isLoading}
-                tone={readinessData && readinessData.score !== null && readinessData.score >= 70 ? "success" : "primary"}
+                tone={
+                  readinessData && readinessData.score !== null && readinessData.score >= 70
+                    ? "success"
+                    : "primary"
+                }
               />
               {user.facultyId && user.yearId ? (
-                <RankMetricCard facultyId={user.facultyId} yearId={user.yearId} fullName={user.fullName ?? ""} />
+                <Link
+                  href="/classement"
+                  aria-label={t("profile.openLeaderboard")}
+                  className="block rounded-card transition hover:brightness-105 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                >
+                  <MetricCard
+                    label={t("nav.leaderboard")}
+                    value={cohortRank !== null ? `#${cohortRank}` : "—"}
+                    subtitle={
+                      cohortRank !== null && cohortRows.length > 0
+                        ? t("profile.cohortRankOf", { total: cohortRows.length })
+                        : t("profile.cohort")
+                    }
+                    loading={leaderboard.isLoading}
+                    tone="primary"
+                    className="h-full hover:border-accent-primary/60"
+                  />
+                </Link>
               ) : null}
             </div>
           </div>
         </section>
 
-        {/* Friends section */}
+        {/* Friends section with count badge + live search + 20s convergence */}
         <section aria-label={t("profile.friends")} className="mt-section-gap">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="font-display text-h2 font-semibold text-text-primary">{t("profile.friends")}</h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <h2 className="font-display text-h2 font-semibold text-text-primary">
+                {t("profile.friends")}
+              </h2>
+              <span className="rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-caption font-semibold tabular-nums text-text-secondary">
+                {friends.length}
+              </span>
+            </div>
             {friends.length > 0 && (
               <div className="relative">
                 <input
@@ -401,7 +535,14 @@ export default function ProfilePage() {
                   aria-label={t("profile.searchFriend")}
                   className="h-10 w-full rounded-control border border-border bg-surface-2 px-3 pr-8 text-body text-text-primary placeholder:text-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                 />
-                <svg viewBox="0 0 20 20" className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-tertiary" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+                <svg
+                  viewBox="0 0 20 20"
+                  className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-tertiary"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  aria-hidden
+                >
                   <circle cx="9" cy="9" r="6" />
                   <path d="M13.5 13.5L17 17" strokeLinecap="round" />
                 </svg>
@@ -410,7 +551,9 @@ export default function ProfilePage() {
           </div>
 
           {friendActionError ? (
-            <p role="alert" className="mt-3 text-meta text-danger">{friendActionError}</p>
+            <p role="alert" className="mt-3 text-meta text-danger">
+              {friendActionError}
+            </p>
           ) : null}
           {friendsData.isLoading ? (
             <div className="mt-3 flex flex-col gap-2" aria-busy="true">
@@ -419,7 +562,10 @@ export default function ProfilePage() {
               ))}
             </div>
           ) : friendsData.error ? (
-            <p role="alert" className="mt-3 rounded-panel border border-danger/30 bg-danger/10 px-3 py-2 text-meta text-danger">
+            <p
+              role="alert"
+              className="mt-3 rounded-panel border border-danger/30 bg-danger/10 px-3 py-2 text-meta text-danger"
+            >
               {friendsData.error}
             </p>
           ) : friends.length === 0 ? (
@@ -431,7 +577,9 @@ export default function ProfilePage() {
               />
             </div>
           ) : filteredFriends.length === 0 ? (
-            <p className="mt-3 text-meta text-text-tertiary">{t("profile.noMatchFriends", { q: friendSearch })}</p>
+            <p className="mt-3 text-meta text-text-tertiary">
+              {t("profile.noMatchFriends", { q: friendSearch })}
+            </p>
           ) : (
             <ul className="mt-3 flex flex-col gap-1">
               {filteredFriends.map((friend) => (
@@ -439,7 +587,6 @@ export default function ProfilePage() {
                   key={friend.id}
                   className="flex min-h-touch-target items-center gap-3 rounded-card border border-border bg-surface-1 px-3 py-2 shadow-card transition hover:border-border-strong hover:bg-surface-2"
                 >
-                  {/* Friend rows open the friend profile (progress view). */}
                   <Link
                     href={`/amis/${friend.id}`}
                     title={t("friends.viewProfile")}
@@ -451,7 +598,9 @@ export default function ProfilePage() {
                       photoUrl={friend.profilePhotoUrl}
                       size={32}
                     />
-                    <span className="truncate text-body font-medium text-text-primary">{friend.fullName}</span>
+                    <span className="truncate text-body font-medium text-text-primary">
+                      {friend.fullName}
+                    </span>
                   </Link>
                   <button
                     type="button"
@@ -466,14 +615,12 @@ export default function ProfilePage() {
             </ul>
           )}
 
-          {/* Find new friends: server search (id + name only) + request */}
+          {/* Find new friends: server search + request */}
           <form onSubmit={handleUserSearch} className="mt-4 rounded-card border border-border bg-surface-1 p-3">
             <label htmlFor="find-friends" className="block text-body font-medium text-text-primary">
               {t("profile.addFriend")}
             </label>
-            <p className="mt-0.5 text-meta text-text-tertiary">
-              {t("profile.findHint")}
-            </p>
+            <p className="mt-0.5 text-meta text-text-tertiary">{t("profile.findHint")}</p>
             <div className="mt-2 flex gap-2">
               <input
                 ref={findFriendsRef}
@@ -523,9 +670,13 @@ export default function ProfilePage() {
                         {result.fullName ?? "—"}
                       </p>
                       {result.relationship === "friend" ? (
-                        <span className="shrink-0 text-meta font-medium text-text-tertiary">{t("friends.alreadyFriends")}</span>
+                        <span className="shrink-0 text-meta font-medium text-text-tertiary">
+                          {t("friends.alreadyFriends")}
+                        </span>
                       ) : result.relationship === "pending_sent" ? (
-                        <span className="shrink-0 text-meta font-medium text-success">{t("profile.requestSent")}</span>
+                        <span className="shrink-0 text-meta font-medium text-success">
+                          {t("profile.requestSent")}
+                        </span>
                       ) : result.relationship === "pending_received" ? (
                         <button
                           type="button"
@@ -555,9 +706,59 @@ export default function ProfilePage() {
 
         <BadgeShelf badges={badgesData.data?.badges ?? []} loading={badgesData.isLoading} />
 
-        {/* QCM Stats */}
+        {/* De-duplicated QCM Stats with segmented Correct vs. Incorrect bar */}
         <section aria-label={t("profile.qcmStats")} className="mt-section-gap">
-          <h2 className="font-display text-h2 font-semibold text-text-primary">{t("profile.qcmStats")}</h2>
+          <h2 className="font-display text-h2 font-semibold text-text-primary">
+            {t("profile.qcmStats")}
+          </h2>
+
+          {/* Segmented Correct vs. Incorrect Ratio Card */}
+          {qcmStats.isLoading ? (
+            <LoadingSkeleton className="mt-3 h-24 w-full rounded-card" ariaLabel={t("common.loading")} />
+          ) : qcmStats.data ? (
+            <Card className="mt-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <p className="text-meta font-semibold text-text-primary">
+                  {t("profile.answeredSummary", { total: totalQcms })}
+                </p>
+                {gradedCount > 0 ? (
+                  <div className="flex items-center gap-3 text-caption font-semibold tabular-nums">
+                    <span className="text-success">
+                      ✓ {t("suivi.qcmCorrectCount", { count: qcmCorrect, pct: overallAccuracy ?? 0 })}
+                    </span>
+                    <span className="text-danger">
+                      ✕{" "}
+                      {t("suivi.qcmIncorrectCount", {
+                        count: qcmIncorrect,
+                        pct: 100 - (overallAccuracy ?? 0),
+                      })}
+                    </span>
+                  </div>
+                ) : (
+                  <span className="text-caption text-text-tertiary">{t("profile.noGradedYet")}</span>
+                )}
+              </div>
+              <div
+                className="mt-2.5 flex h-2.5 w-full overflow-hidden rounded-pill bg-surface-3"
+                role="img"
+                aria-label={t("suivi.qcmRatioAria", { correct: qcmCorrect, incorrect: qcmIncorrect })}
+              >
+                {gradedCount > 0 ? (
+                  <>
+                    <div
+                      className="h-full bg-success transition-[width] duration-300"
+                      style={{ width: `${overallAccuracy ?? 0}%` }}
+                    />
+                    <div
+                      className="h-full bg-danger transition-[width] duration-300"
+                      style={{ width: `${100 - (overallAccuracy ?? 0)}%` }}
+                    />
+                  </>
+                ) : null}
+              </div>
+            </Card>
+          ) : null}
+
           <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-3">
             <MetricCard
               label={t("suivi.sessionsDone")}
@@ -597,18 +798,14 @@ export default function ProfilePage() {
             />
             <MetricCard
               label={t("profile.coverage")}
-              value={
-                readinessData
-                  ? `${readinessData.components.curriculumCoverage}%`
-                  : "—"
-              }
+              value={curriculumCoverage !== undefined ? `${curriculumCoverage}%` : "—"}
               subtitle={t("profile.lessonsViewed")}
               loading={readiness.isLoading}
               tone="library"
             />
             <MetricCard
               label={t("profile.recordStreak")}
-              value={qcmStats.data?.streakRecord ?? 0}
+              value={qcmStats.data?.streakRecord ?? progress.data?.streak.longestStreakDays ?? 0}
               subtitle={t("profile.streakDays")}
               loading={qcmStats.isLoading}
               tone="success"
