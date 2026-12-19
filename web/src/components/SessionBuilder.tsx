@@ -115,6 +115,55 @@ const ORDER_OPTIONS: { value: ResultSort; labelKey: I18nKey }[] = [
   { value: "by_course", labelKey: "rb.orderCourse" },
 ];
 
+interface QuickPreset {
+  id: "express" | "standard" | "intensif" | "mock";
+  labelKey: I18nKey;
+  descKey: I18nKey;
+  size: number;
+  mode: "practice" | "exam";
+  timeLimitSeconds: number | null;
+  resultSort: ResultSort;
+}
+
+const QUICK_PRESETS: readonly QuickPreset[] = [
+  {
+    id: "express",
+    labelKey: "rb.presetExpress",
+    descKey: "rb.presetExpressDesc",
+    size: 10,
+    mode: "practice",
+    timeLimitSeconds: null,
+    resultSort: "random",
+  },
+  {
+    id: "standard",
+    labelKey: "rb.presetStandard",
+    descKey: "rb.presetStandardDesc",
+    size: 20,
+    mode: "practice",
+    timeLimitSeconds: null,
+    resultSort: "random",
+  },
+  {
+    id: "intensif",
+    labelKey: "rb.presetIntensif",
+    descKey: "rb.presetIntensifDesc",
+    size: 40,
+    mode: "practice",
+    timeLimitSeconds: null,
+    resultSort: "random",
+  },
+  {
+    id: "mock",
+    labelKey: "rb.presetMock",
+    descKey: "rb.presetMockDesc",
+    size: 60,
+    mode: "exam",
+    timeLimitSeconds: 60 * 60,
+    resultSort: "random",
+  },
+];
+
 function toggle<T>(list: T[], value: T): T[] {
   return list.includes(value) ? list.filter((entry) => entry !== value) : [...list, value];
 }
@@ -637,15 +686,112 @@ export function SessionBuilder({
           (n) => examYears.length === n && availableYears.slice(0, n).every((year) => examYears.includes(year))
         ) ?? null;
 
-  // Active advanced-filter count badge
+  // Active advanced-filter count badge (only counts options inside the collapsible accordion)
   const advancedBadgeCount =
-    (!isResidanat ? sittingFaculties.length + (examYears.length > 0 ? 1 : 0) : 0) +
+    (!isResidanat && !effectiveLockedSittingFaculty ? sittingFaculties.length : 0) +
+    (!isResidanat && examYears.length > 0 ? 1 : 0) +
     (isResidanat && resSubMode === "specialty"
-      ? (facultyIds.length > 0 ? 1 : 0) + (examYears.length > 0 ? 1 : 0) + (periods.length > 0 ? 1 : 0)
+      ? (!effectiveLockedFacultyId && facultyIds.length > 0 ? 1 : 0) +
+        (examYears.length > 0 ? 1 : 0) +
+        (periods.length > 0 ? 1 : 0)
       : 0) +
-    (questionTypes.length !== 2 || !questionTypes.includes("QCS") || !questionTypes.includes("QCM") ? 1 : 0) +
-    (mode === "exam" ? 1 : 0) +
-    (resultSort !== "random" ? 1 : 0);
+    (resultSort !== "random" ? 1 : 0) +
+    (nameTouched && name.trim().length > 0 ? 1 : 0) +
+    (!showStats ? 1 : 0);
+
+  const isCountRefreshing = counts.isLoading || debouncedQuery !== rawCountsQuery;
+
+  // Removable active scope filter pills for the summary strip
+  const activeFilterPills = useMemo(() => {
+    const pills: Array<{ key: string; label: string; onRemove: () => void }> = [];
+    if (isResidanat && !effectiveLockedFacultyId) {
+      for (const fid of facultyIds) {
+        const fac = facultyById.get(fid);
+        const label = fac ? (fac.slug === "medicine" ? t("rb.facultyOther") : facultyShortName(fac.name)) : fid;
+        pills.push({
+          key: `fac:${fid}`,
+          label,
+          onRemove: () => setFacultyIds((prev) => prev.filter((id) => id !== fid)),
+        });
+      }
+    }
+    if (!isResidanat && !effectiveLockedSittingFaculty) {
+      for (const sf of sittingFaculties) {
+        pills.push({
+          key: `sf:${sf}`,
+          label: sf === UNSPECIFIED_SITTING_FACULTY ? t("rb.facultyUnspecified") : sf,
+          onRemove: () => setSittingFaculties((prev) => prev.filter((x) => x !== sf)),
+        });
+      }
+    }
+    for (const yr of examYears) {
+      pills.push({
+        key: `yr:${yr}`,
+        label: String(yr),
+        onRemove: () => setExamYears((prev) => prev.filter((y) => y !== yr)),
+      });
+    }
+    if (isResidanat) {
+      for (const period of periods) {
+        pills.push({
+          key: `per:${period}`,
+          label: period,
+          onRemove: () => setPeriods((prev) => prev.filter((p) => p !== period)),
+        });
+      }
+    }
+    for (const cat of categories) {
+      pills.push({
+        key: `cat:${cat}`,
+        label: cat,
+        onRemove: () => setCategories((prev) => prev.filter((c) => c !== cat)),
+      });
+    }
+    for (const sub of subcategories) {
+      pills.push({
+        key: `sub:${sub}`,
+        label: sub,
+        onRemove: () => setSubcategories((prev) => prev.filter((s) => s !== sub)),
+      });
+    }
+    return pills;
+  }, [
+    isResidanat,
+    effectiveLockedFacultyId,
+    effectiveLockedSittingFaculty,
+    facultyIds,
+    facultyById,
+    sittingFaculties,
+    examYears,
+    periods,
+    categories,
+    subcategories,
+    t,
+  ]);
+
+  function applyQuickPreset(preset: QuickPreset) {
+    sizeTouched.current = true;
+    setSizeDraft(null);
+    setMode(preset.mode);
+    setSize(Math.min(preset.size, effectiveMax));
+    setTimeLimitSeconds(preset.timeLimitSeconds);
+    setResultSort(preset.resultSort);
+  }
+
+  function isQuickPresetActive(preset: QuickPreset): boolean {
+    const targetSize = Math.min(preset.size, effectiveMax, total ?? effectiveMax);
+    return (
+      mode === preset.mode &&
+      resultSort === preset.resultSort &&
+      effectiveSize === Math.max(1, targetSize) &&
+      (preset.mode === "exam" ? timeLimitSeconds === preset.timeLimitSeconds : true)
+    );
+  }
+
+  const estimatedMinutes =
+    mode === "exam" && timeLimitSeconds !== null
+      ? Math.max(1, Math.round(timeLimitSeconds / 60))
+      : Math.max(1, Math.round((effectiveSize * 45) / 60));
 
   const config: SessionConfig = {
     mode,
@@ -669,6 +815,7 @@ export function SessionBuilder({
   const canStart =
     !isStarting &&
     !isLockedCustomBuilder &&
+    !isCountRefreshing &&
     questionTypes.length > 0 &&
     (total ?? 0) > 0 &&
     (isUnlimited || maxAllowed > 0);
@@ -696,41 +843,55 @@ export function SessionBuilder({
         disabled={isStarting}
       />
       <div className="mt-3 grid max-h-80 grid-cols-1 gap-2 overflow-y-auto sm:grid-cols-2">
-        {specialtyChips.map((entry) => {
-          const selected = categories.includes(entry.category);
-          const blockedByFreeMulti = !isUnlimited && !selected && categories.length >= 1;
-          return (
-            <button
-              key={entry.category}
+        {specialtyChips.length === 0 && specialtySearch.trim().length > 0 ? (
+          <div className="col-span-full flex flex-col items-center justify-center gap-2 rounded-panel border border-border bg-surface-2/60 px-4 py-6 text-center">
+            <p className="text-meta text-text-secondary">{t("rb.noSearchResults")}</p>
+            <Button
               type="button"
-              aria-pressed={selected}
-              onClick={() => {
-                if (blockedByFreeMulti) return;
-                setCategories(toggle(categories, entry.category));
-              }}
-              disabled={isStarting || blockedByFreeMulti}
-              className={cx(
-                "flex min-h-touch-target items-center justify-between gap-2 rounded-control border px-3 py-2 text-left text-body transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
-                selected
-                  ? "border-accent-qcm bg-accent-qcm text-white"
-                  : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
-              )}
+              variant="outline"
+              size="sm"
+              onClick={() => setSpecialtySearch("")}
             >
-              <span className="truncate font-medium">
-                {blockedByFreeMulti ? "🔒 " : ""}
-                {entry.category}
-              </span>
-              <span
+              {t("rb.clearSearch")}
+            </Button>
+          </div>
+        ) : (
+          specialtyChips.map((entry) => {
+            const selected = categories.includes(entry.category);
+            const blockedByFreeMulti = !isUnlimited && !selected && categories.length >= 1;
+            return (
+              <button
+                key={entry.category}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => {
+                  if (blockedByFreeMulti) return;
+                  setCategories(toggle(categories, entry.category));
+                }}
+                disabled={isStarting || blockedByFreeMulti}
                 className={cx(
-                  "shrink-0 rounded-pill px-2 py-0.5 text-meta font-semibold tabular-nums",
-                  selected ? "bg-white/20 text-white" : "bg-surface-3 text-text-secondary"
+                  "flex min-h-touch-target items-center justify-between gap-2 rounded-control border px-3 py-2 text-left text-body transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
+                  selected
+                    ? "border-accent-qcm bg-accent-qcm text-white"
+                    : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
                 )}
               >
-                {entry.count.toLocaleString()}
-              </span>
-            </button>
-          );
-        })}
+                <span className="truncate font-medium">
+                  {blockedByFreeMulti ? "🔒 " : ""}
+                  {entry.category}
+                </span>
+                <span
+                  className={cx(
+                    "shrink-0 rounded-pill px-2 py-0.5 text-meta font-semibold tabular-nums",
+                    selected ? "bg-white/20 text-white" : "bg-surface-3 text-text-secondary"
+                  )}
+                >
+                  {entry.count.toLocaleString()}
+                </span>
+              </button>
+            );
+          })
+        )}
       </div>
       {!isUnlimited ? (
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-input border border-border bg-surface-2 px-3 py-2 text-caption text-text-secondary">
@@ -782,34 +943,48 @@ export function SessionBuilder({
           disabled={isStarting}
         />
         <div className="mt-3 flex max-h-72 flex-col gap-1.5 overflow-y-auto">
-          {topicChips.map((entry) => {
-            const checked = subcategories.includes(entry.subcategory);
-            return (
-              <label
-                key={entry.subcategory}
-                className={cx(
-                  "flex min-h-touch-target cursor-pointer items-center justify-between gap-2 rounded-control border px-3 py-2 text-body transition",
-                  checked
-                    ? "border-accent-qcm bg-accent-qcm/10 text-text-primary"
-                    : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
-                )}
+          {topicChips.length === 0 && topicSearch.trim().length > 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 rounded-panel border border-border bg-surface-2/60 px-4 py-5 text-center">
+              <p className="text-meta text-text-secondary">{t("rb.noSearchResults")}</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setTopicSearch("")}
               >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => setSubcategories(toggle(subcategories, entry.subcategory))}
-                    disabled={isStarting}
-                    className="h-4 w-4 shrink-0 accent-accent-qcm"
-                  />
-                  <span className="truncate">{entry.subcategory}</span>
-                </span>
-                <span className="shrink-0 rounded-pill bg-surface-3 px-2 py-0.5 text-meta font-semibold tabular-nums text-text-secondary">
-                  {entry.count}
-                </span>
-              </label>
-            );
-          })}
+                {t("rb.clearSearch")}
+              </Button>
+            </div>
+          ) : (
+            topicChips.map((entry) => {
+              const checked = subcategories.includes(entry.subcategory);
+              return (
+                <label
+                  key={entry.subcategory}
+                  className={cx(
+                    "flex min-h-touch-target cursor-pointer items-center justify-between gap-2 rounded-control border px-3 py-2 text-body transition",
+                    checked
+                      ? "border-accent-qcm bg-accent-qcm/10 text-text-primary"
+                      : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => setSubcategories(toggle(subcategories, entry.subcategory))}
+                      disabled={isStarting}
+                      className="h-4 w-4 shrink-0 accent-accent-qcm"
+                    />
+                    <span className="truncate">{entry.subcategory}</span>
+                  </span>
+                  <span className="shrink-0 rounded-pill bg-surface-3 px-2 py-0.5 text-meta font-semibold tabular-nums text-text-secondary">
+                    {entry.count}
+                  </span>
+                </label>
+              );
+            })
+          )}
         </div>
       </Step>
     ) : null;
@@ -975,6 +1150,65 @@ export function SessionBuilder({
         </section>
       ) : (
       <>
+      {/* 1-Tap Quick Presets Strip */}
+      <div
+        role="group"
+        aria-label={t("rb.presetsAria")}
+        className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1"
+      >
+        {QUICK_PRESETS.map((preset) => {
+          const active = isQuickPresetActive(preset);
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              aria-pressed={active}
+              disabled={isStarting || (!isUnlimited && maxAllowed === 0)}
+              onClick={() => applyQuickPreset(preset)}
+              className={cx(
+                "flex min-h-touch-target shrink-0 flex-col items-start justify-center rounded-panel border px-3.5 py-2 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
+                active
+                  ? "border-accent-qcm bg-accent-qcm/15 text-text-primary shadow-card"
+                  : "border-border bg-surface-1 text-text-secondary hover:border-border-strong hover:bg-surface-2 hover:text-text-primary"
+              )}
+            >
+              <span className="text-meta font-semibold text-text-primary">{t(preset.labelKey)}</span>
+              <span className="text-caption text-text-tertiary">{t(preset.descKey)}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Active Filters Summary Strip */}
+      {activeFilterPills.length > 0 ? (
+        <div
+          aria-label={t("rb.activeFiltersAria")}
+          className="flex flex-wrap items-center gap-1.5 rounded-panel border border-border bg-surface-1 px-3 py-2"
+        >
+          {activeFilterPills.map((pill) => (
+            <button
+              key={pill.key}
+              type="button"
+              disabled={isStarting}
+              onClick={pill.onRemove}
+              aria-label={t("rb.removeFilterAria", { label: pill.label })}
+              className="inline-flex h-7 max-w-[14rem] items-center gap-1.5 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-2.5 text-caption font-medium text-accent-soft transition hover:bg-accent-qcm/20"
+            >
+              <span className="truncate">{pill.label}</span>
+              <span aria-hidden className="text-text-tertiary">×</span>
+            </button>
+          ))}
+          <button
+            type="button"
+            disabled={isStarting}
+            onClick={resetScopeFilters}
+            className="ml-auto text-caption font-semibold text-text-secondary underline underline-offset-2 transition hover:text-text-primary"
+          >
+            {t("rb.clearAllFilters")}
+          </button>
+        </div>
+      ) : null}
+
       {/* TAB 1: EXTERNAT */}
       {!isResidanat ? (
         <>
@@ -1033,39 +1267,49 @@ export function SessionBuilder({
           </div>
 
           {resSubMode === "annale" ? (
-            <>
-              <Step
-                index={1}
-                title={t("rb.stepFaculty")}
-                done={facultyIds.length > 0}
-                hint={facultyIds.length > 0 ? facultyLabel : t("rb.facultyMultiHint")}
-              >
-                {residanatFacultyBlock}
-                {faculties.error ? (
-                  <ErrorState className="mt-2" message={t("builder.facultiesError")} onRetry={faculties.refetch} />
-                ) : null}
-              </Step>
+            (() => {
+              let stepNum = 1;
+              const facultyStep = stepNum++;
+              const yearStep = yearChips.length > 0 ? stepNum++ : 0;
+              const periodStep = periodChips.length > 0 ? stepNum++ : 0;
+              const modStep = stepNum++;
+              const topStep = stepNum++;
+              return (
+                <>
+                  <Step
+                    index={facultyStep}
+                    title={t("rb.stepFaculty")}
+                    done={facultyIds.length > 0}
+                    hint={facultyIds.length > 0 ? facultyLabel : t("rb.facultyMultiHint")}
+                  >
+                    {residanatFacultyBlock}
+                    {faculties.error ? (
+                      <ErrorState className="mt-2" message={t("builder.facultiesError")} onRetry={faculties.refetch} />
+                    ) : null}
+                  </Step>
 
-              {yearChips.length > 0 ? (
-                <Step
-                  index={2}
-                  title={t("rb.stepYears")}
-                  done={examYears.length > 0}
-                  hint={examYears.length > 0 ? yearsLabel(examYears) : t("rb.noYear")}
-                >
-                  {examYearBlock}
-                </Step>
-              ) : null}
+                  {yearChips.length > 0 ? (
+                    <Step
+                      index={yearStep}
+                      title={t("rb.stepYears")}
+                      done={examYears.length > 0}
+                      hint={examYears.length > 0 ? yearsLabel(examYears) : t("rb.noYear")}
+                    >
+                      {examYearBlock}
+                    </Step>
+                  ) : null}
 
-              {periodChips.length > 0 ? (
-                <Step index={3} title={t("rb.stepPaper")} done={periods.length > 0}>
-                  {periodBlock}
-                </Step>
-              ) : null}
+                  {periodChips.length > 0 ? (
+                    <Step index={periodStep} title={t("rb.stepPaper")} done={periods.length > 0}>
+                      {periodBlock}
+                    </Step>
+                  ) : null}
 
-              {moduleSection(4)}
-              {topicSection(5)}
-            </>
+                  {moduleSection(modStep)}
+                  {topicSection(topStep)}
+                </>
+              );
+            })()
           ) : (
             <>
               {moduleSection(1)}
@@ -1101,7 +1345,154 @@ export function SessionBuilder({
         </div>
       </section>
 
-      {/* COLLAPSIBLE ADVANCED FILTERS & SETTINGS ACCORDION */}
+      {/* ALWAYS-VISIBLE SESSION SETTINGS CARD (Mode, Count & Exam Timer) */}
+      <section className="flex flex-col gap-5 rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
+        <h2 className="text-meta font-semibold uppercase tracking-wide text-text-secondary">
+          {t("rb.sessionSettingsTitle")}
+        </h2>
+
+        {/* Study mode */}
+        <fieldset>
+          <legend className="mb-2 text-meta font-medium text-text-secondary">{t("rb.mode")}</legend>
+          <div className="grid grid-cols-2 gap-2">
+            {(["practice", "exam"] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={mode === value}
+                onClick={() => setMode(value)}
+                disabled={isStarting}
+                className={cx(
+                  "flex min-h-touch-target flex-col items-start gap-1 rounded-control border px-3 py-2.5 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
+                  mode === value
+                    ? "border-accent-qcm bg-accent-qcm/15 text-text-primary"
+                    : "border-border bg-surface-2 text-text-secondary hover:bg-surface-3"
+                )}
+              >
+                <span className="inline-flex items-center gap-2 text-body font-semibold">
+                  <Icon name={value === "practice" ? "qcm" : "simulations"} size={18} />
+                  {t(value === "practice" ? "rb.practice" : "rb.exam")}
+                </span>
+                <span className="text-caption">{t(value === "practice" ? "rb.practiceDesc" : "rb.examDesc")}</span>
+              </button>
+            ))}
+          </div>
+          {mode === "exam" ? (
+            <p className="mt-2 rounded-panel border border-border bg-surface-2 px-3 py-2 text-meta text-text-secondary">
+              {t("builder.examTrust")}
+            </p>
+          ) : null}
+        </fieldset>
+
+        {/* Question count */}
+        <fieldset>
+          <legend className="mb-2 text-meta font-medium text-text-secondary">{t("rb.count")}</legend>
+          <div className="flex flex-wrap items-center gap-2">
+            {SIZE_PRESETS.map((preset) => (
+              <Chip
+                key={preset}
+                selected={sizeDraft === null && effectiveSize === preset}
+                onClick={() => {
+                  sizeTouched.current = true;
+                  setSizeDraft(null);
+                  setSize(preset);
+                }}
+                disabled={isStarting || (total !== undefined && preset > total) || (!isUnlimited && preset > maxAllowed)}
+              >
+                {preset}
+              </Chip>
+            ))}
+            {total !== undefined && total > 0 ? (
+              <Chip
+                selected={sizeDraft === null && effectiveSize === Math.min(total, effectiveMax)}
+                onClick={() => {
+                  sizeTouched.current = true;
+                  setSizeDraft(null);
+                  setSize(Math.min(total, effectiveMax));
+                }}
+                disabled={isStarting || (!isUnlimited && maxAllowed === 0)}
+              >
+                {t("rb.countAll", { count: Math.min(total, effectiveMax) })}
+              </Chip>
+            ) : null}
+            <label
+              htmlFor="builder-size"
+              className={cx(
+                "inline-flex min-h-touch-target items-center gap-2 rounded-pill border px-3 text-body transition focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring",
+                sizeDraft !== null || !isPresetSize
+                  ? "border-accent-qcm bg-accent-qcm text-white"
+                  : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+              )}
+            >
+              <span>{t("rb.countCustom")}</span>
+              <input
+                id="builder-size"
+                inputMode="numeric"
+                autoComplete="off"
+                value={sizeDraft ?? (isPresetSize ? "" : String(effectiveSize))}
+                placeholder="…"
+                onKeyDown={(event) => {
+                  if (sizeDraft !== null || event.ctrlKey || event.metaKey || event.altKey) return;
+                  if (/^\d$/.test(event.key)) {
+                    event.preventDefault();
+                    sizeTouched.current = true;
+                    setSizeDraft(event.key);
+                    const next = Number(event.key);
+                    if (next > 0) setSize(Math.min(next, effectiveMax));
+                  } else if (event.key === "Backspace" || event.key === "Delete") {
+                    event.preventDefault();
+                    sizeTouched.current = true;
+                    setSizeDraft("");
+                  }
+                }}
+                onPaste={(event) => {
+                  event.preventDefault();
+                  sizeTouched.current = true;
+                  const digits = event.clipboardData.getData("text").replace(/\D/g, "").replace(/^0+(?=\d)/, "").slice(0, 4);
+                  setSizeDraft(digits);
+                  const next = Number(digits);
+                  if (digits !== "" && next > 0) setSize(Math.min(next, effectiveMax));
+                }}
+                onChange={(event) => {
+                  sizeTouched.current = true;
+                  const digits =
+                    sizeDraft === null
+                      ? digitsReplacing(isPresetSize ? "" : String(effectiveSize), event.target.value)
+                      : event.target.value.replace(/\D/g, "").replace(/^0+(?=\d)/, "").slice(0, 4);
+                  setSizeDraft(digits);
+                  const next = Number(digits);
+                  if (digits !== "" && next > 0) setSize(Math.min(next, effectiveMax));
+                }}
+                onBlur={() => setSizeDraft(null)}
+                disabled={isStarting || (!isUnlimited && maxAllowed === 0)}
+                className="w-14 bg-transparent text-center tabular-nums text-inherit outline-none placeholder:text-current/60"
+              />
+            </label>
+          </div>
+        </fieldset>
+
+        {/* Exam timer (when exam mode is selected) */}
+        {mode === "exam" ? (
+          <Select
+            id="builder-timer"
+            label={t("builder.timerLabel")}
+            value={timeLimitSeconds === null ? "" : String(Math.round(timeLimitSeconds / 60))}
+            onChange={(event) => {
+              const raw = event.target.value;
+              setTimeLimitSeconds(raw === "" ? null : Number(raw) * 60);
+            }}
+            disabled={isStarting}
+          >
+            {TIME_LIMIT_VALUES_MINUTES.map((minutes) => (
+              <option key={String(minutes)} value={minutes === null ? "" : String(minutes)}>
+                {minutes === null ? t("builder.timerNone") : t("builder.timerMinutes", { n: minutes })}
+              </option>
+            ))}
+          </Select>
+        ) : null}
+      </section>
+
+      {/* COLLAPSIBLE ADVANCED FILTERS ACCORDION (optional refinements only) */}
       <section className="rounded-card border border-border bg-surface-1 shadow-card">
         <button
           type="button"
@@ -1205,147 +1596,6 @@ export function SessionBuilder({
               </fieldset>
             ) : null}
 
-            {/* Question types */}
-            <fieldset>
-              <legend className="mb-2 text-meta font-medium text-text-secondary">{t("rb.types")}</legend>
-              <div className="flex flex-wrap gap-2">
-                {TYPE_OPTIONS.filter((opt) => opt.value !== "QROC" || hasQrocInBank).map((opt) => (
-                  <Chip
-                    key={opt.value}
-                    selected={questionTypes.includes(opt.value)}
-                    count={data?.byType ? (typeCountMap.get(opt.value) ?? 0) : undefined}
-                    onClick={() => {
-                      const next = toggle(questionTypes, opt.value);
-                      if (next.length > 0) setQuestionTypes(next);
-                    }}
-                    disabled={isStarting}
-                  >
-                    {t(opt.labelKey)}
-                  </Chip>
-                ))}
-              </div>
-            </fieldset>
-
-            {/* Study mode */}
-            <fieldset>
-              <legend className="mb-2 text-meta font-medium text-text-secondary">{t("rb.mode")}</legend>
-              <div className="grid grid-cols-2 gap-2">
-                {(["practice", "exam"] as const).map((value) => (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={mode === value}
-                    onClick={() => setMode(value)}
-                    disabled={isStarting}
-                    className={cx(
-                      "flex min-h-touch-target flex-col items-start gap-1 rounded-control border px-3 py-2.5 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
-                      mode === value
-                        ? "border-accent-qcm bg-accent-qcm/15 text-text-primary"
-                        : "border-border bg-surface-2 text-text-secondary hover:bg-surface-3"
-                    )}
-                  >
-                    <span className="inline-flex items-center gap-2 text-body font-semibold">
-                      <Icon name={value === "practice" ? "qcm" : "simulations"} size={18} />
-                      {t(value === "practice" ? "rb.practice" : "rb.exam")}
-                    </span>
-                    <span className="text-caption">{t(value === "practice" ? "rb.practiceDesc" : "rb.examDesc")}</span>
-                  </button>
-                ))}
-              </div>
-              {mode === "exam" ? (
-                <p className="mt-2 rounded-panel border border-border bg-surface-2 px-3 py-2 text-meta text-text-secondary">
-                  {t("builder.examTrust")}
-                </p>
-              ) : null}
-            </fieldset>
-
-            {/* Question count */}
-            <fieldset>
-              <legend className="mb-2 text-meta font-medium text-text-secondary">{t("rb.count")}</legend>
-              <div className="flex flex-wrap items-center gap-2">
-                {SIZE_PRESETS.map((preset) => (
-                  <Chip
-                    key={preset}
-                    selected={sizeDraft === null && effectiveSize === preset}
-                    onClick={() => {
-                      sizeTouched.current = true;
-                      setSizeDraft(null);
-                      setSize(preset);
-                    }}
-                    disabled={isStarting || (total !== undefined && preset > total) || (!isUnlimited && preset > maxAllowed)}
-                  >
-                    {preset}
-                  </Chip>
-                ))}
-                {total !== undefined && total > 0 ? (
-                  <Chip
-                    selected={sizeDraft === null && effectiveSize === Math.min(total, effectiveMax)}
-                    onClick={() => {
-                      sizeTouched.current = true;
-                      setSizeDraft(null);
-                      setSize(Math.min(total, effectiveMax));
-                    }}
-                    disabled={isStarting || (!isUnlimited && maxAllowed === 0)}
-                  >
-                    {t("rb.countAll", { count: Math.min(total, effectiveMax) })}
-                  </Chip>
-                ) : null}
-                <label
-                  htmlFor="builder-size"
-                  className={cx(
-                    "inline-flex min-h-touch-target items-center gap-2 rounded-pill border px-3 text-body transition focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring",
-                    sizeDraft !== null || !isPresetSize
-                      ? "border-accent-qcm bg-accent-qcm text-white"
-                      : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
-                  )}
-                >
-                  <span>{t("rb.countCustom")}</span>
-                  <input
-                    id="builder-size"
-                    inputMode="numeric"
-                    autoComplete="off"
-                    value={sizeDraft ?? (isPresetSize ? "" : String(effectiveSize))}
-                    placeholder="…"
-                    onKeyDown={(event) => {
-                      if (sizeDraft !== null || event.ctrlKey || event.metaKey || event.altKey) return;
-                      if (/^\d$/.test(event.key)) {
-                        event.preventDefault();
-                        sizeTouched.current = true;
-                        setSizeDraft(event.key);
-                        const next = Number(event.key);
-                        if (next > 0) setSize(Math.min(next, effectiveMax));
-                      } else if (event.key === "Backspace" || event.key === "Delete") {
-                        event.preventDefault();
-                        sizeTouched.current = true;
-                        setSizeDraft("");
-                      }
-                    }}
-                    onPaste={(event) => {
-                      event.preventDefault();
-                      sizeTouched.current = true;
-                      const digits = event.clipboardData.getData("text").replace(/\D/g, "").replace(/^0+(?=\d)/, "").slice(0, 4);
-                      setSizeDraft(digits);
-                      const next = Number(digits);
-                      if (digits !== "" && next > 0) setSize(Math.min(next, effectiveMax));
-                    }}
-                    onChange={(event) => {
-                      sizeTouched.current = true;
-                      const digits =
-                        sizeDraft === null
-                          ? digitsReplacing(isPresetSize ? "" : String(effectiveSize), event.target.value)
-                          : event.target.value.replace(/\D/g, "").replace(/^0+(?=\d)/, "").slice(0, 4);
-                      setSizeDraft(digits);
-                      const next = Number(digits);
-                      if (digits !== "" && next > 0) setSize(Math.min(next, effectiveMax));
-                    }}
-                    onBlur={() => setSizeDraft(null)}
-                    disabled={isStarting || (!isUnlimited && maxAllowed === 0)}
-                    className="w-14 bg-transparent text-center tabular-nums text-inherit outline-none placeholder:text-current/60"
-                  />
-                </label>
-              </div>
-            </fieldset>
-
             {/* Sort order */}
             <fieldset>
               <legend className="mb-2 text-meta font-medium text-text-secondary">{t("rb.order")}</legend>
@@ -1362,26 +1612,6 @@ export function SessionBuilder({
                 ))}
               </div>
             </fieldset>
-
-            {/* Timer (exam mode) */}
-            {mode === "exam" ? (
-              <Select
-                id="builder-timer"
-                label={t("builder.timerLabel")}
-                value={timeLimitSeconds === null ? "" : String(Math.round(timeLimitSeconds / 60))}
-                onChange={(event) => {
-                  const raw = event.target.value;
-                  setTimeLimitSeconds(raw === "" ? null : Number(raw) * 60);
-                }}
-                disabled={isStarting}
-              >
-                {TIME_LIMIT_VALUES_MINUTES.map((minutes) => (
-                  <option key={String(minutes)} value={minutes === null ? "" : String(minutes)}>
-                    {minutes === null ? t("builder.timerNone") : t("builder.timerMinutes", { n: minutes })}
-                  </option>
-                ))}
-              </Select>
-            ) : null}
 
             {/* Quiz name */}
             <Input
@@ -1426,12 +1656,27 @@ export function SessionBuilder({
       <div className="sticky bottom-2 z-20 rounded-card-lg border border-border-strong bg-surface-1/95 p-3 shadow-card backdrop-blur-md">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <p className="truncate text-body font-semibold text-text-primary tabular-nums">
-              {counts.isLoading && total === undefined
-                ? t("rb.availableCountLoading")
-                : t("rb.availableCount", { count: formattedTotal })}
-            </p>
-            <p className="truncate text-caption text-text-secondary">{autoName}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="truncate text-body font-semibold text-text-primary tabular-nums">
+                {counts.isLoading && total === undefined
+                  ? t("rb.availableCountLoading")
+                  : t("rb.availableCount", { count: formattedTotal })}
+              </p>
+              {isCountRefreshing ? (
+                <span className="inline-flex items-center gap-1 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-2 py-0.5 text-[11px] font-medium text-accent-soft">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent-qcm" aria-hidden />
+                  {t("rb.updatingCount")}
+                </span>
+              ) : (total ?? 0) > 0 ? (
+                <span className="rounded-pill border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-text-secondary">
+                  ⏱{" "}
+                  {mode === "exam" && timeLimitSeconds !== null
+                    ? t("rb.timedDuration", { min: estimatedMinutes })
+                    : t("rb.estimatedDuration", { min: estimatedMinutes })}
+                </span>
+              ) : null}
+            </div>
+            <p className="truncate text-caption text-text-secondary">{sessionName}</p>
           </div>
           <Button
             type="submit"
