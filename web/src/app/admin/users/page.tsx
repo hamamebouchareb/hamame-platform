@@ -5,16 +5,19 @@ import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
 import { useApiResource } from "@/lib/useApiResource";
+import { apiFetch, ApiError } from "@/lib/api";
 import { cx } from "@/lib/cx";
 import {
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
   ErrorState,
   Input,
   LoadingSkeleton,
   PageShell,
   PaginationControls,
+  useToast,
 } from "@/components";
 
 interface AdminUserRow {
@@ -27,23 +30,37 @@ interface AdminUserRow {
   role: string;
   roles: string[];
   plan: string | null;
-  points: number;
   facultyName: string | null;
   yearLabel: string | null;
   emailVerifiedAt: string | null;
   lastActiveAt: string | null;
   createdAt: string;
+  sessionsLast24h: number;
+  isSuspicious: boolean;
+}
+
+interface AdminUsersSummary {
+  totalActive: number;
+  verifiedCount: number;
+  premiumCount: number;
+  activeLast7d: number;
+  suspiciousCount: number;
 }
 
 interface AdminUsersResponse {
   total: number;
+  filteredTotal: number;
+  summary: AdminUsersSummary;
   users: AdminUserRow[];
-  pagination?: { page: number; limit: number; total: number; totalPages: number };
+  pagination: { page: number; limit: number; total: number; totalPages: number };
 }
 
-const USERS_PAGE_SIZE = 50;
+type StatusFilter = "all" | "active" | "unverified" | "suspended" | "deleted";
+type PlanFilter = "all" | "premium" | "free";
 
-function formatSignupDate(iso: string, lang: UiLanguage): string {
+const USERS_PAGE_SIZE = 30;
+
+function formatDateTime(iso: string, lang: UiLanguage): string {
   return new Date(iso).toLocaleString(localeFor(lang), {
     dateStyle: "medium",
     timeStyle: "short",
@@ -66,9 +83,20 @@ function statusBadgeClass(status: string): string {
   return "border-danger/40 bg-danger/10 text-danger";
 }
 
+function pillClass(active: boolean, tone: "default" | "danger" = "default"): string {
+  if (active && tone === "danger") {
+    return "border-danger bg-danger/15 text-danger";
+  }
+  if (active) {
+    return "border-accent-primary bg-accent-primary/15 text-accent-soft";
+  }
+  return "border-border bg-surface-2 text-text-secondary hover:border-border-strong hover:text-text-primary";
+}
+
 export default function AdminUsersPage() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { lang, t } = useLanguage();
+  const toast = useToast();
 
   const isAdmin = Boolean(
     user?.roles?.some((r) => r === "admin" || r === "super_admin")
@@ -76,7 +104,14 @@ export default function AdminUsersPage() {
 
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [suspiciousOnly, setSuspiciousOnly] = useState(false);
+  const [planFilter, setPlanFilter] = useState<PlanFilter>("all");
   const [page, setPage] = useState(1);
+
+  const [busyUserId, setBusyUserId] = useState<string | null>(null);
+  const [suspendTarget, setSuspendTarget] = useState<AdminUserRow | null>(null);
+  const [suspendError, setSuspendError] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -85,12 +120,19 @@ export default function AdminUsersPage() {
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
-  const query = new URLSearchParams({ page: String(page), limit: String(USERS_PAGE_SIZE) });
+  const query = new URLSearchParams({
+    page: String(page),
+    limit: String(USERS_PAGE_SIZE),
+    status: statusFilter,
+    plan: planFilter,
+  });
   if (debouncedSearch) query.set("search", debouncedSearch);
+  if (suspiciousOnly) query.set("suspicious", "1");
   const endpoint = isAdmin ? `/admin/users?${query.toString()}` : null;
 
   const usersRes = useApiResource<AdminUsersResponse>(endpoint);
-  const total = usersRes.data?.total ?? 0;
+  const filteredTotal = usersRes.data?.filteredTotal ?? usersRes.data?.total ?? 0;
+  const summary = usersRes.data?.summary;
   const users = usersRes.data?.users ?? [];
   const totalPages = usersRes.data?.pagination?.totalPages ?? 1;
 
@@ -100,6 +142,146 @@ export default function AdminUsersPage() {
     if (status === "deleted") return t("adminUsers.statusDeleted");
     return status;
   }
+
+  async function handleCopyPhone(phone: string) {
+    try {
+      await navigator.clipboard.writeText(phone);
+      toast.success({ title: t("adminUsers.phoneCopied"), description: phone, duration: 2500 });
+    } catch {
+      toast.error({ title: t("adminUsers.actionError") });
+    }
+  }
+
+  async function handleVerifyEmail(row: AdminUserRow) {
+    setBusyUserId(row.id);
+    try {
+      await apiFetch(`/admin/users/${row.id}/verify-email`, { method: "POST" });
+      toast.success({ title: t("adminUsers.verifySuccess") });
+      await usersRes.refetch();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : t("adminUsers.actionError");
+      toast.error({ title: t("adminUsers.actionError"), description: msg });
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
+  async function handleReactivate(row: AdminUserRow) {
+    setBusyUserId(row.id);
+    try {
+      await apiFetch(`/admin/users/${row.id}/status`, {
+        method: "POST",
+        body: JSON.stringify({ status: "active" }),
+      });
+      toast.success({ title: t("adminUsers.reactivateSuccess") });
+      await usersRes.refetch();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : t("adminUsers.actionError");
+      toast.error({ title: t("adminUsers.actionError"), description: msg });
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
+  async function handleConfirmSuspend() {
+    if (!suspendTarget) return;
+    setBusyUserId(suspendTarget.id);
+    setSuspendError(null);
+    try {
+      await apiFetch(`/admin/users/${suspendTarget.id}/status`, {
+        method: "POST",
+        body: JSON.stringify({ status: "suspended" }),
+      });
+      toast.success({ title: t("adminUsers.suspendSuccess") });
+      setSuspendTarget(null);
+      await usersRes.refetch();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : t("adminUsers.actionError");
+      setSuspendError(msg);
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
+  function renderQuickActions(row: AdminUserRow) {
+    const isSelf = row.id === user?.id;
+    const isSuperAdmin = row.roles.includes("super_admin");
+    const isBusy = busyUserId === row.id;
+
+    const canVerify = !row.emailVerifiedAt && row.status !== "deleted";
+    const canSuspend = row.status === "active" && !isSelf && !isSuperAdmin;
+    const canReactivate = row.status === "suspended";
+
+    if (!canVerify && !canSuspend && !canReactivate) {
+      return <span className="text-caption text-text-tertiary">—</span>;
+    }
+
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 lg:justify-end">
+        {canVerify ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={isBusy}
+            onClick={() => void handleVerifyEmail(row)}
+          >
+            {t("adminUsers.actionVerifyEmail")}
+          </Button>
+        ) : null}
+        {canSuspend ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={isBusy}
+            onClick={() => {
+              setSuspendError(null);
+              setSuspendTarget(row);
+            }}
+            className="border-danger/40 text-danger hover:bg-danger/10"
+          >
+            {t("adminUsers.actionSuspend")}
+          </Button>
+        ) : null}
+        {canReactivate ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={isBusy}
+            onClick={() => void handleReactivate(row)}
+            className="border-success/40 text-success hover:bg-success/10"
+          >
+            {t("adminUsers.actionReactivate")}
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
+
+  const kpiItems = [
+    { label: t("adminUsers.kpiActive"), value: summary?.totalActive ?? 0 },
+    { label: t("adminUsers.kpiVerified"), value: summary?.verifiedCount ?? 0 },
+    { label: t("adminUsers.kpiPremium"), value: summary?.premiumCount ?? 0 },
+    { label: t("adminUsers.kpiActive7d"), value: summary?.activeLast7d ?? 0 },
+  ];
+
+  const statusPills: Array<{ key: StatusFilter; label: string }> = [
+    { key: "all", label: t("adminUsers.filterStatusAll") },
+    { key: "active", label: t("adminUsers.filterStatusActive") },
+    { key: "unverified", label: t("adminUsers.filterStatusUnverified") },
+    { key: "suspended", label: t("adminUsers.filterStatusSuspended") },
+    { key: "deleted", label: t("adminUsers.filterStatusDeleted") },
+  ];
+
+  const planPills: Array<{ key: PlanFilter; label: string }> = [
+    { key: "all", label: t("adminUsers.filterPlanAll") },
+    { key: "premium", label: t("adminUsers.filterPlanPremium") },
+    { key: "free", label: t("adminUsers.filterPlanFree") },
+  ];
+
+  const suspiciousCount = summary?.suspiciousCount ?? 0;
 
   return (
     <PageShell
@@ -121,32 +303,49 @@ export default function AdminUsersPage() {
         </div>
       ) : (
         <div className="mt-section-gap space-y-section-gap">
-          {/* KPI card */}
-          <div className="grid gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
-            <Card as="section" aria-label={t("adminUsers.totalLabel")} className="flex flex-col gap-1.5">
-              <p className="text-meta font-medium text-text-secondary">
-                {t("adminUsers.totalLabel")}
-              </p>
-              {usersRes.isLoading && !usersRes.data ? (
-                <LoadingSkeleton className="mt-1 h-9 w-28 rounded-control" />
-              ) : (
-                <p className="font-display text-hero font-bold tabular-nums text-text-primary">
-                  {total.toLocaleString(localeFor(lang))}
+          {/* Top 4 KPI Cards (2x2 mobile / 4-col desktop) */}
+          <div className="grid grid-cols-2 gap-card-gap lg:grid-cols-4">
+            {kpiItems.map((item) => (
+              <Card key={item.label} as="section" aria-label={item.label} className="flex flex-col gap-1">
+                <p className="text-caption font-medium text-text-secondary sm:text-meta">
+                  {item.label}
                 </p>
-              )}
-              {debouncedSearch && usersRes.data ? (
-                <p className="text-caption text-text-tertiary tabular-nums">
-                  {t("adminUsers.showingFiltered", {
-                    shown: users.length.toLocaleString(localeFor(lang)),
-                    total: total.toLocaleString(localeFor(lang)),
-                  })}
-                </p>
-              ) : null}
-            </Card>
+                {usersRes.isLoading && !usersRes.data ? (
+                  <LoadingSkeleton className="mt-1 h-8 w-20 rounded-control" />
+                ) : (
+                  <p className="font-display text-h2 font-bold tabular-nums text-text-primary sm:text-hero">
+                    {item.value.toLocaleString(localeFor(lang))}
+                  </p>
+                )}
+              </Card>
+            ))}
           </div>
 
-          {/* Search & Refresh bar */}
-          <Card as="section" aria-label={t("adminUsers.searchLabel")}>
+          {/* Subtle red alert banner when suspicious accounts exist */}
+          {suspiciousCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter("all");
+                setSuspiciousOnly(true);
+                setPage(1);
+              }}
+              className="flex w-full flex-wrap items-center justify-between gap-2 rounded-card border border-danger/40 bg-danger/10 px-4 py-3 text-left transition hover:bg-danger/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            >
+              <span className="flex items-center gap-2 text-meta font-medium text-danger">
+                <span aria-hidden className="inline-block h-2 w-2 rounded-full bg-danger" />
+                {t("adminUsers.suspiciousBanner", {
+                  count: suspiciousCount.toLocaleString(localeFor(lang)),
+                })}
+              </span>
+              <span className="text-caption font-semibold text-danger underline underline-offset-2">
+                {t("adminUsers.suspiciousBannerCta")}
+              </span>
+            </button>
+          ) : null}
+
+          {/* Search & Filter Bar */}
+          <Card as="section" aria-label={t("adminUsers.searchLabel")} className="space-y-4">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
               <div className="min-w-0 flex-1">
                 <Input
@@ -154,9 +353,9 @@ export default function AdminUsersPage() {
                   label={t("adminUsers.searchLabel")}
                   placeholder={t("adminUsers.searchPh")}
                   value={searchInput}
+                  className="text-base sm:text-body"
                   onChange={(e) => {
                     setSearchInput(e.target.value);
-                    // A new search always starts from page 1.
                     setPage(1);
                   }}
                 />
@@ -171,9 +370,76 @@ export default function AdminUsersPage() {
                 {t("adminUsers.refresh")}
               </Button>
             </div>
+
+            <div className="flex flex-col gap-3 border-t border-border pt-3 lg:flex-row lg:items-center lg:justify-between">
+              {/* Status & Suspicious pills */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {statusPills.map((pill) => {
+                  const active = !suspiciousOnly && statusFilter === pill.key;
+                  return (
+                    <button
+                      key={pill.key}
+                      type="button"
+                      onClick={() => {
+                        setSuspiciousOnly(false);
+                        setStatusFilter(pill.key);
+                        setPage(1);
+                      }}
+                      className={cx(
+                        "rounded-pill border px-3 py-1.5 text-caption font-medium transition",
+                        pillClass(active)
+                      )}
+                    >
+                      {pill.label}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter("all");
+                    setSuspiciousOnly((prev) => !prev);
+                    setPage(1);
+                  }}
+                  className={cx(
+                    "rounded-pill border px-3 py-1.5 text-caption font-medium transition",
+                    pillClass(suspiciousOnly, "danger")
+                  )}
+                >
+                  {t("adminUsers.filterSuspicious")}
+                  {suspiciousCount > 0 ? ` (${suspiciousCount})` : ""}
+                </button>
+              </div>
+
+              {/* Plan filter pills */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 text-caption font-medium text-text-tertiary">
+                  {t("adminUsers.filterPlanLabel")}:
+                </span>
+                {planPills.map((pill) => {
+                  const active = planFilter === pill.key;
+                  return (
+                    <button
+                      key={pill.key}
+                      type="button"
+                      onClick={() => {
+                        setPlanFilter(pill.key);
+                        setPage(1);
+                      }}
+                      className={cx(
+                        "rounded-pill border px-3 py-1.5 text-caption font-medium transition",
+                        pillClass(active)
+                      )}
+                    >
+                      {pill.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </Card>
 
-          {/* Users table */}
+          {/* Users List */}
           <section aria-label={t("adminUsers.listTitle")} className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-display text-h3 font-semibold text-text-primary">
@@ -181,7 +447,10 @@ export default function AdminUsersPage() {
               </h2>
               {usersRes.data ? (
                 <span className="text-caption text-text-tertiary tabular-nums">
-                  {users.length.toLocaleString(localeFor(lang))} / {total.toLocaleString(localeFor(lang))}
+                  {t("adminUsers.showingFiltered", {
+                    shown: users.length.toLocaleString(localeFor(lang)),
+                    total: filteredTotal.toLocaleString(localeFor(lang)),
+                  })}
                 </span>
               ) : null}
             </div>
@@ -199,110 +468,321 @@ export default function AdminUsersPage() {
                 </p>
               </Card>
             ) : (
-              <Card className="overflow-hidden p-0">
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[680px] border-collapse text-left">
-                    <thead>
-                      <tr className="border-b border-border bg-surface-2/70 text-caption font-semibold uppercase tracking-wide text-text-secondary">
-                        <th scope="col" className="px-4 py-3">
-                          {t("adminUsers.colName")}
-                        </th>
-                        <th scope="col" className="px-4 py-3">
-                          {t("adminUsers.colEmail")}
-                        </th>
-                        <th scope="col" className="px-4 py-3">
-                          {t("adminUsers.colRole")}
-                        </th>
-                        <th scope="col" className="px-4 py-3">
-                          {t("adminUsers.colPlanPoints")}
-                        </th>
-                        <th scope="col" className="px-4 py-3 text-right">
-                          {t("adminUsers.colCreatedAt")}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border text-meta">
-                      {users.map((row) => {
-                        const displayName = row.fullName || row.name;
-                        const roleList = row.roles.length > 0 ? row.roles : [row.role];
-                        return (
-                          <tr
-                            key={row.id}
-                            className="transition hover:bg-surface-2/50"
-                          >
-                            <td className="px-4 py-3 align-top">
-                              <p
-                                className={cx(
-                                  "font-medium",
-                                  displayName ? "text-text-primary" : "italic text-text-tertiary"
-                                )}
-                              >
-                                {displayName ?? t("adminUsers.noName")}
-                              </p>
-                              {row.facultyName || row.yearLabel ? (
-                                <p className="mt-0.5 text-caption text-text-tertiary">
-                                  {[row.facultyName, row.yearLabel].filter(Boolean).join(" · ")}
-                                </p>
-                              ) : null}
-                            </td>
-
-                            <td className="px-4 py-3 align-top">
-                              <p className="break-all text-text-primary">
-                                {row.email ?? "—"}
-                              </p>
-                              {row.phone ? (
-                                <p className="mt-0.5 text-caption text-text-tertiary tabular-nums">
-                                  {row.phone}
-                                </p>
-                              ) : null}
-                            </td>
-
-                            <td className="px-4 py-3 align-top">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {roleList.map((r) => (
-                                  <span
-                                    key={r}
-                                    className={cx(
-                                      "rounded-pill border px-2 py-0.5 text-caption font-medium",
-                                      roleBadgeClass(r)
-                                    )}
-                                  >
-                                    {r}
-                                  </span>
-                                ))}
-                                <span
+              <>
+                {/* Desktop Table */}
+                <Card className="hidden overflow-hidden p-0 lg:block">
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left">
+                      <thead>
+                        <tr className="border-b border-border bg-surface-2/70 text-caption font-semibold uppercase tracking-wide text-text-secondary">
+                          <th scope="col" className="px-4 py-3">
+                            {t("adminUsers.colName")}
+                          </th>
+                          <th scope="col" className="px-4 py-3">
+                            {t("adminUsers.colEmail")}
+                          </th>
+                          <th scope="col" className="px-4 py-3">
+                            {t("adminUsers.colRole")}
+                          </th>
+                          <th scope="col" className="px-4 py-3">
+                            {t("adminUsers.colPlan")}
+                          </th>
+                          <th scope="col" className="px-4 py-3 text-right">
+                            {t("adminUsers.colSessions24h")}
+                          </th>
+                          <th scope="col" className="px-4 py-3">
+                            {t("adminUsers.colActivity")}
+                          </th>
+                          <th scope="col" className="px-4 py-3 text-right">
+                            {t("adminUsers.colActions")}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border text-meta">
+                        {users.map((row) => {
+                          const displayName = row.fullName || row.name;
+                          const roleList = row.roles.length > 0 ? row.roles : [row.role];
+                          return (
+                            <tr key={row.id} className="transition hover:bg-surface-2/50">
+                              <td className="px-4 py-3 align-top">
+                                <p
                                   className={cx(
-                                    "rounded-pill border px-2 py-0.5 text-caption font-medium",
-                                    statusBadgeClass(row.status)
+                                    "font-medium",
+                                    displayName ? "text-text-primary" : "italic text-text-tertiary"
                                   )}
                                 >
-                                  {statusLabel(row.status)}
-                                </span>
-                              </div>
-                            </td>
+                                  {displayName ?? t("adminUsers.noName")}
+                                </p>
+                                {row.facultyName || row.yearLabel ? (
+                                  <p className="mt-0.5 text-caption text-text-tertiary">
+                                    {[row.facultyName, row.yearLabel].filter(Boolean).join(" · ")}
+                                  </p>
+                                ) : null}
+                              </td>
 
-                            <td className="px-4 py-3 align-top">
-                              <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
-                                <span className="rounded-pill border border-border bg-surface-2 px-2 py-0.5 text-caption font-medium text-text-primary">
+                              <td className="px-4 py-3 align-top">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="break-all text-text-primary">
+                                    {row.email ?? "—"}
+                                  </span>
+                                  {row.email ? (
+                                    <span
+                                      className={cx(
+                                        "rounded-pill border px-2 py-0.5 text-caption font-medium",
+                                        row.emailVerifiedAt
+                                          ? "border-success/40 bg-success/10 text-success"
+                                          : "border-warning/40 bg-warning/10 text-warning"
+                                      )}
+                                    >
+                                      {row.emailVerifiedAt
+                                        ? t("adminUsers.emailVerified")
+                                        : t("adminUsers.emailUnverified")}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                {row.phone ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCopyPhone(row.phone!)}
+                                    title={t("adminUsers.copyPhone")}
+                                    className="mt-1 inline-flex items-center gap-1 rounded-control px-1.5 py-0.5 text-caption text-text-secondary tabular-nums transition hover:bg-surface-3 hover:text-text-primary"
+                                  >
+                                    <span>{row.phone}</span>
+                                    <svg
+                                      viewBox="0 0 16 16"
+                                      className="h-3.5 w-3.5 shrink-0 opacity-70"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="1.5"
+                                      aria-hidden
+                                    >
+                                      <rect x="5" y="5" width="8" height="9" rx="1.5" />
+                                      <path d="M3 11V3.5A1.5 1.5 0 0 1 4.5 2H10" />
+                                    </svg>
+                                  </button>
+                                ) : null}
+                              </td>
+
+                              <td className="px-4 py-3 align-top">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {roleList.map((r) => (
+                                    <span
+                                      key={r}
+                                      className={cx(
+                                        "rounded-pill border px-2 py-0.5 text-caption font-medium",
+                                        roleBadgeClass(r)
+                                      )}
+                                    >
+                                      {r}
+                                    </span>
+                                  ))}
+                                  <span
+                                    className={cx(
+                                      "rounded-pill border px-2 py-0.5 text-caption font-medium",
+                                      statusBadgeClass(row.status)
+                                    )}
+                                  >
+                                    {statusLabel(row.status)}
+                                  </span>
+                                </div>
+                              </td>
+
+                              <td className="px-4 py-3 align-top">
+                                <span
+                                  className={cx(
+                                    "inline-block rounded-pill border px-2 py-0.5 text-caption font-medium",
+                                    row.plan
+                                      ? "border-accent-primary/40 bg-accent-primary/15 text-accent-soft"
+                                      : "border-border bg-surface-2 text-text-secondary"
+                                  )}
+                                >
                                   {row.plan ?? t("adminUsers.planFree")}
                                 </span>
-                                <span className="text-caption text-text-secondary">
-                                  {row.points.toLocaleString(localeFor(lang))} {t("pts.unit")}
-                                </span>
-                              </div>
-                            </td>
+                              </td>
 
-                            <td className="whitespace-nowrap px-4 py-3 text-right align-top text-caption text-text-secondary tabular-nums">
-                              {formatSignupDate(row.createdAt, lang)}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                              <td className="whitespace-nowrap px-4 py-3 text-right align-top tabular-nums">
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <span
+                                    className={cx(
+                                      "font-semibold",
+                                      row.isSuspicious ? "text-danger" : "text-text-primary"
+                                    )}
+                                  >
+                                    {row.sessionsLast24h.toLocaleString(localeFor(lang))}
+                                  </span>
+                                  {row.isSuspicious ? (
+                                    <span className="rounded-pill border border-danger/40 bg-danger/15 px-2 py-0.5 text-caption font-semibold text-danger">
+                                      {t("adminUsers.suspiciousBadge")}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </td>
+
+                              <td className="whitespace-nowrap px-4 py-3 align-top text-caption text-text-secondary tabular-nums">
+                                <p>
+                                  <span className="text-text-tertiary">
+                                    {t("adminUsers.lastActiveLabel")}{" "}
+                                  </span>
+                                  {row.lastActiveAt
+                                    ? formatDateTime(row.lastActiveAt, lang)
+                                    : t("adminUsers.lastActiveNever")}
+                                </p>
+                                <p className="mt-0.5">
+                                  <span className="text-text-tertiary">
+                                    {t("adminUsers.createdAtLabel")}{" "}
+                                  </span>
+                                  {formatDateTime(row.createdAt, lang)}
+                                </p>
+                              </td>
+
+                              <td className="px-4 py-3 align-top text-right">
+                                {renderQuickActions(row)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </Card>
+
+                {/* Mobile Cards (no sideways scrolling) */}
+                <div className="space-y-3 lg:hidden">
+                  {users.map((row) => {
+                    const displayName = row.fullName || row.name;
+                    const roleList = row.roles.length > 0 ? row.roles : [row.role];
+                    return (
+                      <Card key={row.id} className="space-y-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p
+                              className={cx(
+                                "truncate text-body font-semibold",
+                                displayName ? "text-text-primary" : "italic text-text-tertiary"
+                              )}
+                            >
+                              {displayName ?? t("adminUsers.noName")}
+                            </p>
+                            {row.facultyName || row.yearLabel ? (
+                              <p className="text-caption text-text-tertiary">
+                                {[row.facultyName, row.yearLabel].filter(Boolean).join(" · ")}
+                              </p>
+                            ) : null}
+                          </div>
+                          <span
+                            className={cx(
+                              "shrink-0 rounded-pill border px-2 py-0.5 text-caption font-medium",
+                              statusBadgeClass(row.status)
+                            )}
+                          >
+                            {statusLabel(row.status)}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1.5 text-meta">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="break-all text-text-primary">{row.email ?? "—"}</span>
+                            {row.email ? (
+                              <span
+                                className={cx(
+                                  "rounded-pill border px-2 py-0.5 text-caption font-medium",
+                                  row.emailVerifiedAt
+                                    ? "border-success/40 bg-success/10 text-success"
+                                    : "border-warning/40 bg-warning/10 text-warning"
+                                )}
+                              >
+                                {row.emailVerifiedAt
+                                  ? t("adminUsers.emailVerified")
+                                  : t("adminUsers.emailUnverified")}
+                              </span>
+                            ) : null}
+                          </div>
+
+                          {row.phone ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyPhone(row.phone!)}
+                              title={t("adminUsers.copyPhone")}
+                              className="inline-flex items-center gap-1.5 rounded-control border border-border bg-surface-2 px-2.5 py-1 text-caption font-medium text-text-primary tabular-nums transition active:scale-[0.98]"
+                            >
+                              <span>{row.phone}</span>
+                              <svg
+                                viewBox="0 0 16 16"
+                                className="h-3.5 w-3.5 shrink-0 opacity-70"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.5"
+                                aria-hidden
+                              >
+                                <rect x="5" y="5" width="8" height="9" rx="1.5" />
+                                <path d="M3 11V3.5A1.5 1.5 0 0 1 4.5 2H10" />
+                              </svg>
+                            </button>
+                          ) : null}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {roleList.map((r) => (
+                            <span
+                              key={r}
+                              className={cx(
+                                "rounded-pill border px-2 py-0.5 text-caption font-medium",
+                                roleBadgeClass(r)
+                              )}
+                            >
+                              {r}
+                            </span>
+                          ))}
+                          <span
+                            className={cx(
+                              "rounded-pill border px-2 py-0.5 text-caption font-medium",
+                              row.plan
+                                ? "border-accent-primary/40 bg-accent-primary/15 text-accent-soft"
+                                : "border-border bg-surface-2 text-text-secondary"
+                            )}
+                          >
+                            {row.plan ?? t("adminUsers.planFree")}
+                          </span>
+                          <span
+                            className={cx(
+                              "rounded-pill border px-2 py-0.5 text-caption font-medium tabular-nums",
+                              row.isSuspicious
+                                ? "border-danger/40 bg-danger/15 text-danger"
+                                : "border-border bg-surface-2 text-text-secondary"
+                            )}
+                          >
+                            {t("adminUsers.colSessions24h")}: {row.sessionsLast24h}
+                            {row.isSuspicious ? ` · ${t("adminUsers.suspiciousBadge")}` : ""}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-text-secondary tabular-nums">
+                          <span>
+                            <span className="text-text-tertiary">
+                              {t("adminUsers.lastActiveLabel")}{" "}
+                            </span>
+                            {row.lastActiveAt
+                              ? formatDateTime(row.lastActiveAt, lang)
+                              : t("adminUsers.lastActiveNever")}
+                          </span>
+                          <span>
+                            <span className="text-text-tertiary">
+                              {t("adminUsers.createdAtLabel")}{" "}
+                            </span>
+                            {formatDateTime(row.createdAt, lang)}
+                          </span>
+                        </div>
+
+                        <div className="border-t border-border pt-2.5">
+                          {renderQuickActions(row)}
+                        </div>
+                      </Card>
+                    );
+                  })}
                 </div>
-              </Card>
+              </>
             )}
+
             {usersRes.data && totalPages > 1 ? (
               <PaginationControls
                 idPrefix="admin-users"
@@ -315,6 +795,32 @@ export default function AdminUsersPage() {
           </section>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(suspendTarget)}
+        title={t("adminUsers.suspendModalTitle")}
+        description={
+          suspendTarget
+            ? t("adminUsers.suspendModalDesc", {
+                user:
+                  suspendTarget.fullName ||
+                  suspendTarget.name ||
+                  suspendTarget.email ||
+                  suspendTarget.id,
+              })
+            : undefined
+        }
+        confirmLabel={t("adminUsers.suspendModalConfirm")}
+        cancelLabel={t("adminUsers.suspendModalCancel")}
+        tone="danger"
+        isConfirming={Boolean(suspendTarget && busyUserId === suspendTarget.id)}
+        confirmError={suspendError}
+        onConfirm={() => void handleConfirmSuspend()}
+        onCancel={() => {
+          setSuspendTarget(null);
+          setSuspendError(null);
+        }}
+      />
     </PageShell>
   );
 }

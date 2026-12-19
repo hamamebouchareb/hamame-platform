@@ -10,7 +10,7 @@ declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
-      auth?: { userId: string; tokenVersion: number | null };
+      auth?: { userId: string; tokenVersion: number | null; roles?: string[] };
     }
   }
 }
@@ -63,6 +63,7 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
       delete req.auth;
       return next(new ApiError(401, "TOKEN_REVOKED", "Your session is no longer valid. Please sign in again."));
     }
+    req.auth.roles = state.roles;
   } catch (err) {
     return next(err);
   }
@@ -103,6 +104,7 @@ export async function optionalAuth(req: Request, _res: Response, next: NextFunct
       ) {
         delete req.auth;
       } else {
+        req.auth.roles = state.roles;
         touchPresence(req.auth.userId);
       }
     } catch (err) {
@@ -129,6 +131,7 @@ interface AccountState {
   status: string;
   suspendedUntil: Date | null;
   tokenVersion: number;
+  roles: string[];
 }
 
 const accountStateCache = new Map<string, { at: number; state: AccountState }>();
@@ -139,7 +142,12 @@ async function accountState(userId: string): Promise<AccountState | null> {
   if (cached && now - cached.at < ACCOUNT_STATE_TTL_MS) return cached.state;
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { status: true, suspendedUntil: true, tokenVersion: true },
+    select: {
+      status: true,
+      suspendedUntil: true,
+      tokenVersion: true,
+      userRoles: { select: { role: { select: { name: true } } } },
+    },
   });
   if (!user) {
     accountStateCache.delete(userId);
@@ -150,6 +158,7 @@ async function accountState(userId: string): Promise<AccountState | null> {
     status: user.status,
     suspendedUntil: user.suspendedUntil,
     tokenVersion: user.tokenVersion,
+    roles: user.userRoles.map((ur) => ur.role.name),
   };
   accountStateCache.set(userId, { at: now, state });
   return state;

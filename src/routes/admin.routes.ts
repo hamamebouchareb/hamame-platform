@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { validateBody, validateParams, validateQuery } from "../middleware/validate";
 import { jsonObject, uuidParam } from "../lib/common-schemas";
-import { requireAuth } from "../middleware/auth";
+import { invalidateAccountState, requireAuth } from "../middleware/auth";
 import { requireRole } from "../middleware/requireRole";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
@@ -187,34 +187,103 @@ async function getAdminAnalytics(req: Request, res: Response, next: NextFunction
 
 router.get("/analytics", requireAdmin, getAdminAnalytics);
 
-// GET /api/admin/users — list registered users (newest first), paginated.
-// Optional ?search= filters by fullName or email (case-insensitive); `total` and
-// `pagination.total` reflect the active filter. ?page= (default 1) and ?limit=
-// (default 50, max 100) bound the result set. Strictly selects safe display
-// fields only — never passwordHash, reset/verification hashes, or tokens.
+// GET /api/admin/users — list registered users (newest first), paginated, with
+// KPI summary cards, status/plan/suspicious filters, and batched 24h session counts.
+// Strictly selects safe display fields only — never passwordHash or tokens.
+const SUSPICIOUS_SESSIONS_24H_THRESHOLD = 15;
+
 const listAdminUsersQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
+  status: z.enum(["all", "active", "suspended", "unverified", "deleted"]).optional().default("all"),
+  plan: z.enum(["all", "premium", "free"]).optional().default("all"),
+  suspicious: z.enum(["1", "true", "0", "false"]).optional(),
   page: z.coerce.number().int().min(1).optional().default(1),
-  limit: z.coerce.number().int().min(1).max(100).optional().default(50),
+  limit: z.coerce.number().int().min(1).max(100).optional().default(30),
 });
 
 async function listUsersForAdmin(req: Request, res: Response, next: NextFunction) {
   try {
-    const { search, page, limit } = req.query as unknown as z.infer<typeof listAdminUsersQuerySchema>;
+    const { search, status, plan, suspicious, page, limit } = req.query as unknown as z.infer<
+      typeof listAdminUsersQuerySchema
+    >;
     const needle = search && search.length > 0 ? search : undefined;
+    const onlySuspicious = suspicious === "1" || suspicious === "true";
 
-    const where: Prisma.UserWhereInput = needle
-      ? {
-          OR: [
-            { fullName: { contains: needle, mode: "insensitive" } },
-            { email: { contains: needle, mode: "insensitive" } },
-          ],
-        }
-      : {};
-
-    // Sequential awaits (pooler-safe).
-    const total = await prisma.user.count({ where });
     const now = new Date();
+    const since24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const since7d = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+
+    const activePremiumCondition: Prisma.UserWhereInput = {
+      OR: [
+        { subscriptions: { some: { status: "active", currentPeriodEnd: { gt: now } } } },
+        {
+          userPacks: {
+            some: {
+              status: "active",
+              pack: { isFreeAnnales: false },
+              OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+            },
+          },
+        },
+      ],
+    };
+
+    // Sequential awaits (Supabase pooler-safe): compute summary KPIs first.
+    const totalActive = await prisma.user.count({ where: { status: { not: "deleted" } } });
+    const verifiedCount = await prisma.user.count({
+      where: { status: { not: "deleted" }, emailVerifiedAt: { not: null } },
+    });
+    const premiumCount = await prisma.user.count({
+      where: { status: { not: "deleted" }, ...activePremiumCondition },
+    });
+    const activeLast7d = await prisma.user.count({
+      where: { status: { not: "deleted" }, lastActiveAt: { gte: since7d } },
+    });
+    const suspiciousGroups = await prisma.studySession.groupBy({
+      by: ["userId"],
+      where: { startedAt: { gte: since24h }, user: { status: { not: "deleted" } } },
+      _count: { _all: true },
+      having: { userId: { _count: { gt: SUSPICIOUS_SESSIONS_24H_THRESHOLD } } },
+    });
+    const suspiciousUserIds = suspiciousGroups.map((g) => g.userId);
+    const suspiciousCount = suspiciousUserIds.length;
+
+    const andClauses: Prisma.UserWhereInput[] = [];
+    if (status === "deleted") {
+      andClauses.push({ status: "deleted" });
+    } else if (status === "active") {
+      andClauses.push({ status: "active" });
+    } else if (status === "suspended") {
+      andClauses.push({ status: "suspended" });
+    } else if (status === "unverified") {
+      andClauses.push({ status: { not: "deleted" }, emailVerifiedAt: null });
+    } else {
+      andClauses.push({ status: { not: "deleted" } });
+    }
+
+    if (plan === "premium") {
+      andClauses.push(activePremiumCondition);
+    } else if (plan === "free") {
+      andClauses.push({ NOT: activePremiumCondition });
+    }
+
+    if (needle) {
+      andClauses.push({
+        OR: [
+          { fullName: { contains: needle, mode: "insensitive" } },
+          { email: { contains: needle, mode: "insensitive" } },
+          { phone: { contains: needle, mode: "insensitive" } },
+        ],
+      });
+    }
+
+    if (onlySuspicious) {
+      andClauses.push({ id: { in: suspiciousUserIds } });
+    }
+
+    const where: Prisma.UserWhereInput = andClauses.length > 0 ? { AND: andClauses } : {};
+
+    const filteredTotal = await prisma.user.count({ where });
     const rows = await prisma.user.findMany({
       where,
       orderBy: [{ createdAt: "desc" }, { id: "asc" }],
@@ -245,12 +314,38 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
           take: 1,
           select: { plan: { select: { name: true } } },
         },
+        userPacks: {
+          where: {
+            status: "active",
+            pack: { isFreeAnnales: false },
+            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+          },
+          orderBy: { createdAt: "desc" },
+          take: 1,
+          select: { pack: { select: { title: true } } },
+        },
       },
     });
+
+    // Batched 24h session counts for ONLY the returned page's user IDs (zero N+1).
+    const pageUserIds = rows.map((row) => row.id);
+    const sessionsLast24hByUser = new Map<string, number>();
+    if (pageUserIds.length > 0) {
+      const counts = await prisma.studySession.groupBy({
+        by: ["userId"],
+        where: { userId: { in: pageUserIds }, startedAt: { gte: since24h } },
+        _count: { _all: true },
+      });
+      for (const entry of counts) {
+        sessionsLast24hByUser.set(entry.userId, entry._count._all);
+      }
+    }
 
     const users = rows.map((row) => {
       const roles = row.userRoles.map((ur) => ur.role.name);
       const role = roles.length > 0 ? roles.join(", ") : "student_free";
+      const sessionsLast24h = sessionsLast24hByUser.get(row.id) ?? 0;
+      const activePlanName = row.subscriptions[0]?.plan.name ?? row.userPacks[0]?.pack.title ?? null;
       return {
         id: row.id,
         name: row.fullName,
@@ -260,20 +355,35 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
         status: row.status,
         role,
         roles,
-        plan: row.subscriptions[0]?.plan.name ?? null,
+        plan: activePlanName,
         points: row.pointsAccount?.balance ?? 0,
         facultyName: row.faculty?.name ?? null,
         yearLabel: row.year?.label ?? null,
         emailVerifiedAt: row.emailVerifiedAt,
         lastActiveAt: row.lastActiveAt,
         createdAt: row.createdAt,
+        sessionsLast24h,
+        isSuspicious: sessionsLast24h > SUSPICIOUS_SESSIONS_24H_THRESHOLD,
       };
     });
 
     res.status(200).json({
-      total,
+      total: filteredTotal,
+      filteredTotal,
+      pagination: {
+        page,
+        limit,
+        total: filteredTotal,
+        totalPages: Math.max(1, Math.ceil(filteredTotal / limit)),
+      },
+      summary: {
+        totalActive,
+        verifiedCount,
+        premiumCount,
+        activeLast7d,
+        suspiciousCount,
+      },
       users,
-      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
     });
   } catch (err) {
     next(err);
@@ -281,6 +391,118 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
 }
 
 router.get("/users", requireAdmin, validateQuery(listAdminUsersQuerySchema), listUsersForAdmin);
+
+const adminUserActionSelect = {
+  id: true,
+  fullName: true,
+  email: true,
+  phone: true,
+  status: true,
+  emailVerifiedAt: true,
+  lastActiveAt: true,
+  createdAt: true,
+} as const;
+
+// POST /api/admin/users/:id/verify-email — idempotently marks a user's email as verified.
+async function adminVerifyUserEmail(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params as { id: string };
+    const existing = await prisma.user.findUnique({
+      where: { id },
+      select: adminUserActionSelect,
+    });
+    if (!existing) {
+      throw new ApiError(404, "USER_NOT_FOUND", "No user exists with this id.");
+    }
+    if (existing.status === "deleted") {
+      throw new ApiError(409, "INVALID_STATUS", "Cannot verify a deleted account.");
+    }
+    if (existing.emailVerifiedAt) {
+      return res.status(200).json({ user: existing });
+    }
+    const updated = await prisma.user.update({
+      where: { id },
+      data: {
+        emailVerifiedAt: new Date(),
+        verificationTokenHash: null,
+        verificationTokenExpiresAt: null,
+      },
+      select: adminUserActionSelect,
+    });
+    res.status(200).json({ user: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.post(
+  "/users/:id/verify-email",
+  requireAdmin,
+  validateParams(uuidParam("id")),
+  adminVerifyUserEmail
+);
+
+const adminUserStatusSchema = z.object({
+  status: z.enum(["active", "suspended"]),
+});
+
+// POST /api/admin/users/:id/status — suspend or reactivate a user account.
+// Suspending bumps tokenVersion (revoking every active JWT immediately) and evicts
+// the auth account-state cache so a scraper/abuser is logged out on their next request.
+async function adminUpdateUserStatus(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params as { id: string };
+    const { status } = req.body as z.infer<typeof adminUserStatusSchema>;
+
+    if (id === req.auth!.userId && status === "suspended") {
+      throw new ApiError(400, "SELF_SUSPEND_NOT_ALLOWED", "You cannot suspend your own account.");
+    }
+
+    const existing = await prisma.user.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        status: true,
+        userRoles: { select: { role: { select: { name: true } } } },
+      },
+    });
+    if (!existing) {
+      throw new ApiError(404, "USER_NOT_FOUND", "No user exists with this id.");
+    }
+    if (existing.status === "deleted") {
+      throw new ApiError(409, "INVALID_STATUS", "Cannot modify the status of a deleted account.");
+    }
+    const targetRoles = existing.userRoles.map((ur) => ur.role.name);
+    if (status === "suspended" && targetRoles.includes("super_admin")) {
+      throw new ApiError(403, "FORBIDDEN", "A super_admin account cannot be suspended.");
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      return tx.user.update({
+        where: { id },
+        data:
+          status === "suspended"
+            ? { status: "suspended", suspendedUntil: null, tokenVersion: { increment: 1 } }
+            : { status: "active", suspendedUntil: null },
+        select: adminUserActionSelect,
+      });
+    });
+
+    invalidateAccountState(id);
+
+    res.status(200).json({ user: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.post(
+  "/users/:id/status",
+  requireAdmin,
+  validateParams(uuidParam("id")),
+  validateBody(adminUserStatusSchema),
+  adminUpdateUserStatus
+);
 
 const rolloutStatusSchema = z.object({
   rolloutStatus: z.enum(["planned", "beta", "live"]),

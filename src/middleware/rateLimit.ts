@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from "express";
+import { Sentry, isSentryEnabled } from "../lib/sentry";
 
 // In-memory sliding-window rate limiter (zero new dependencies — same precedent
 // as src/lib/email.ts using plain fetch instead of an SDK).
@@ -31,6 +32,25 @@ interface Bucket {
 }
 
 const MAX_BUCKETS = 5000;
+const SENTRY_ALERT_THROTTLE_MS = 10 * 60 * 1000;
+
+function pruneBuckets(buckets: Map<string, Bucket>, now: number): void {
+  if (buckets.size <= MAX_BUCKETS) return;
+  for (const [k, v] of buckets) {
+    if (now >= v.resetAt) buckets.delete(k);
+  }
+  // Hard capacity bound: if EVERY remaining bucket is still active (high-
+  // cardinality flood), the sweep above frees nothing and the map would grow
+  // without limit. Map iteration is insertion order, so the first keys are the
+  // OLDEST-created buckets — the ones closest to expiry and least likely to be
+  // mid-window hot traffic. Evict just enough of them to stay at capacity.
+  let overflow = buckets.size - MAX_BUCKETS;
+  for (const k of buckets.keys()) {
+    if (overflow <= 0) break;
+    buckets.delete(k);
+    overflow -= 1;
+  }
+}
 
 export function normalizePathname(originalUrl: string): string {
   const rawPath = originalUrl.split("?")[0] ?? "/";
@@ -78,31 +98,81 @@ export function rateLimit(windowMs: number, max: number) {
 
     // Lazy prune: only sweep when the map grows past a bound, so the common
     // case stays O(1). Expired buckets are also recycled on next hit above.
-    if (buckets.size > MAX_BUCKETS) {
-      for (const [k, v] of buckets) {
-        if (now >= v.resetAt) buckets.delete(k);
-      }
-      // Hard capacity bound: if EVERY remaining bucket is still active (high-
-      // cardinality flood), the sweep above frees nothing and the map would grow
-      // without limit. Map iteration is insertion order, so the first keys are the
-      // OLDEST-created buckets — the ones closest to expiry and least likely to be
-      // mid-window hot traffic. Evict just enough of them to stay at capacity.
-      // Accepted trade-off: a flood cycling > MAX_BUCKETS IPs can rotate evictions,
-      // but the honest-IP buckets cluster at the tail and survive; bounding memory
-      // matters more than perfect flood accounting (this limiter is friction, not
-      // the security boundary).
-      let overflow = buckets.size - MAX_BUCKETS;
-      for (const k of buckets.keys()) {
-        if (overflow <= 0) break;
-        buckets.delete(k);
-        overflow -= 1;
-      }
-    }
+    pruneBuckets(buckets, now);
 
     bucket.count += 1;
     if (bucket.count > max) {
       const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
       res.setHeader("Retry-After", String(retryAfter));
+      return res.status(429).json({
+        error: { code: "RATE_LIMITED", message: "Too many requests. Please try again later." },
+      });
+    }
+    next();
+  };
+}
+
+// Per-user anti-scraping rate limiter. Keys on req.auth.userId (falling back to
+// clientIp when unauthenticated) so students sharing campus Wi-Fi or Vercel
+// proxy IPs never falsely block each other, while a scraper rotating IPs is
+// still capped per account. Admin / super_admin accounts are exempt so admin
+// testing is never disrupted. Exceeding the cap logs a throttled Sentry warning
+// (at most once per user per 10 minutes) when Sentry is initialized.
+export function rateLimitByUser(windowMs: number, max: number, label: string) {
+  const buckets = new Map<string, Bucket>();
+  const lastAlertAt = new Map<string, number>();
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    const roles = req.auth?.roles;
+    if (roles && (roles.includes("admin") || roles.includes("super_admin"))) {
+      return next();
+    }
+
+    const userId = req.auth?.userId ?? null;
+    const ip = clientIp(req);
+    const key = userId ? `user:${userId}:${label}` : `ip:${ip.toLowerCase()}:${label}`;
+    const now = Date.now();
+
+    let bucket = buckets.get(key);
+    if (!bucket || now >= bucket.resetAt) {
+      bucket = { count: 0, resetAt: now + windowMs };
+      buckets.set(key, bucket);
+    }
+
+    pruneBuckets(buckets, now);
+
+    bucket.count += 1;
+    if (bucket.count > max) {
+      const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+      res.setHeader("Retry-After", String(retryAfter));
+
+      const alertKey = userId ?? ip.toLowerCase();
+      const prevAlert = lastAlertAt.get(alertKey);
+      if (prevAlert === undefined || now - prevAlert >= SENTRY_ALERT_THROTTLE_MS) {
+        if (lastAlertAt.size > MAX_BUCKETS) {
+          for (const [k, ts] of lastAlertAt) {
+            if (now - ts >= SENTRY_ALERT_THROTTLE_MS) lastAlertAt.delete(k);
+          }
+          if (lastAlertAt.size > MAX_BUCKETS) lastAlertAt.clear();
+        }
+        lastAlertAt.set(alertKey, now);
+
+        if (isSentryEnabled()) {
+          Sentry.captureMessage("SCRAPING_SUSPECTED", {
+            level: "warning",
+            extra: {
+              label,
+              userId,
+              ip,
+              pathname: normalizePathname(req.originalUrl),
+              count: bucket.count,
+              max,
+              windowMs,
+            },
+          });
+        }
+      }
+
       return res.status(429).json({
         error: { code: "RATE_LIMITED", message: "Too many requests. Please try again later." },
       });
@@ -133,3 +203,8 @@ export const limitWalletActions = rateLimit(10 * 60 * 1000, 10);
 
 // Question bank browse scraping friction: 120 requests per 10 minutes per IP.
 export const limitQuestionReads = rateLimit(10 * 60 * 1000, 120);
+
+// Anti-scraping per-user limits on study session creation & reading.
+// 20 sessions/hour per user; 60 session detail/results reads per 10 min per user.
+export const limitSessionCreates = rateLimitByUser(60 * 60 * 1000, 20, "session_create");
+export const limitSessionReads = rateLimitByUser(10 * 60 * 1000, 60, "session_read");

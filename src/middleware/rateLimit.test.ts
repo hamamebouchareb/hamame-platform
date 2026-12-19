@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Request, Response } from "express";
-import { normalizePathname, rateLimit } from "./rateLimit";
+import { normalizePathname, rateLimit, rateLimitByUser } from "./rateLimit";
 
 function mockReq(originalUrl: string, ip = "203.0.113.10"): Request {
   return {
@@ -118,4 +118,58 @@ test("rateLimit prioritizes cf-connecting-ip over x-forwarded-for and falls back
   const resFallback2 = mockRes();
   limiter(fallbackReq, resFallback2.res, () => {});
   assert.equal(resFallback2.getStatus(), 429);
+});
+
+test("rateLimitByUser isolates different users sharing the same IP and blocks a single user exceeding the cap", () => {
+  const limiter = rateLimitByUser(60_000, 2, "session_create");
+  const sharedIp = "198.51.100.42";
+
+  const makeUserReq = (userId: string, ip = sharedIp, roles?: string[]): Request =>
+    ({
+      originalUrl: "/api/sessions",
+      headers: { "x-forwarded-for": ip },
+      socket: { remoteAddress: "127.0.0.1" },
+      auth: { userId, tokenVersion: 1, ...(roles ? { roles } : {}) },
+    }) as unknown as Request;
+
+  // User A uses their 2 allowed requests.
+  let userAPassed = 0;
+  for (let i = 0; i < 2; i++) {
+    const r = mockRes();
+    limiter(makeUserReq("user-a"), r.res, () => {
+      userAPassed += 1;
+    });
+    assert.equal(r.getStatus(), 200);
+  }
+  assert.equal(userAPassed, 2);
+
+  // User A's 3rd request is blocked even when rotating IP.
+  const blockedA = mockRes();
+  limiter(makeUserReq("user-a", "203.0.113.99"), blockedA.res, () => {
+    userAPassed += 1;
+  });
+  assert.equal(blockedA.getStatus(), 429);
+  assert.equal(userAPassed, 2);
+
+  // User B on the exact same campus IP still gets their full allowance.
+  let userBPassed = 0;
+  for (let i = 0; i < 2; i++) {
+    const r = mockRes();
+    limiter(makeUserReq("user-b", sharedIp), r.res, () => {
+      userBPassed += 1;
+    });
+    assert.equal(r.getStatus(), 200);
+  }
+  assert.equal(userBPassed, 2);
+
+  // Admin / super_admin accounts bypass the anti-scraping limiter.
+  let adminPassed = 0;
+  for (let i = 0; i < 5; i++) {
+    const r = mockRes();
+    limiter(makeUserReq("admin-1", sharedIp, ["admin"]), r.res, () => {
+      adminPassed += 1;
+    });
+    assert.equal(r.getStatus(), 200);
+  }
+  assert.equal(adminPassed, 5);
 });
