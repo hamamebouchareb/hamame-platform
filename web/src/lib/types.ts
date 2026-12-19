@@ -435,7 +435,7 @@ export interface SessionHistoryUnit {
   facultyName: string;
   total: number;
   answered: number;
-  correct: number;
+  correct: number | null;
 }
 
 /** GET /api/sessions — own session history entry (totals + per-unit breakdown). */
@@ -446,7 +446,7 @@ export interface SessionHistoryEntry {
   startedAt: string;
   completedAt: string | null;
   score: number | null;
-  stats: { total: number; answered: number; correct: number };
+  stats: { total: number; answered: number; correct: number | null };
   units: SessionHistoryUnit[];
 }
 
