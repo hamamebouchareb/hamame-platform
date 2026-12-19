@@ -8,6 +8,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { extractRichContent } from "@/lib/richtext";
+import { computeSessionDurationSeconds, formatStudyDuration } from "@/lib/format-duration";
 import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
 import { ExplanationBody } from "@/components/ExplanationBody";
 import { AiExplainPanel } from "@/components/AiExplainPanel";
@@ -45,18 +46,14 @@ function isUnanswered(item: SessionResultItem): boolean {
   return item.studentAnswer === null;
 }
 
-function formatDuration(startedAt: string, completedAt: string | null): string | null {
-  if (!completedAt) return null;
-  const startMs = Date.parse(startedAt);
-  const endMs = Date.parse(completedAt);
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return null;
-  const totalSeconds = Math.max(1, Math.round((endMs - startMs) / 1000));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  if (minutes > 0) return `${minutes}m ${seconds}s`;
-  return `${seconds}s`;
+function formatDuration(
+  startedAt: string,
+  completedAt: string | null,
+  timeLimitSeconds?: number | null
+): string | null {
+  const seconds = computeSessionDurationSeconds(startedAt, completedAt, timeLimitSeconds);
+  if (seconds === null) return null;
+  return formatStudyDuration(Math.max(1, seconds));
 }
 
 function readMarkedIds(sessionId: string): string[] {
@@ -351,7 +348,9 @@ export default function SessionResultsPage() {
     roundedScore === null
       ? RING_CIRCUMFERENCE
       : RING_CIRCUMFERENCE * (1 - Math.max(0, Math.min(100, roundedScore)) / 100);
-  const durationLabel = data ? formatDuration(data.session.startedAt, data.session.completedAt) : null;
+  const durationLabel = data
+    ? formatDuration(data.session.startedAt, data.session.completedAt, data.session.timeLimitSeconds)
+    : null;
   const ratioTotal = stats.correct + stats.incorrect + stats.unanswered;
 
   return (

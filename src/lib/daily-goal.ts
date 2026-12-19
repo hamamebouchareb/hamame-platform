@@ -8,7 +8,7 @@ import { prisma } from "./prisma";
 // rollover. Recomputing is cheap (one indexed query over a single day).
 
 export const MIN_DAILY_GOAL_MINUTES = 5;
-export const MAX_DAILY_GOAL_MINUTES = 300;
+export const MAX_DAILY_GOAL_MINUTES = 600;
 export const MAX_UNTIMED_SESSION_SECONDS = 90 * 60;
 export const IN_PROGRESS_SECONDS_PER_ATTEMPT = 45;
 export const MAX_IN_PROGRESS_SECONDS_PER_DAY = 60 * 60;

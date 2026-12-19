@@ -8,6 +8,7 @@ import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useApiResource } from "@/lib/useApiResource";
 import { useApiList } from "@/lib/useApiList";
 import { cx } from "@/lib/cx";
+import { formatStudyDuration } from "@/lib/format-duration";
 import {
   Card,
   EmptyState,
@@ -131,14 +132,6 @@ function ReadinessRing({ score }: { score: number }) {
 
 function formatDate(iso: string, lang: UiLanguage): string {
   return new Date(iso).toLocaleString(localeFor(lang), { dateStyle: "medium", timeStyle: "short" });
-}
-
-function formatDurationShort(totalSeconds: number): string {
-  const s = Math.max(0, Math.round(totalSeconds));
-  const mins = Math.floor(s / 60);
-  const rem = s % 60;
-  if (mins === 0) return `${rem}s`;
-  return `${mins}m ${rem.toString().padStart(2, "0")}s`;
 }
 
 interface ModulePerformance {
@@ -560,7 +553,7 @@ export default function SuiviPage() {
                     <p className="text-caption text-text-tertiary">{t("suivi.qcmAvgDuration")}</p>
                     <p className="mt-1 font-display text-h2 font-bold tabular-nums text-text-primary">
                       {qcmStats.data.averageSessionDurationSeconds > 0
-                        ? formatDurationShort(qcmStats.data.averageSessionDurationSeconds)
+                        ? formatStudyDuration(qcmStats.data.averageSessionDurationSeconds)
                         : "—"}
                     </p>
                   </div>

@@ -373,12 +373,13 @@ async function getQcmStats(req: Request, res: Response, next: NextFunction) {
     const accuracyRecent20 =
       recentGradable.length > 0 ? Math.round((recentCorrect / recentGradable.length) * 100) : null;
 
-    // Durations are computed entirely in SQL (EXTRACT(EPOCH FROM ...)) so no session
-    // rows ever reach Node. int cast keeps the JSON clean of Decimal serialization.
+    // Durations are computed entirely in SQL (EXTRACT(EPOCH FROM ...)) and clamped to
+    // time_limit_seconds (or 90 min / 5400s for untimed sessions, matching daily-goal.ts)
+    // so sessions left open overnight never inflate average/longest stats.
     const durations = await prisma.$queryRaw<{ longest_seconds: number | null; average_seconds: number | null }[]>`
       SELECT
-        MAX(EXTRACT(EPOCH FROM (completed_at - started_at)))::int AS longest_seconds,
-        AVG(EXTRACT(EPOCH FROM (completed_at - started_at)))::int AS average_seconds
+        MAX(LEAST(GREATEST(0, EXTRACT(EPOCH FROM (completed_at - started_at))), COALESCE(time_limit_seconds, 5400)))::int AS longest_seconds,
+        AVG(LEAST(GREATEST(0, EXTRACT(EPOCH FROM (completed_at - started_at))), COALESCE(time_limit_seconds, 5400)))::int AS average_seconds
       FROM study_sessions
       WHERE user_id = ${userId}::uuid AND completed_at IS NOT NULL`;
 

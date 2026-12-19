@@ -445,6 +445,7 @@ export interface SessionHistoryEntry {
   mode: string;
   startedAt: string;
   completedAt: string | null;
+  timeLimitSeconds?: number | null;
   score: number | null;
   stats: { total: number; answered: number; correct: number | null };
   units: SessionHistoryUnit[];
@@ -466,6 +467,7 @@ export interface SessionSummary {
   mode: string;
   startedAt: string;
   completedAt: string | null;
+  timeLimitSeconds?: number | null;
   score: number | null;
   /** Present on submit/results responses (FR-16) — false hides detailed stats UI. */
   showStats?: boolean;

@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   computeDailyGoalProgress,
   DEFAULT_DAILY_GOAL_MINUTES,
+  MAX_DAILY_GOAL_MINUTES,
   MAX_UNTIMED_SESSION_SECONDS,
+  MIN_DAILY_GOAL_MINUTES,
 } from "./daily-goal";
 
 function session(
@@ -88,5 +90,14 @@ describe("computeDailyGoalProgress", () => {
     const roundsUp = computeDailyGoalProgress(20, [session(1170, 1800)]);
     assert.equal(roundsUp.minutesStudiedToday, 20);
     assert.equal(roundsUp.goalMet, true);
+  });
+
+  it("exposes daily goal bounds from 5 min up to 600 min (10h/day)", () => {
+    assert.equal(MIN_DAILY_GOAL_MINUTES, 5);
+    assert.equal(MAX_DAILY_GOAL_MINUTES, 600);
+    const res = computeDailyGoalProgress(MAX_DAILY_GOAL_MINUTES, [session(3600, 3600)]);
+    assert.equal(res.dailyGoalMinutes, 600);
+    assert.equal(res.minutesStudiedToday, 60);
+    assert.equal(res.goalMet, false);
   });
 });

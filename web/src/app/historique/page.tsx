@@ -6,6 +6,7 @@ import { localeFor, type I18nKey, type UiLanguage } from "@/lib/i18n";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { apiFetch, ApiError } from "@/lib/api";
 import { cx } from "@/lib/cx";
+import { computeSessionDurationSeconds, formatStudyDuration } from "@/lib/format-duration";
 import {
   Button,
   ButtonLink,
@@ -80,20 +81,14 @@ function scoreToneClass(pct: number | null): { text: string; badge: string } {
   };
 }
 
-function formatDuration(
+function formatSessionDuration(
   startedAt: string,
   completedAt: string | null,
-  t: (key: I18nKey, vars?: Record<string, string | number>) => string
+  timeLimitSeconds?: number | null
 ): string | null {
-  if (!completedAt) return null;
-  const diffMs = new Date(completedAt).getTime() - new Date(startedAt).getTime();
-  if (!Number.isFinite(diffMs) || diffMs < 0) return null;
-  const totalMinutes = Math.floor(diffMs / 60_000);
-  if (totalMinutes < 1) return t("history.durationLessThanMin");
-  if (totalMinutes < 60) return t("history.durationMin", { m: totalMinutes });
-  const h = Math.floor(totalMinutes / 60);
-  const m = totalMinutes % 60;
-  return t("history.durationHourMin", { h, m });
+  const seconds = computeSessionDurationSeconds(startedAt, completedAt, timeLimitSeconds);
+  if (seconds === null) return null;
+  return formatStudyDuration(seconds);
 }
 
 function getDateBucketKey(iso: string, now: Date): I18nKey {
@@ -768,7 +763,11 @@ export default function HistoryPage() {
                         ? Math.round(session.score)
                         : accuracyPct(session.stats.answered, session.stats.correct);
                     const tone = scoreToneClass(examHidden ? null : displayPct);
-                    const duration = formatDuration(session.startedAt, session.completedAt, t);
+                    const duration = formatSessionDuration(
+                      session.startedAt,
+                      session.completedAt,
+                      session.timeLimitSeconds
+                    );
                     const progressPct =
                       session.stats.total > 0
                         ? Math.round((session.stats.answered / session.stats.total) * 100)

@@ -192,6 +192,8 @@ export default function DashboardPage() {
   const [showActivationToggle, setShowActivationToggle] = useState(false);
   const [editingGoal, setEditingGoal] = useState(false);
   const [savingGoal, setSavingGoal] = useState(false);
+  const [customGoalInput, setCustomGoalInput] = useState("");
+  const [customGoalError, setCustomGoalError] = useState<string | null>(null);
 
   // Sync-with-external-system read: localStorage is unavailable during SSR, so the
   // resume marker can only be picked up once the client hydrates.
@@ -233,6 +235,7 @@ export default function DashboardPage() {
   async function handleSaveDailyGoal(minutes: number) {
     if (savingGoal) return;
     setSavingGoal(true);
+    setCustomGoalError(null);
     try {
       await apiFetch("/streaks/goal", {
         method: "PUT",
@@ -247,6 +250,16 @@ export default function DashboardPage() {
     } finally {
       setSavingGoal(false);
     }
+  }
+
+  function handleCustomGoalSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const parsed = Number.parseInt(customGoalInput.trim(), 10);
+    if (!Number.isInteger(parsed) || parsed < 5 || parsed > 600) {
+      setCustomGoalError(t("dashboard.dailyGoalCustomInvalid"));
+      return;
+    }
+    void handleSaveDailyGoal(parsed);
   }
 
   const isStaff = Boolean(user?.roles.some((role) => role === "admin" || role === "super_admin"));
@@ -515,10 +528,19 @@ export default function DashboardPage() {
                           type="button"
                           aria-label={t("dashboard.dailyGoalEdit")}
                           aria-expanded={editingGoal}
-                          onClick={() => setEditingGoal((prev) => !prev)}
+                          onClick={() => {
+                            setEditingGoal((prev) => {
+                              const next = !prev;
+                              if (next) {
+                                setCustomGoalInput(String(dailyGoal?.dailyGoalMinutes ?? 20));
+                                setCustomGoalError(null);
+                              }
+                              return next;
+                            });
+                          }}
                           title={t("dashboard.dailyGoalEdit")}
                           className={cx(
-                            "inline-flex h-8 w-8 items-center justify-center rounded-control border transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                            "inline-flex h-9 w-9 items-center justify-center rounded-control border transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                             editingGoal
                               ? "border-accent-primary/50 bg-accent-primary/15 text-accent-primary"
                               : "border-transparent bg-surface-2 text-text-secondary hover:border-border hover:text-text-primary"
@@ -544,30 +566,57 @@ export default function DashboardPage() {
                       </p>
                     </div>
                     {editingGoal ? (
-                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5" role="group" aria-label={t("dashboard.dailyGoalEdit")}>
-                        {DAILY_GOAL_PRESETS.map((minutes) => {
-                          const isCurrent = (dailyGoal?.dailyGoalMinutes ?? 20) === minutes;
-                          return (
-                            <button
-                              key={minutes}
-                              type="button"
-                              disabled={savingGoal}
-                              onClick={() => void handleSaveDailyGoal(minutes)}
-                              className={cx(
-                                "inline-flex h-7 items-center justify-center rounded-pill border px-2.5 text-caption font-semibold tabular-nums transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60",
-                                isCurrent
-                                  ? "border-accent-primary bg-accent-primary text-on-accent"
-                                  : "border-border bg-surface-2 text-text-secondary hover:border-border-strong hover:text-text-primary"
-                              )}
-                            >
-                              {minutes} min
-                            </button>
-                          );
-                        })}
-                        {savingGoal ? (
-                          <span className="text-caption text-text-tertiary">
-                            {t("dashboard.dailyGoalSaving")}
-                          </span>
+                      <div className="mt-2.5 flex flex-col gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t("dashboard.dailyGoalEdit")}>
+                          {DAILY_GOAL_PRESETS.map((minutes) => {
+                            const isCurrent = (dailyGoal?.dailyGoalMinutes ?? 20) === minutes;
+                            return (
+                              <button
+                                key={minutes}
+                                type="button"
+                                disabled={savingGoal}
+                                onClick={() => void handleSaveDailyGoal(minutes)}
+                                className={cx(
+                                  "inline-flex h-8 items-center justify-center rounded-pill border px-2.5 text-caption font-semibold tabular-nums transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60",
+                                  isCurrent
+                                    ? "border-accent-primary bg-accent-primary text-on-accent"
+                                    : "border-border bg-surface-2 text-text-secondary hover:border-border-strong hover:text-text-primary"
+                                )}
+                              >
+                                {minutes} min
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <form onSubmit={handleCustomGoalSubmit} className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={5}
+                            max={600}
+                            step={1}
+                            value={customGoalInput}
+                            onChange={(e) => {
+                              setCustomGoalInput(e.target.value);
+                              if (customGoalError) setCustomGoalError(null);
+                            }}
+                            placeholder={t("dashboard.dailyGoalCustomPlaceholder")}
+                            aria-label={t("dashboard.dailyGoalCustomAria")}
+                            disabled={savingGoal}
+                            className="h-9 min-w-0 flex-1 rounded-control border border-border bg-surface-2 px-2.5 text-[16px] tabular-nums text-text-primary placeholder:text-text-tertiary focus:border-accent-primary focus:outline-none disabled:opacity-60 sm:text-meta"
+                          />
+                          <button
+                            type="submit"
+                            disabled={savingGoal}
+                            className="inline-flex h-9 shrink-0 items-center justify-center rounded-control bg-accent-primary px-3 text-caption font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60"
+                          >
+                            {savingGoal ? "…" : t("dashboard.dailyGoalSaveBtn")}
+                          </button>
+                        </form>
+                        {customGoalError ? (
+                          <p role="alert" className="text-caption text-danger">
+                            {customGoalError}
+                          </p>
                         ) : null}
                       </div>
                     ) : (

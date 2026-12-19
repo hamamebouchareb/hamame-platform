@@ -25,6 +25,7 @@ import {
   Select,
   UserAvatar,
 } from "@/components";
+import type { IconName } from "@/components/Icon";
 import type { PlayerTextSize } from "@/components/QuestionCard";
 import type { PushPreferences } from "@/lib/types";
 import { WILAYAS } from "@/lib/wilayas";
@@ -32,6 +33,7 @@ import { WILAYAS } from "@/lib/wilayas";
 const PLAYER_TEXT_SIZE_KEY = "hamame_player_text_size";
 const PLAYER_ZEN_DEFAULT_KEY = "hamame_qcm_zen_default";
 const PLAYER_FOCUS_KEY = "hamame_player_focus";
+const DAILY_GOAL_PRESETS = [15, 20, 30, 45, 60, 90] as const;
 
 function Switch({
   checked,
@@ -53,15 +55,20 @@ function Switch({
       aria-label={`${label} — ${checked ? t("builder.switchOn") : t("builder.switchOff")}`}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition disabled:opacity-50 ${
-        checked ? "bg-accent-primary" : "bg-surface-3"
-      }`}
+      className="inline-flex min-h-[44px] min-w-[44px] flex-shrink-0 items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50"
     >
       <span
-        className={`inline-block h-5 w-5 transform rounded-full bg-background transition ${
-          checked ? "translate-x-5" : "translate-x-0.5"
+        aria-hidden
+        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+          checked ? "bg-accent-primary" : "bg-surface-3"
         }`}
-      />
+      >
+        <span
+          className={`inline-block h-5 w-5 transform rounded-full bg-background shadow-sm transition-transform ${
+            checked ? "translate-x-5" : "translate-x-0.5"
+          }`}
+        />
+      </span>
     </button>
   );
 }
@@ -80,21 +87,33 @@ function EyeIcon({ visible }: { visible: boolean }) {
   );
 }
 
-const PREFERENCE_ROWS: { key: keyof PushPreferences; labelKey: I18nKey; descriptionKey: I18nKey }[] = [
+const PREFERENCE_ROWS: {
+  key: keyof PushPreferences;
+  labelKey: I18nKey;
+  descriptionKey: I18nKey;
+  icon: IconName;
+  iconTone: string;
+}[] = [
   {
     key: "dailyGoalReminder",
     labelKey: "settings.prefDaily",
     descriptionKey: "settings.prefDailyDesc",
+    icon: "target",
+    iconTone: "bg-accent-primary/15 text-accent-primary",
   },
   {
     key: "streakAtRisk",
     labelKey: "settings.prefStreak",
     descriptionKey: "settings.prefStreakDesc",
+    icon: "flame",
+    iconTone: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
   },
   {
     key: "badgeEarned",
     labelKey: "settings.prefBadge",
     descriptionKey: "settings.prefBadgeDesc",
+    icon: "trophy",
+    iconTone: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
   },
 ];
 
@@ -140,9 +159,35 @@ export default function SettingsPage() {
   /* ── Study comfort preferences (localStorage) ── */
   const [qcmTextSize, setQcmTextSize] = useState<PlayerTextSize>("md");
   const [zenDefault, setZenDefault] = useState(false);
+  const [comfortSaved, setComfortSaved] = useState(false);
+
+  /* ── Daily Study Goal (synced with GET/PUT /api/streaks/goal) ── */
+  const dailyGoalResource = useApiResource<{ goal: { dailyGoalMinutes: number } }>(
+    canFetch ? "/streaks/goal" : null
+  );
+  const [dailyGoalMinutes, setDailyGoalMinutes] = useState<number>(20);
+  const [customGoalInput, setCustomGoalInput] = useState<string>("20");
+  const [customGoalError, setCustomGoalError] = useState<string | null>(null);
+  const [savingDailyGoal, setSavingDailyGoal] = useState(false);
+  const [syncedGoalMinutes, setSyncedGoalMinutes] = useState<number | null>(null);
+
+  const fetchedGoal = dailyGoalResource.data?.goal.dailyGoalMinutes ?? null;
+  if (fetchedGoal !== null && fetchedGoal !== syncedGoalMinutes) {
+    setSyncedGoalMinutes(fetchedGoal);
+    setDailyGoalMinutes(fetchedGoal);
+    setCustomGoalInput(String(fetchedGoal));
+  }
+
+  /* ── Browser notification permission status (hydration-safe) ── */
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | "unsupported">("default");
 
   useEffect(() => {
     queueMicrotask(() => {
+      if (typeof window !== "undefined" && typeof Notification !== "undefined") {
+        setNotificationPermission(Notification.permission);
+      } else {
+        setNotificationPermission("unsupported");
+      }
       try {
         const savedSize = window.localStorage.getItem(PLAYER_TEXT_SIZE_KEY);
         if (savedSize === "sm" || savedSize === "md" || savedSize === "lg") {
@@ -160,6 +205,17 @@ export default function SettingsPage() {
     });
   }, []);
 
+  useEffect(() => {
+    if (!comfortSaved) return;
+    const timer = window.setTimeout(() => setComfortSaved(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [comfortSaved]);
+
+  function flashComfortSaved() {
+    setComfortSaved(true);
+    toast.success({ title: t("settings.comfortSaved") });
+  }
+
   function updateQcmTextSize(next: PlayerTextSize) {
     setQcmTextSize(next);
     try {
@@ -167,6 +223,7 @@ export default function SettingsPage() {
     } catch {
       // Ignore storage errors.
     }
+    flashComfortSaved();
   }
 
   function updateZenDefault(next: boolean) {
@@ -177,6 +234,52 @@ export default function SettingsPage() {
       window.localStorage.setItem(PLAYER_FOCUS_KEY, flag);
     } catch {
       // Ignore storage errors.
+    }
+    flashComfortSaved();
+  }
+
+  async function saveDailyGoal(minutes: number) {
+    if (savingDailyGoal) return;
+    setSavingDailyGoal(true);
+    setCustomGoalError(null);
+    try {
+      const res = await apiFetch<{ goal: { dailyGoalMinutes: number } }>("/streaks/goal", {
+        method: "PUT",
+        body: JSON.stringify({ dailyGoalMinutes: minutes }),
+      });
+      const nextMinutes = res.goal.dailyGoalMinutes;
+      setDailyGoalMinutes(nextMinutes);
+      setSyncedGoalMinutes(nextMinutes);
+      setCustomGoalInput(String(nextMinutes));
+      dailyGoalResource.refetch();
+      toast.success({ title: t("dashboard.dailyGoalSaved", { minutes: nextMinutes }) });
+    } catch (err) {
+      toast.error({
+        title: err instanceof ApiError ? err.message : t("dashboard.dailyGoalSaveError"),
+      });
+    } finally {
+      setSavingDailyGoal(false);
+    }
+  }
+
+  function handleCustomGoalSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const parsed = Number.parseInt(customGoalInput.trim(), 10);
+    if (!Number.isInteger(parsed) || parsed < 5 || parsed > 600) {
+      setCustomGoalError(t("dashboard.dailyGoalCustomInvalid"));
+      return;
+    }
+    void saveDailyGoal(parsed);
+  }
+
+  async function handlePushToggle() {
+    if (push.isSubscribed) {
+      await push.unsubscribe();
+    } else {
+      await push.subscribe();
+    }
+    if (typeof window !== "undefined" && typeof Notification !== "undefined") {
+      setNotificationPermission(Notification.permission);
     }
   }
 
@@ -341,11 +444,10 @@ export default function SettingsPage() {
   }
 
   async function updatePreference(key: keyof PushPreferences, value: boolean) {
-    if (!preferences) return;
+    if (!preferences || savingKey !== null) return;
     const previous = preferences;
     setSavingKey(key);
     setPreferences({ ...preferences, [key]: value });
-    setPreferencesError(null);
     try {
       const data = await apiFetch<{ preferences: PushPreferences }>("/push/preferences", {
         method: "PUT",
@@ -354,7 +456,9 @@ export default function SettingsPage() {
       setPreferences(data.preferences);
     } catch (err) {
       setPreferences(previous);
-      setPreferencesError(err instanceof ApiError ? err.message : t("settings.saveError"));
+      toast.error({
+        title: err instanceof ApiError ? err.message : t("settings.saveError"),
+      });
     } finally {
       setSavingKey(null);
     }
@@ -1044,13 +1148,26 @@ export default function SettingsPage() {
                 aria-label={t("settings.comfortTitle")}
                 className="lg:col-span-2"
               >
-                <h2 className="font-display text-h2 font-semibold text-text-primary">
-                  {t("settings.comfortTitle")}
-                </h2>
-                <p className="mt-1 text-body text-text-secondary">{t("settings.comfortDesc")}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-h2 font-semibold text-text-primary">
+                      {t("settings.comfortTitle")}
+                    </h2>
+                    <p className="mt-1 text-body text-text-secondary">{t("settings.comfortDesc")}</p>
+                  </div>
+                  {comfortSaved ? (
+                    <span
+                      role="status"
+                      className="inline-flex items-center gap-1 rounded-pill border border-success/40 bg-success/12 px-3 py-1 text-caption font-semibold text-success"
+                    >
+                      <Icon name="check" size={13} />
+                      <span>{t("settings.comfortSavedShort")}</span>
+                    </span>
+                  ) : null}
+                </div>
 
-                <div className="mt-4 flex flex-col gap-5">
-                  <div className="flex flex-col gap-2.5">
+                <div className="mt-5 flex flex-col gap-5">
+                  <div className="flex flex-col gap-3">
                     <span className="text-meta font-medium text-text-primary">
                       {t("settings.qcmTextSizeLabel")}
                     </span>
@@ -1071,7 +1188,7 @@ export default function SettingsPage() {
                             aria-checked={active}
                             onClick={() => updateQcmTextSize(opt.id)}
                             className={cx(
-                              "min-h-touch-target rounded-pill border px-4 text-meta font-semibold transition",
+                              "min-h-touch-target rounded-pill border px-4 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                               active
                                 ? "border-accent-primary bg-accent-primary text-on-accent"
                                 : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
@@ -1082,18 +1199,65 @@ export default function SettingsPage() {
                         );
                       })}
                     </div>
-                    <div className="rounded-control border border-border bg-surface-2/60 p-3.5">
-                      <span className="block text-caption font-semibold uppercase tracking-wide text-text-tertiary">
-                        {t("settings.qcmPreviewLabel")}
-                      </span>
-                      <p className={cx("mt-1.5 text-text-primary transition-all", previewTextClass)}>
+
+                    {/* Realistic Mini QCM Card Preview reflecting both qcmTextSize and zenDefault */}
+                    <div
+                      className={cx(
+                        "rounded-card border p-4 transition-all",
+                        zenDefault
+                          ? "border-accent-primary/35 bg-surface-2/40"
+                          : "border-border bg-surface-2/70 shadow-card"
+                      )}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-caption font-semibold uppercase tracking-wide text-text-tertiary">
+                          {t("settings.qcmPreviewLabel")}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {zenDefault ? (
+                            <span className="inline-flex items-center gap-1 rounded-pill border border-accent-primary/35 bg-accent-primary/12 px-2 py-0.5 text-[11px] font-semibold text-accent-primary">
+                              ✦ {t("settings.qcmPreviewZenBadge")}
+                            </span>
+                          ) : (
+                            <>
+                              <span className="rounded-pill border border-border bg-surface-1 px-2 py-0.5 text-[11px] font-medium tabular-nums text-text-tertiary">
+                                Q1 / 20
+                              </span>
+                              <span className="rounded-pill border border-border bg-surface-1 px-2 py-0.5 text-[11px] font-medium tabular-nums text-text-tertiary">
+                                14:30
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <p className={cx("mt-2.5 font-medium text-text-primary transition-all", previewTextClass)}>
                         {t("settings.qcmPreviewSample")}
                       </p>
+
+                      <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="flex items-center gap-2.5 rounded-control border border-accent-primary/45 bg-accent-primary/10 px-3 py-2">
+                          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent-primary text-caption font-bold text-on-accent">
+                            A
+                          </span>
+                          <span className={cx("text-text-primary transition-all", previewTextClass)}>
+                            {t("settings.qcmPreviewOptionA")}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2.5 rounded-control border border-border bg-surface-1 px-3 py-2">
+                          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border bg-surface-2 text-caption font-bold text-text-secondary">
+                            B
+                          </span>
+                          <span className={cx("text-text-secondary transition-all", previewTextClass)}>
+                            {t("settings.qcmPreviewOptionB")}
+                          </span>
+                        </div>
+                      </div>
                     </div>
                   </div>
 
                   <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
-                    <div>
+                    <div className="min-w-0 flex-1">
                       <p className="text-body font-medium text-text-primary">
                         {t("settings.zenDefaultTitle")}
                       </p>
@@ -1106,6 +1270,91 @@ export default function SettingsPage() {
                       onChange={updateZenDefault}
                       label={t("settings.zenDefaultTitle")}
                     />
+                  </div>
+
+                  {/* Daily Study Goal block synced with GET/PUT /api/streaks/goal */}
+                  <div className="border-t border-border pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-control bg-accent-primary/12 text-accent-primary">
+                          <Icon name="target" size={16} />
+                        </span>
+                        <div>
+                          <p className="text-body font-medium text-text-primary">
+                            {t("dashboard.dailyGoalLabel")}
+                          </p>
+                          <p className="text-caption text-text-secondary">
+                            {t("settings.dailyGoalDesc")}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="rounded-pill border border-accent-primary/35 bg-accent-primary/10 px-2.5 py-0.5 text-caption font-bold tabular-nums text-accent-primary">
+                        {dailyGoalMinutes} min / {t("settings.dailyGoalPerDay")}
+                      </span>
+                    </div>
+
+                    {dailyGoalResource.isLoading && syncedGoalMinutes === null ? (
+                      <LoadingSkeleton className="mt-3 h-10 w-64 rounded-control" ariaLabel={t("common.loading")} />
+                    ) : (
+                      <div className="mt-3 flex flex-col gap-3">
+                        <div className="flex flex-wrap gap-2" role="group" aria-label={t("dashboard.dailyGoalEdit")}>
+                          {DAILY_GOAL_PRESETS.map((minutes) => {
+                            const active = dailyGoalMinutes === minutes;
+                            return (
+                              <button
+                                key={minutes}
+                                type="button"
+                                disabled={savingDailyGoal}
+                                onClick={() => void saveDailyGoal(minutes)}
+                                className={cx(
+                                  "min-h-[40px] rounded-pill border px-3.5 text-meta font-semibold tabular-nums transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60",
+                                  active
+                                    ? "border-accent-primary bg-accent-primary text-on-accent"
+                                    : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                                )}
+                              >
+                                {minutes} min
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <form onSubmit={handleCustomGoalSubmit} className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={5}
+                            max={600}
+                            step={1}
+                            value={customGoalInput}
+                            onChange={(e) => {
+                              setCustomGoalInput(e.target.value);
+                              if (customGoalError) setCustomGoalError(null);
+                            }}
+                            placeholder={t("dashboard.dailyGoalCustomPlaceholder")}
+                            aria-label={t("dashboard.dailyGoalCustomAria")}
+                            disabled={savingDailyGoal}
+                            className="min-h-touch-target w-36 rounded-control border border-border bg-surface-2 px-3 text-[16px] tabular-nums text-text-primary placeholder:text-text-tertiary focus:border-accent-primary focus:outline-none disabled:opacity-60 sm:text-meta"
+                          />
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={savingDailyGoal}
+                            className="min-h-touch-target"
+                          >
+                            {savingDailyGoal ? t("settings.saving") : t("settings.save")}
+                          </Button>
+                          <span className="text-caption text-text-tertiary">
+                            {t("settings.dailyGoalRangeHint")}
+                          </span>
+                        </form>
+                        {customGoalError ? (
+                          <p role="alert" className="text-caption text-danger">
+                            {customGoalError}
+                          </p>
+                        ) : null}
+                      </div>
+                    )}
                   </div>
                 </div>
               </Card>
@@ -1167,76 +1416,137 @@ export default function SettingsPage() {
             {/* ── Notification settings (full width) ── */}
             <div id="section-notifications" className="mt-section-gap scroll-mt-24">
               <Card as="section" aria-label={t("settings.notifications")}>
-              <h2 className="font-display text-h2 font-semibold text-text-primary">
-                {t("settings.notifications")}
-              </h2>
-
-              <div className="mt-4">
-                <p className="text-body text-text-secondary">
-                  {push.isSupported
-                    ? push.isSubscribed
-                      ? t("settings.pushOn")
-                      : t("settings.pushOff")
-                    : t("settings.pushUnsupported")}
-                </p>
-
-                {push.isSupported && (
-                  <Button
-                    variant={push.isSubscribed ? "outline" : "primary"}
-                    onClick={push.isSubscribed ? push.unsubscribe : push.subscribe}
-                    disabled={push.isLoading}
-                    className="mt-3"
-                  >
-                    {push.isLoading
-                      ? t("settings.pushLoading")
-                      : push.isSubscribed
-                        ? t("settings.pushDisable")
-                        : t("settings.pushEnable")}
-                  </Button>
-                )}
-
-                {push.error ? <ErrorState message={push.error} className="mt-2" /> : null}
-              </div>
-
-              {!preferencesLoaded ? (
-                <div className="mt-4">
-                  <LoadingSkeleton className="h-8 w-48" ariaLabel={t("settings.prefsLoading")} />
-                </div>
-              ) : preferencesError ? (
-                <ErrorState message={preferencesError} onRetry={loadPreferences} className="mt-4" />
-              ) : preferences ? (
-                <div className="mt-4">
-                  <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
-                    <div>
-                      <p className="text-body font-medium text-text-primary">{t("settings.allNotifications")}</p>
-                      <p className="mt-0.5 text-meta text-text-secondary">{t("settings.masterDesc")}</p>
-                    </div>
-                    <Switch
-                      checked={masterEnabled}
-                      disabled={savingKey === "masterEnabled"}
-                      onChange={(next) => updatePreference("masterEnabled", next)}
-                      label={t("settings.allNotifications")}
-                    />
+                {/* Push Status Header */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-control bg-accent-primary/12 text-accent-primary">
+                      <Icon name="bell" size={18} />
+                    </span>
+                    <h2 className="font-display text-h2 font-semibold text-text-primary">
+                      {t("settings.notifications")}
+                    </h2>
                   </div>
 
-                  <ul className="mt-4 flex flex-col gap-4">
-                    {PREFERENCE_ROWS.map((row) => (
-                      <li key={row.key} className="flex items-center justify-between gap-4 border-t border-border pt-4">
-                        <div className={!masterEnabled ? "opacity-50" : undefined}>
-                          <p className="text-body font-medium text-text-primary">{t(row.labelKey)}</p>
-                          <p className="mt-0.5 text-meta text-text-secondary">{t(row.descriptionKey)}</p>
-                        </div>
-                        <Switch
-                          checked={preferences[row.key]}
-                          disabled={!masterEnabled || savingKey === row.key}
-                          onChange={(next) => updatePreference(row.key, next)}
-                          label={t(row.labelKey)}
-                        />
-                      </li>
-                    ))}
-                  </ul>
+                  <span
+                    className={cx(
+                      "inline-flex items-center gap-1.5 rounded-pill border px-3 py-1 text-caption font-semibold",
+                      !push.isSupported
+                        ? "border-border bg-surface-2 text-text-tertiary"
+                        : notificationPermission === "denied"
+                          ? "border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                          : push.isSubscribed
+                            ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                            : "border-border bg-surface-2 text-text-secondary"
+                    )}
+                  >
+                    <span
+                      className={cx(
+                        "h-2 w-2 rounded-full",
+                        !push.isSupported
+                          ? "bg-text-tertiary"
+                          : notificationPermission === "denied"
+                            ? "bg-amber-500"
+                            : push.isSubscribed
+                              ? "bg-emerald-500"
+                              : "bg-text-tertiary"
+                      )}
+                      aria-hidden
+                    />
+                    <span>
+                      {!push.isSupported
+                        ? t("settings.pushBadgeUnsupported")
+                        : notificationPermission === "denied"
+                          ? t("settings.pushBadgeBlocked")
+                          : push.isSubscribed
+                            ? t("settings.pushBadgeEnabled")
+                            : t("settings.pushBadgeDisabled")}
+                    </span>
+                  </span>
                 </div>
-              ) : null}
+
+                <div className="mt-4">
+                  <p className="text-body text-text-secondary">
+                    {!push.isSupported
+                      ? t("settings.pushUnsupported")
+                      : notificationPermission === "denied"
+                        ? t("settings.pushBlockedHint")
+                        : push.isSubscribed
+                          ? t("settings.pushOn")
+                          : t("settings.pushOff")}
+                  </p>
+
+                  {push.isSupported && notificationPermission !== "denied" ? (
+                    <Button
+                      variant={push.isSubscribed ? "outline" : "primary"}
+                      onClick={() => void handlePushToggle()}
+                      disabled={push.isLoading}
+                      className="mt-3"
+                    >
+                      {push.isLoading
+                        ? t("settings.pushLoading")
+                        : push.isSubscribed
+                          ? t("settings.pushDisable")
+                          : t("settings.pushEnable")}
+                    </Button>
+                  ) : null}
+
+                  {push.error ? <ErrorState message={push.error} className="mt-2" /> : null}
+                </div>
+
+                {!preferencesLoaded ? (
+                  <div className="mt-4">
+                    <LoadingSkeleton className="h-8 w-48" ariaLabel={t("settings.prefsLoading")} />
+                  </div>
+                ) : preferencesError ? (
+                  <ErrorState message={preferencesError} onRetry={loadPreferences} className="mt-4" />
+                ) : preferences ? (
+                  <div className="mt-5 flex flex-col gap-3">
+                    <div className="flex items-center justify-between gap-4 rounded-card border border-border bg-surface-2/60 px-4 py-3">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-body font-semibold text-text-primary">{t("settings.allNotifications")}</p>
+                        <p className="mt-0.5 text-meta text-text-secondary">{t("settings.masterDesc")}</p>
+                      </div>
+                      <Switch
+                        checked={masterEnabled}
+                        disabled={savingKey !== null}
+                        onChange={(next) => void updatePreference("masterEnabled", next)}
+                        label={t("settings.allNotifications")}
+                      />
+                    </div>
+
+                    <ul
+                      className={cx(
+                        "divide-y divide-border overflow-hidden rounded-card border border-border bg-surface-1 transition-opacity duration-200",
+                        !masterEnabled && "opacity-55"
+                      )}
+                    >
+                      {PREFERENCE_ROWS.map((row) => (
+                        <li key={row.key} className="flex items-center justify-between gap-3 px-4 py-3">
+                          <div className="flex min-w-0 flex-1 items-center gap-3">
+                            <span
+                              className={cx(
+                                "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-control",
+                                row.iconTone
+                              )}
+                            >
+                              <Icon name={row.icon} size={17} />
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-body font-medium text-text-primary">{t(row.labelKey)}</p>
+                              <p className="mt-0.5 text-meta text-text-secondary">{t(row.descriptionKey)}</p>
+                            </div>
+                          </div>
+                          <Switch
+                            checked={preferences[row.key]}
+                            disabled={!masterEnabled || savingKey !== null}
+                            onChange={(next) => void updatePreference(row.key, next)}
+                            label={t(row.labelKey)}
+                          />
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
               </Card>
             </div>
 

@@ -10,6 +10,7 @@ import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { cx } from "@/lib/cx";
+import { formatStudyDuration } from "@/lib/format-duration";
 import { emitFriendsChanged } from "@/lib/sync-events";
 import {
   AppHeader,
@@ -47,15 +48,14 @@ interface MasteryTier {
 
 const MASTERY_TIERS: readonly MasteryTier[] = [
   { level: 1, nameKey: "profile.tier1", minQcms: 0 },
-  { level: 2, nameKey: "profile.tier2", minQcms: 50 },
-  { level: 3, nameKey: "profile.tier3", minQcms: 200 },
-  { level: 4, nameKey: "profile.tier4", minQcms: 500 },
-  { level: 5, nameKey: "profile.tier5", minQcms: 1000 },
+  { level: 2, nameKey: "profile.tier2", minQcms: 500 },
+  { level: 3, nameKey: "profile.tier3", minQcms: 2000 },
+  { level: 4, nameKey: "profile.tier4", minQcms: 6000 },
+  { level: 5, nameKey: "profile.tier5", minQcms: 15000 },
 ];
 
-function computeMasteryTier(totalQcms: number, sessionsCompleted: number) {
-  // Bonus weight for completed sessions so early students feel momentum too.
-  const effectivePoints = totalQcms + sessionsCompleted * 5;
+function computeMasteryTier(totalQcms: number) {
+  const effectivePoints = Math.max(0, totalQcms);
   let currentIdx = 0;
   for (let i = MASTERY_TIERS.length - 1; i >= 0; i--) {
     if (effectivePoints >= MASTERY_TIERS[i]!.minQcms) {
@@ -99,7 +99,7 @@ export default function ProfilePage() {
   // Single /progress/me fetch covers both progress AND streak (no redundant /streaks/me).
   const progress = useApiResource<ProgressSummary>(canFetch ? "/progress/me" : null);
   const qcmStats = useApiResource<QcmStats>(canFetch ? "/progress/qcm-stats" : null);
-  const badgesData = useApiResource<{ badges: EarnedBadge[] }>(canFetch ? "/badges/me" : null);
+  const badgesData = useApiResource<{ badges: EarnedBadge[] }>(canFetch ? "/badges" : null);
   const readiness = useApiResource<ExamReadiness>(canFetch ? "/progress/readiness" : null);
   const friendsData = useApiResource<{ friends: FriendSummary[] }>(canFetch ? "/friends" : null);
   const subscription = useApiResource<{ subscription: Subscription | null }>(canFetch ? "/subscriptions/me" : null);
@@ -275,17 +275,7 @@ export default function ProfilePage() {
 
   const totalQcms = qcmStats.data?.totalQuestionsAnswered ?? 0;
   const sessionsCompleted = qcmStats.data?.sessionsCompleted ?? progress.data?.totalCompletedSessions ?? 0;
-  const tier = useMemo(
-    () => computeMasteryTier(totalQcms, sessionsCompleted),
-    [totalQcms, sessionsCompleted]
-  );
-
-  function formatDuration(seconds: number): string {
-    if (seconds <= 0) return "—";
-    const m = Math.floor(seconds / 60);
-    const s = seconds % 60;
-    return m > 0 ? `${m} min ${s.toString().padStart(2, "0")}s` : `${s}s`;
-  }
+  const tier = useMemo(() => computeMasteryTier(totalQcms), [totalQcms]);
 
   async function handleShareStats() {
     const currentStreak = progress.data?.streak.currentStreakDays ?? 0;
@@ -523,6 +513,11 @@ export default function ProfilePage() {
                 subtitle={t("profile.streakBest", {
                   n: progress.data?.streak.longestStreakDays ?? 0,
                 })}
+                icon={
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-control bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                    <Icon name="flame" size={16} />
+                  </span>
+                }
                 loading={progress.isLoading}
                 tone="primary"
               />
@@ -530,6 +525,11 @@ export default function ProfilePage() {
                 label={t("suivi.accuracy")}
                 value={overallAccuracy !== null ? `${overallAccuracy}%` : "—"}
                 subtitle={t("suivi.accuracySubtitle")}
+                icon={
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-control bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                    <Icon name="target" size={16} />
+                  </span>
+                }
                 loading={qcmStats.isLoading}
                 tone="suivi"
               />
@@ -541,6 +541,11 @@ export default function ProfilePage() {
                     : "—"
                 }
                 subtitle={t("suivi.avgScoreSubtitle")}
+                icon={
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-control bg-accent-qcm/15 text-accent-qcm">
+                    <Icon name="progress" size={16} />
+                  </span>
+                }
                 loading={progress.isLoading}
                 tone="qcm"
               />
@@ -548,6 +553,11 @@ export default function ProfilePage() {
                 label={t("profile.readiness")}
                 value={readinessData ? readinessData.score : "—"}
                 subtitle="/100"
+                icon={
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-control bg-accent-secondary/15 text-accent-secondary">
+                    <Icon name="ai" size={16} />
+                  </span>
+                }
                 loading={readiness.isLoading}
                 tone={
                   readinessData && readinessData.score !== null && readinessData.score >= 70
@@ -559,7 +569,7 @@ export default function ProfilePage() {
                 <Link
                   href="/classement"
                   aria-label={t("profile.openLeaderboard")}
-                  className="block rounded-card transition hover:brightness-105 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  className="col-span-2 block rounded-card transition hover:brightness-105 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:col-span-1"
                 >
                   <MetricCard
                     label={t("nav.leaderboard")}
@@ -568,6 +578,11 @@ export default function ProfilePage() {
                       cohortRank !== null && cohortRows.length > 0
                         ? t("profile.cohortRankOf", { total: cohortRows.length })
                         : t("profile.cohort")
+                    }
+                    icon={
+                      <span className="inline-flex h-8 w-8 items-center justify-center rounded-control bg-accent-primary/15 text-accent-primary">
+                        <Icon name="trophy" size={16} />
+                      </span>
                     }
                     loading={leaderboard.isLoading}
                     tone="primary"
@@ -591,7 +606,7 @@ export default function ProfilePage() {
               </span>
             </div>
             {friends.length > 0 && (
-              <div className="relative">
+              <div className="relative w-full sm:w-56">
                 <input
                   type="search"
                   value={friendSearch}
@@ -646,11 +661,11 @@ export default function ProfilePage() {
               {t("profile.noMatchFriends", { q: friendSearch })}
             </p>
           ) : (
-            <ul className="mt-3 flex flex-col gap-1">
+            <ul className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               {filteredFriends.map((friend) => (
                 <li
                   key={friend.id}
-                  className="flex min-h-touch-target items-center gap-3 rounded-card border border-border bg-surface-1 px-3 py-2 shadow-card transition hover:border-border-strong hover:bg-surface-2"
+                  className="flex min-h-touch-target items-center gap-3 rounded-card border border-border bg-surface-1 p-3 shadow-card transition hover:border-border-strong hover:bg-surface-2"
                 >
                   <Link
                     href={`/amis/${friend.id}`}
@@ -661,16 +676,16 @@ export default function ProfilePage() {
                       name={friend.fullName}
                       seed={friend.id}
                       photoUrl={friend.profilePhotoUrl}
-                      size={32}
+                      size={40}
                     />
-                    <span className="truncate text-body font-medium text-text-primary">
+                    <span className="truncate text-body font-semibold text-text-primary">
                       {friend.fullName}
                     </span>
                   </Link>
                   <button
                     type="button"
                     onClick={() => void messageFriend(friend.id)}
-                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-pill border border-accent-qcm/50 bg-accent-qcm px-3 text-caption font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                    className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-pill border border-accent-qcm/50 bg-accent-qcm px-3.5 text-caption font-semibold text-on-accent transition hover:brightness-110 active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                   >
                     <Icon name="messages" size={14} />
                     {t("friends.message")}
@@ -782,16 +797,16 @@ export default function ProfilePage() {
             <LoadingSkeleton className="mt-3 h-24 w-full rounded-card" ariaLabel={t("common.loading")} />
           ) : qcmStats.data ? (
             <Card className="mt-3">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-meta font-semibold text-text-primary">
                   {t("profile.answeredSummary", { total: totalQcms })}
                 </p>
                 {gradedCount > 0 ? (
-                  <div className="flex items-center gap-3 text-caption font-semibold tabular-nums">
-                    <span className="text-success">
+                  <div className="flex flex-wrap items-center gap-2 text-caption font-semibold tabular-nums">
+                    <span className="inline-flex items-center gap-1 rounded-pill border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-0.5 text-emerald-700 dark:text-emerald-300">
                       ✓ {t("suivi.qcmCorrectCount", { count: qcmCorrect, pct: overallAccuracy ?? 0 })}
                     </span>
-                    <span className="text-danger">
+                    <span className="inline-flex items-center gap-1 rounded-pill border border-rose-500/35 bg-rose-500/12 px-2.5 py-0.5 text-rose-700 dark:text-rose-300">
                       ✕{" "}
                       {t("suivi.qcmIncorrectCount", {
                         count: qcmIncorrect,
@@ -804,18 +819,18 @@ export default function ProfilePage() {
                 )}
               </div>
               <div
-                className="mt-2.5 flex h-2.5 w-full overflow-hidden rounded-pill bg-surface-3"
+                className="mt-3 flex h-3.5 w-full overflow-hidden rounded-pill bg-surface-3"
                 role="img"
                 aria-label={t("suivi.qcmRatioAria", { correct: qcmCorrect, incorrect: qcmIncorrect })}
               >
                 {gradedCount > 0 ? (
                   <>
                     <div
-                      className="h-full bg-success transition-[width] duration-300"
+                      className="h-full bg-success transition-[width] duration-500 ease-out"
                       style={{ width: `${overallAccuracy ?? 0}%` }}
                     />
                     <div
-                      className="h-full bg-danger transition-[width] duration-300"
+                      className="h-full bg-danger transition-[width] duration-500 ease-out"
                       style={{ width: `${100 - (overallAccuracy ?? 0)}%` }}
                     />
                   </>
@@ -824,7 +839,7 @@ export default function ProfilePage() {
             </Card>
           ) : null}
 
-          <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-3">
+          <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
             <MetricCard
               label={t("suivi.sessionsDone")}
               value={qcmStats.data?.sessionsCompleted ?? 0}
@@ -854,28 +869,46 @@ export default function ProfilePage() {
               label={t("profile.avgDuration")}
               value={
                 qcmStats.data && qcmStats.data.averageSessionDurationSeconds > 0
-                  ? formatDuration(qcmStats.data.averageSessionDurationSeconds)
+                  ? formatStudyDuration(qcmStats.data.averageSessionDurationSeconds)
                   : "—"
               }
-              subtitle={`max ${qcmStats.data ? formatDuration(qcmStats.data.longestSessionDurationSeconds) : "—"}`}
+              subtitle={`max ${
+                qcmStats.data && qcmStats.data.longestSessionDurationSeconds > 0
+                  ? formatStudyDuration(qcmStats.data.longestSessionDurationSeconds)
+                  : "—"
+              }`}
               loading={qcmStats.isLoading}
               tone="suivi"
             />
-            <MetricCard
-              label={t("profile.coverage")}
-              value={curriculumCoverage !== undefined ? `${curriculumCoverage}%` : "—"}
-              subtitle={t("profile.lessonsViewed")}
-              loading={readiness.isLoading}
-              tone="library"
-            />
-            <MetricCard
-              label={t("profile.recordStreak")}
-              value={qcmStats.data?.streakRecord ?? progress.data?.streak.longestStreakDays ?? 0}
-              subtitle={t("profile.streakDays")}
-              loading={qcmStats.isLoading}
-              tone="success"
-            />
           </div>
+
+          {/* Programme Coverage Progress Strip */}
+          {readiness.isLoading ? (
+            <LoadingSkeleton className="mt-3 h-20 w-full rounded-card" ariaLabel={t("common.loading")} />
+          ) : (
+            <Card className="mt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-control bg-accent-library/15 text-accent-library">
+                    <Icon name="library" size={15} />
+                  </span>
+                  <div>
+                    <p className="text-meta font-semibold text-text-primary">{t("profile.coverage")}</p>
+                    <p className="text-caption text-text-tertiary">{t("profile.lessonsViewed")}</p>
+                  </div>
+                </div>
+                <span className="font-display text-h3 font-bold tabular-nums text-text-primary">
+                  {curriculumCoverage !== undefined ? `${curriculumCoverage}%` : "—"}
+                </span>
+              </div>
+              <ProgressBar
+                className="mt-2.5"
+                value={curriculumCoverage ?? 0}
+                label={t("profile.coverage")}
+                tone={curriculumCoverage !== undefined && curriculumCoverage >= 70 ? "success" : "secondary"}
+              />
+            </Card>
+          )}
         </section>
       </main>
 
