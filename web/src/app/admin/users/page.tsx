@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
@@ -161,14 +161,17 @@ function AdminUsersPageContent() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { lang, t } = useLanguage();
   const toast = useToast();
+  const router = useRouter();
   const searchParams = useSearchParams();
 
   const isAdmin = Boolean(
     user?.roles?.some((r) => r === "admin" || r === "super_admin")
   );
 
-  // Deep-link ?search=... via useSearchParams (SSR + client-nav safe)
+  // Deep-link ?search=... and ?userId=... via useSearchParams (SSR + client-nav safe)
   const urlSearch = searchParams.get("search")?.trim() ?? "";
+  const urlUserId = searchParams.get("userId")?.trim() ?? "";
+  const [clearedUserId, setClearedUserId] = useState<string | null>(null);
   const [manualSearch, setManualSearch] = useState<string | null>(null);
   const searchInput = manualSearch !== null ? manualSearch : urlSearch;
   const [debouncedManualSearch, setDebouncedManualSearch] = useState("");
@@ -182,6 +185,8 @@ function AdminUsersPageContent() {
   }, [manualSearch]);
 
   const effectiveSearch = manualSearch === null ? urlSearch : debouncedManualSearch;
+  const activeUrlUserId =
+    urlUserId && clearedUserId !== urlUserId && manualSearch === null ? urlUserId : "";
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [suspiciousOnly, setSuspiciousOnly] = useState(false);
@@ -220,7 +225,11 @@ function AdminUsersPageContent() {
     status: statusFilter,
     plan: planFilter,
   });
-  if (effectiveSearch) query.set("search", effectiveSearch);
+  if (activeUrlUserId) {
+    query.set("userId", activeUrlUserId);
+  } else if (effectiveSearch) {
+    query.set("search", effectiveSearch);
+  }
   if (suspiciousOnly) query.set("suspicious", "1");
   const endpoint = isAdmin ? `/admin/users?${query.toString()}` : null;
 
@@ -323,11 +332,12 @@ function AdminUsersPageContent() {
     }
   }
 
-  function renderTidyActions(row: AdminUserRow) {
+  function renderTidyActions(row: AdminUserRow, options?: { flipUp?: boolean }) {
     const isSelf = row.id === user?.id;
     const isSuperAdmin = row.roles.includes("super_admin");
     const isBusy = busyUserId === row.id;
     const isQcmBlocked = Boolean(row.qcmBlockedAt);
+    const flipUp = Boolean(options?.flipUp);
 
     const canVerify = !row.emailVerifiedAt && row.status !== "deleted";
     const canUnblockQcm = isQcmBlocked && row.status !== "deleted";
@@ -380,7 +390,10 @@ function AdminUsersPageContent() {
             {menuOpen ? (
               <div
                 role="menu"
-                className="absolute right-0 z-30 mt-1.5 w-48 overflow-hidden rounded-control border border-border bg-surface-1 p-1 shadow-card-lg"
+                className={cx(
+                  "absolute right-0 z-30 w-48 overflow-hidden rounded-control border border-border bg-surface-1 p-1 shadow-card-lg",
+                  flipUp ? "bottom-full mb-1.5" : "top-full mt-1.5"
+                )}
               >
                 {canVerify ? (
                   <button
@@ -439,6 +452,119 @@ function AdminUsersPageContent() {
               </div>
             ) : null}
           </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  function renderMobileActions(row: AdminUserRow) {
+    const isSelf = row.id === user?.id;
+    const isSuperAdmin = row.roles.includes("super_admin");
+    const isBusy = busyUserId === row.id;
+    const isQcmBlocked = Boolean(row.qcmBlockedAt);
+
+    const canVerify = !row.emailVerifiedAt && row.status !== "deleted";
+    const canUnblockQcm = isQcmBlocked && row.status !== "deleted";
+    const canBlockQcm = !isQcmBlocked && row.status === "active" && !isSelf && !isSuperAdmin;
+    const canSuspend = row.status === "active" && !isSelf && !isSuperAdmin;
+    const canReactivate = row.status === "suspended";
+
+    if (row.status === "deleted") {
+      return <span className="text-caption text-text-tertiary">—</span>;
+    }
+
+    const basePill =
+      "inline-flex min-h-[36px] items-center justify-center rounded-pill border px-3 py-1.5 text-caption font-medium transition disabled:opacity-50";
+
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <Link
+          href={`/admin/roles?userId=${row.id}`}
+          className={cx(
+            basePill,
+            "border-border bg-surface-1 text-text-secondary hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300"
+          )}
+        >
+          {t("adminUsers.linkRoles")}
+        </Link>
+        {canSuspend ? (
+          <Link
+            href={`/admin/reports?restrictUserId=${row.id}`}
+            className={cx(
+              basePill,
+              "border-border bg-surface-1 text-text-secondary hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-700 dark:hover:text-rose-300"
+            )}
+          >
+            {t("adminUsers.linkRestrict")}
+          </Link>
+        ) : null}
+        {canVerify ? (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void handleVerifyEmail(row)}
+            className={cx(
+              basePill,
+              "border-border bg-surface-2 text-text-primary hover:border-border-strong"
+            )}
+          >
+            {t("adminUsers.actionVerifyEmail")}
+          </button>
+        ) : null}
+        {canUnblockQcm ? (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void handleToggleQcmBlock(row, false)}
+            className={cx(
+              basePill,
+              "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
+            )}
+          >
+            {t("adminUsers.actionUnblockQcm")}
+          </button>
+        ) : null}
+        {canBlockQcm ? (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void handleToggleQcmBlock(row, true)}
+            className={cx(
+              basePill,
+              "border-amber-500/40 bg-amber-500/10 text-amber-800 hover:bg-amber-500/15 dark:text-amber-300"
+            )}
+          >
+            {t("adminUsers.actionBlockQcm")}
+          </button>
+        ) : null}
+        {canSuspend ? (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => {
+              setSuspendError(null);
+              setSuspendTarget(row);
+            }}
+            className={cx(
+              basePill,
+              "border-rose-500/40 bg-rose-500/10 text-rose-700 hover:bg-rose-500/15 dark:text-rose-300"
+            )}
+          >
+            {t("adminUsers.actionSuspend")}
+          </button>
+        ) : null}
+        {canReactivate ? (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void handleReactivate(row)}
+            className={cx(
+              basePill,
+              "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
+            )}
+          >
+            {t("adminUsers.actionReactivate")}
+          </button>
         ) : null}
       </div>
     );
@@ -839,9 +965,25 @@ function AdminUsersPageContent() {
           {/* Users List */}
           <section aria-label={t("adminUsers.listTitle")} className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-h3 font-semibold text-text-primary">
-                {t("adminUsers.listTitle")}
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-h3 font-semibold text-text-primary">
+                  {t("adminUsers.listTitle")}
+                </h2>
+                {activeUrlUserId ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClearedUserId(urlUserId);
+                      setPage(1);
+                      router.replace("/admin/users");
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-pill border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-caption font-semibold text-emerald-800 transition hover:bg-emerald-500/20 dark:text-emerald-200"
+                    title={t("adminUsers.filteredByUserId")}
+                  >
+                    {t("adminUsers.clearUserFilter")}
+                  </button>
+                ) : null}
+              </div>
               {usersRes.data ? (
                 <span className="text-caption text-text-tertiary tabular-nums">
                   {t("adminUsers.showingFiltered", {
@@ -896,10 +1038,11 @@ function AdminUsersPageContent() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border text-meta">
-                        {users.map((row) => {
+                        {users.map((row, rowIndex) => {
                           const displayName = row.fullName || row.name;
                           const roleList = row.roles.length > 0 ? row.roles : [row.role];
                           const isCopied = copiedPhoneId === row.id;
+                          const flipUp = users.length >= 3 && rowIndex >= users.length - 2;
                           return (
                             <tr key={row.id} className="transition hover:bg-surface-2/40">
                               <td className="px-4 py-3.5 align-top">
@@ -1068,7 +1211,7 @@ function AdminUsersPageContent() {
                               </td>
 
                               <td className="px-4 py-3.5 align-top text-right">
-                                {renderTidyActions(row)}
+                                {renderTidyActions(row, { flipUp })}
                               </td>
                             </tr>
                           );
@@ -1225,7 +1368,7 @@ function AdminUsersPageContent() {
                         </div>
 
                         <div className="border-t border-border pt-2.5">
-                          {renderTidyActions(row)}
+                          {renderMobileActions(row)}
                         </div>
                       </Card>
                     );

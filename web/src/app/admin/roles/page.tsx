@@ -577,7 +577,7 @@ function AdminRolesPageContent() {
           <div
             role="tablist"
             aria-label={t("admin.rolesStaffTitle")}
-            className="flex flex-wrap items-center gap-2"
+            className="flex items-center gap-2 overflow-x-auto pb-1"
           >
             {filterPills.map((pill) => {
               const active = roleFilter === pill.key;
@@ -590,7 +590,7 @@ function AdminRolesPageContent() {
                   aria-selected={active}
                   onClick={() => setRoleFilter(pill.key)}
                   className={cx(
-                    "inline-flex items-center gap-2 rounded-pill border px-3.5 py-1.5 text-caption font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                    "inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-pill border px-3.5 py-1.5 text-caption font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                     active
                       ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-800 shadow-sm dark:text-emerald-200"
                       : "border-border bg-surface-1 text-text-secondary hover:border-border-strong hover:bg-surface-2 hover:text-text-primary"
@@ -699,7 +699,7 @@ function AdminRolesPageContent() {
                               <span
                                 key={role}
                                 className={cx(
-                                  "inline-flex items-center gap-1 rounded-pill border px-2.5 py-0.5 text-caption font-medium",
+                                  "inline-flex items-center gap-1 rounded-pill border px-2.5 py-1 text-caption font-medium sm:py-0.5",
                                   rolePillClass(role)
                                 )}
                               >
@@ -732,7 +732,7 @@ function AdminRolesPageContent() {
                                     }}
                                     aria-label={`${t("admin.rolesRevoke")} ${role}`}
                                     title={t("admin.rolesRevoke")}
-                                    className="ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full text-current opacity-70 transition hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/15"
+                                    className="ml-0.5 inline-flex h-6 w-6 items-center justify-center rounded-full text-current opacity-75 transition hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/15 sm:h-5 sm:w-5"
                                   >
                                     ×
                                   </button>
@@ -1072,7 +1072,7 @@ function AdminRolesPageContent() {
                           {legacyRolesOnSelected.map((role) => (
                             <span
                               key={role}
-                              className="inline-flex items-center gap-1.5 rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-caption text-text-secondary"
+                              className="inline-flex items-center gap-1.5 rounded-pill border border-border bg-surface-2 px-2.5 py-1 text-caption text-text-secondary sm:py-0.5"
                             >
                               <span>{role}</span>
                               <button
@@ -1084,7 +1084,7 @@ function AdminRolesPageContent() {
                                 }}
                                 aria-label={`${t("admin.rolesRevoke")} ${role}`}
                                 title={t("admin.rolesRevoke")}
-                                className="inline-flex h-4 w-4 items-center justify-center rounded-full opacity-70 transition hover:bg-surface-3 hover:opacity-100"
+                                className="inline-flex h-6 w-6 items-center justify-center rounded-full opacity-75 transition hover:bg-surface-3 hover:opacity-100 sm:h-5 sm:w-5"
                               >
                                 ×
                               </button>

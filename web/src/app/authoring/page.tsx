@@ -290,6 +290,8 @@ function CurriculumUnitPicker({
         <Select
           id={`${idPrefix}-faculty`}
           label={t("authoring.facultyLabel")}
+          fieldClassName="min-w-0"
+          className="text-base sm:text-meta"
           value={value.facultyId}
           disabled={facultiesLoading}
           onChange={(e) => {
@@ -314,6 +316,8 @@ function CurriculumUnitPicker({
         <Select
           id={`${idPrefix}-year`}
           label={t("authoring.yearLabel")}
+          fieldClassName="min-w-0"
+          className="text-base sm:text-meta"
           value={value.yearId}
           disabled={!value.facultyId || yearsLoading}
           onChange={(e) => {
@@ -338,6 +342,8 @@ function CurriculumUnitPicker({
         <Select
           id={`${idPrefix}-module`}
           label={t("authoring.moduleLabel")}
+          fieldClassName="min-w-0"
+          className="text-base sm:text-meta"
           value={value.moduleId}
           disabled={!value.yearId || modulesLoading}
           onChange={(e) => {
@@ -363,6 +369,8 @@ function CurriculumUnitPicker({
         <Select
           id={`${idPrefix}-unit`}
           label={t("authoring.unitLabel")}
+          fieldClassName="min-w-0"
+          className="text-base sm:text-meta"
           value={value.unitId}
           disabled={!value.moduleId || unitsLoading}
           onChange={(e) => {
@@ -416,6 +424,7 @@ function QuestionStudio({
   const [body, setBody] = useState("");
   const [explanation, setExplanation] = useState("");
   const [options, setOptions] = useState<OptionRow[]>(() => defaultOptionRows());
+  const [showMobilePreview, setShowMobilePreview] = useState(false);
   const [busyAction, setBusyAction] = useState<"draft" | "submit" | "publish" | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -612,7 +621,7 @@ function QuestionStudio({
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
       {/* LEFT — 7 COLS EDITOR */}
-      <div className="flex flex-col gap-5 lg:col-span-7">
+      <div className="flex min-w-0 flex-col gap-5 lg:col-span-7">
         {isEditing && editingQuestion?.reviewComment && (
           <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4">
             <p className="text-caption font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
@@ -671,6 +680,7 @@ function QuestionStudio({
             <Textarea
               id="studio-question-body"
               rows={4}
+              className="text-base sm:text-meta"
               value={body}
               onChange={(e) => setBody(e.target.value)}
               placeholder={t("authoring.bodyPlaceholder")}
@@ -703,7 +713,7 @@ function QuestionStudio({
                     <div
                       key={index}
                       className={cx(
-                        "flex items-center gap-2.5 rounded-xl border p-2 transition",
+                        "flex min-w-0 items-center gap-2.5 rounded-xl border p-2 transition",
                         row.isCorrect
                           ? "border-emerald-500/60 bg-emerald-500/[0.06]"
                           : "border-border bg-surface-2/40 hover:border-border-strong"
@@ -736,7 +746,7 @@ function QuestionStudio({
                         value={row.bodyText}
                         onChange={(e) => updateOptionText(index, e.target.value)}
                         placeholder={t("authoring.optionPlaceholder", { letter })}
-                        className="w-full bg-transparent px-1 py-1.5 text-body text-text-primary placeholder:text-text-tertiary focus:outline-none"
+                        className="min-w-0 flex-1 bg-transparent px-1 py-1.5 text-base text-text-primary placeholder:text-text-tertiary focus:outline-none sm:text-meta"
                       />
 
                       {options.length > MIN_OPTIONS && (
@@ -777,6 +787,7 @@ function QuestionStudio({
             <Textarea
               id="studio-question-explanation"
               rows={4}
+              className="text-base sm:text-meta"
               value={explanation}
               onChange={(e) => setExplanation(e.target.value)}
               placeholder={t("authoring.explanationPlaceholder")}
@@ -791,6 +802,8 @@ function QuestionStudio({
             <Select
               id="studio-source"
               label={t("authoring.sourceLabel")}
+              fieldClassName="min-w-0"
+              className="text-base sm:text-meta"
               value={source}
               onChange={(e) => setSource(e.target.value as QuestionSource)}
             >
@@ -802,6 +815,8 @@ function QuestionStudio({
             <Select
               id="studio-difficulty"
               label={t("authoring.difficultyLabel")}
+              fieldClassName="min-w-0"
+              className="text-base sm:text-meta"
               value={difficulty}
               onChange={(e) => setDifficulty(e.target.value)}
             >
@@ -814,6 +829,8 @@ function QuestionStudio({
             <Input
               id="studio-exam-year"
               label={t("authoring.examYearLabel")}
+              fieldClassName="min-w-0"
+              className="text-base sm:text-meta"
               type="number"
               min={1990}
               max={2035}
@@ -822,10 +839,11 @@ function QuestionStudio({
               placeholder={t("authoring.examYearPlaceholder")}
             />
 
-            <div>
+            <div className="min-w-0">
               <Input
                 id="studio-sitting-label"
                 label={t("authoring.sittingLabel")}
+                className="text-base sm:text-meta"
                 type="text"
                 list="studio-sitting-presets"
                 maxLength={80}
@@ -840,10 +858,11 @@ function QuestionStudio({
               </datalist>
             </div>
 
-            <div className="sm:col-span-2">
+            <div className="min-w-0 sm:col-span-2">
               <Input
                 id="studio-period"
                 label={t("authoring.periodLabel")}
+                className="text-base sm:text-meta"
                 type="text"
                 list="studio-period-presets"
                 maxLength={80}
@@ -917,17 +936,42 @@ function QuestionStudio({
         </Card>
       </div>
 
-      {/* RIGHT — 5 COLS STICKY LIVE STUDENT PREVIEW */}
-      <aside className="lg:sticky lg:top-24 lg:col-span-5">
-        <div className="overflow-hidden rounded-2xl border border-border bg-surface shadow-sm">
-          <div className="flex items-center justify-between border-b border-border bg-surface-2/70 px-4 py-3">
-            <div className="flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-emerald-500" />
-              <p className="text-caption font-semibold uppercase tracking-wide text-text-secondary">
+      {/* RIGHT — 5 COLS STICKY LIVE STUDENT PREVIEW (Collapsible on mobile/tablet) */}
+      <aside className="min-w-0 lg:sticky lg:top-24 lg:col-span-5">
+        <button
+          type="button"
+          aria-expanded={showMobilePreview}
+          onClick={() => setShowMobilePreview((prev) => !prev)}
+          className="mb-3 flex w-full items-center justify-between gap-2 rounded-2xl border border-border bg-surface px-4 py-3 text-meta font-semibold text-text-primary shadow-sm transition hover:border-border-strong lg:hidden"
+        >
+          <span className="inline-flex items-center gap-2">
+            <svg viewBox="0 0 20 20" className="h-4 w-4 text-emerald-600 dark:text-emerald-400" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+              <path d="M2.5 10s2.8-5 7.5-5 7.5 5 7.5 5-2.8 5-7.5 5-7.5-5-7.5-5z" strokeLinejoin="round" />
+              <circle cx="10" cy="10" r="2.2" />
+            </svg>
+            <span>{t("authoring.togglePreview")}</span>
+          </span>
+          <svg
+            viewBox="0 0 20 20"
+            className={cx("h-4 w-4 text-text-secondary transition-transform", showMobilePreview && "rotate-180")}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            aria-hidden
+          >
+            <path d="M5.5 7.5L10 12l4.5-4.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+
+        <div className={cx("overflow-hidden rounded-2xl border border-border bg-surface shadow-sm", !showMobilePreview && "hidden lg:block")}>
+          <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2/70 px-4 py-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+              <p className="truncate text-caption font-semibold uppercase tracking-wide text-text-secondary">
                 {t("authoring.previewTitle")}
               </p>
             </div>
-            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-caption font-semibold text-emerald-700 dark:text-emerald-300">
+            <span className="shrink-0 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-caption font-semibold text-emerald-700 dark:text-emerald-300">
               {type}
             </span>
           </div>
@@ -936,7 +980,7 @@ function QuestionStudio({
             {/* Breadcrumb & Metadata Chips */}
             <div className="flex flex-wrap items-center gap-1.5">
               {(curriculum.moduleName || curriculum.unitName) && (
-                <span className="rounded-full bg-surface-2 px-2.5 py-0.5 text-caption font-medium text-text-secondary">
+                <span className="max-w-full truncate rounded-full bg-surface-2 px-2.5 py-0.5 text-caption font-medium text-text-secondary">
                   {[curriculum.moduleName, curriculum.unitName].filter(Boolean).join(" · ")}
                 </span>
               )}
@@ -1410,10 +1454,11 @@ function LessonStudio({
 
       <Card className="rounded-2xl p-5 shadow-sm">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div className="sm:col-span-2">
+          <div className="min-w-0 sm:col-span-2">
             <Input
               id="studio-lesson-title"
               label={t("authoring.titleLabel")}
+              className="text-base sm:text-meta"
               type="text"
               required
               value={title}
@@ -1425,6 +1470,8 @@ function LessonStudio({
           <Select
             id="studio-lesson-tier"
             label={t("authoring.tierLabel")}
+            fieldClassName="min-w-0"
+            className="text-base sm:text-meta"
             value={contentTier}
             onChange={(e) => setContentTier(e.target.value as ContentTier)}
           >
@@ -1445,6 +1492,7 @@ function LessonStudio({
           <Textarea
             id="studio-lesson-body"
             rows={10}
+            className="text-base sm:text-meta"
             value={body}
             onChange={(e) => setBody(e.target.value)}
             placeholder={t("authoring.lessonBodyPlaceholder")}
@@ -1612,6 +1660,7 @@ function PayoutsStudioCard() {
           <Input
             id="payout-amount"
             label={t("pay.amount")}
+            className="text-base sm:text-meta"
             type="number"
             min="500"
             value={amount}
@@ -1620,6 +1669,7 @@ function PayoutsStudioCard() {
           <Textarea
             id="payout-note"
             label={t("pay.note")}
+            className="text-base sm:text-meta"
             rows={3}
             value={note}
             onChange={(e) => setNote(e.target.value)}
@@ -1768,7 +1818,7 @@ export default function AuthoringPage() {
                 <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </div>
-            <div>
+            <div className="min-w-0">
               <h1 className="font-display text-h2 font-bold tracking-tight text-text-primary sm:text-h1">
                 {t("authoring.studioTitle")}
               </h1>
@@ -1809,14 +1859,14 @@ export default function AuthoringPage() {
       {/* 2. Segmented Studio Tabs */}
       <nav
         aria-label={t("authoring.studioTitle")}
-        className="mt-6 flex flex-wrap items-center justify-between gap-3"
+        className="mt-6 flex min-w-0 flex-wrap items-center justify-between gap-3"
       >
-        <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-border bg-surface-2/80 p-1.5">
+        <div className="flex max-w-full items-center gap-1.5 overflow-x-auto rounded-2xl border border-border bg-surface-2/80 p-1.5">
           <button
             type="button"
             onClick={() => setActiveTab("question")}
             className={cx(
-              "inline-flex items-center gap-2 rounded-xl px-4 py-2 text-meta font-semibold transition",
+              "inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-meta font-semibold transition",
               activeTab === "question"
                 ? "bg-surface text-text-primary shadow-sm"
                 : "text-text-secondary hover:text-text-primary"
@@ -1829,7 +1879,7 @@ export default function AuthoringPage() {
             type="button"
             onClick={() => setActiveTab("drafts")}
             className={cx(
-              "inline-flex items-center gap-2 rounded-xl px-4 py-2 text-meta font-semibold transition",
+              "inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-meta font-semibold transition",
               activeTab === "drafts"
                 ? "bg-surface text-text-primary shadow-sm"
                 : "text-text-secondary hover:text-text-primary"
@@ -1847,7 +1897,7 @@ export default function AuthoringPage() {
             type="button"
             onClick={() => setActiveTab("lesson")}
             className={cx(
-              "inline-flex items-center gap-2 rounded-xl px-4 py-2 text-meta font-semibold transition",
+              "inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-meta font-semibold transition",
               activeTab === "lesson"
                 ? "bg-surface text-text-primary shadow-sm"
                 : "text-text-secondary hover:text-text-primary"
@@ -1861,7 +1911,7 @@ export default function AuthoringPage() {
               type="button"
               onClick={() => setActiveTab("payouts")}
               className={cx(
-                "inline-flex items-center gap-2 rounded-xl px-4 py-2 text-meta font-semibold transition",
+                "inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-meta font-semibold transition",
                 activeTab === "payouts"
                   ? "bg-surface text-text-primary shadow-sm"
                   : "text-text-secondary hover:text-text-primary"

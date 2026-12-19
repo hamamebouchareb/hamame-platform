@@ -400,7 +400,7 @@ function AdminReportsPageContent() {
               <div
                 role="tablist"
                 aria-label={t("admin.reportsQueue")}
-                className="inline-flex flex-wrap items-center gap-1.5 rounded-pill border border-border bg-surface-2/60 p-1"
+                className="flex max-w-full items-center gap-1.5 overflow-x-auto rounded-pill border border-border bg-surface-2/60 p-1"
               >
                 {tabs.map((tab) => {
                   const active = statusTab === tab.key;
@@ -415,7 +415,7 @@ function AdminReportsPageContent() {
                         setPage(1);
                       }}
                       className={cx(
-                        "inline-flex items-center gap-1.5 rounded-pill px-3.5 py-1.5 text-caption font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                        "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill px-3.5 py-1.5 text-caption font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                         active
                           ? "bg-emerald-500/15 text-emerald-800 shadow-sm ring-1 ring-emerald-500/40 dark:text-emerald-200"
                           : "text-text-secondary hover:text-text-primary"
@@ -597,7 +597,7 @@ function AdminReportsPageContent() {
 
                           {item.targetUserId ? (
                             <Link
-                              href="/admin/users"
+                              href={`/admin/users?userId=${encodeURIComponent(item.targetUserId)}`}
                               className="text-caption font-semibold text-text-secondary transition hover:text-text-primary"
                             >
                               {t("admin.rolesProfileLink")}
