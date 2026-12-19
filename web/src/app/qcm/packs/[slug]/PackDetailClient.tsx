@@ -152,10 +152,12 @@ export default function PackDetailClient({
   packKey,
   initialFacultySlug = null,
   initialResTab = "annales",
+  embedded = false,
 }: {
   packKey: string;
   initialFacultySlug?: string | null;
   initialResTab?: ResidanatTab;
+  embedded?: boolean;
 }) {
   const router = useRouter();
   const { logout } = useAuth();
@@ -752,33 +754,24 @@ export default function PackDetailClient({
     );
   }
 
-  return (
-    <PageShell
-      user={user}
-      isHydrated={isHydrated}
-      onLogout={handleLogout}
-      width="content"
-      back={{ href: "/qcm", label: t("packs.backToPacks") }}
-      title={packTitle || t("qcm.tabPacks")}
-    >
-      {() => {
-        if (packRes.isLoading && !pack) {
-          return (
-            <div className="mt-section-gap flex flex-col gap-3" aria-busy="true">
-              <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
-              <LoadingSkeleton className="h-24 w-full rounded-card" />
-              <LoadingSkeleton className="h-24 w-full rounded-card" />
-            </div>
-          );
-        }
+  function renderBody() {
+    if (packRes.isLoading && !pack) {
+      return (
+        <div className="mt-section-gap flex flex-col gap-3" aria-busy="true">
+          <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
+          <LoadingSkeleton className="h-24 w-full rounded-card" />
+          <LoadingSkeleton className="h-24 w-full rounded-card" />
+        </div>
+      );
+    }
 
-        if (packRes.error) {
-          return (
-            <ErrorState className="mt-section-gap" message={packRes.error} onRetry={packRes.refetch} />
-          );
-        }
+    if (packRes.error) {
+      return (
+        <ErrorState className="mt-section-gap" message={packRes.error} onRetry={packRes.refetch} />
+      );
+    }
 
-        if (!pack) return null;
+    if (!pack) return null;
 
         // Direct-URL paywall for locked Premium packs: never render the study
         // workspace, modules launcher, filters, or Session personnalisée.
@@ -1900,7 +1893,22 @@ export default function PackDetailClient({
             </div>
         </>
         );
-      }}
+  }
+
+  if (embedded) {
+    return renderBody();
+  }
+
+  return (
+    <PageShell
+      user={user}
+      isHydrated={isHydrated}
+      onLogout={handleLogout}
+      width="content"
+      back={{ href: "/qcm", label: t("packs.backToPacks") }}
+      title={packTitle || t("qcm.tabPacks")}
+    >
+      {() => renderBody()}
     </PageShell>
   );
 }

@@ -24,6 +24,7 @@ export const PRIMARY_NAV: NavKeyEntry[] = [
   { href: "/faculties", labelKey: "nav.library", icon: "library" },
   { href: "/suivi", labelKey: "nav.progress", icon: "progress" },
   { href: "/revision", labelKey: "nav.revision", icon: "revision" },
+  { href: "/offres", labelKey: "nav.offers", icon: "offers" },
 ];
 
 export interface NavGroup {
@@ -65,8 +66,6 @@ export const NAV_GROUPS: NavGroup[] = [
     labelKey: "nav.groupAccount",
     items: [
       { href: "/wallet", labelKey: "nav.wallet", icon: "wallet" },
-      { href: "/subscription", labelKey: "nav.subscription", icon: "subscription" },
-      { href: "/offres", labelKey: "nav.offers", icon: "offers" },
       { href: "/points", labelKey: "nav.points", icon: "points" },
     ],
   },

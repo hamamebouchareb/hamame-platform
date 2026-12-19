@@ -8,6 +8,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, readinessLabel, type I18nKey, type UiLanguage } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
+import { computeAllPacksFree, isPackSummaryFree } from "@/lib/pack-free-mode";
 import { cx } from "@/lib/cx";
 import {
   ActivationCodeCard,
@@ -239,6 +240,7 @@ export default function DashboardPage() {
   const isStaff = Boolean(user?.roles.some((role) => role === "admin" || role === "super_admin"));
   const activePackAccess = subscription.data?.packAccess ?? null;
   const userFacultyId = user?.facultyId ?? null;
+  const allPacksFree = useMemo(() => computeAllPacksFree(packsRes.data?.packs), [packsRes.data]);
 
   const showcasePacks = useMemo(() => {
     const raw = (packsRes.data?.packs ?? []).filter((p) => p.accessMode !== "hidden");
@@ -248,11 +250,7 @@ export default function DashboardPage() {
       p.access === "unlocked" ||
       (activePackAccess !== null && activePackAccess.packKey === p.packKey) ||
       isStaff;
-    const isFree = (p: PackSummary) =>
-      p.isFree ||
-      p.access === "free" ||
-      p.accessMode === "free" ||
-      (p.pricing?.startingPriceDzd ?? null) === 0;
+    const isFree = (p: PackSummary) => isPackSummaryFree(p);
 
     // Pick a single best recommended locked pack (matches student's faculty first, else Résidanat).
     const lockedCandidates = raw.filter((p) => !isOwned(p) && !isFree(p));
@@ -643,8 +641,9 @@ export default function DashboardPage() {
                 <div className="-mx-1 flex snap-x snap-mandatory gap-3 overflow-x-auto px-1 pb-2 md:mx-0 md:grid md:grid-cols-2 md:overflow-visible md:px-0 md:pb-0 xl:grid-cols-3">
                   {showcasePacks.map(({ pack, owned, free, recommended }) => {
                     const priceDzd = pack.pricing?.startingPriceDzd ?? null;
+                    const openDirect = allPacksFree || owned || free;
                     const packHref = pack.packKey
-                      ? owned || free
+                      ? openDirect
                         ? `/qcm/packs/${encodeURIComponent(pack.packKey)}`
                         : `/qcm/packs/${encodeURIComponent(pack.packKey)}/acheter`
                       : "/offres";
@@ -685,7 +684,7 @@ export default function DashboardPage() {
                               </span>
                             )}
 
-                            {!owned && !free && priceDzd !== null && priceDzd > 0 ? (
+                            {!allPacksFree && !owned && !free && priceDzd !== null && priceDzd > 0 ? (
                               <span className="rounded-pill bg-surface-2 px-2 py-0.5 text-caption font-bold tabular-nums text-text-primary">
                                 {priceDzd.toLocaleString(localeFor(lang))} DA
                               </span>
@@ -714,7 +713,7 @@ export default function DashboardPage() {
                           href={packHref}
                           className={cx(
                             "inline-flex min-h-touch-target w-full items-center justify-center rounded-pill px-4 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                            owned
+                            allPacksFree || owned
                               ? "bg-accent-primary text-on-accent hover:brightness-110"
                               : free
                                 ? "border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
@@ -723,7 +722,7 @@ export default function DashboardPage() {
                                   : "border border-border bg-surface-2 text-text-primary hover:bg-surface-3"
                           )}
                         >
-                          {owned
+                          {allPacksFree || owned
                             ? t("dashboard.packLaunchQcm")
                             : free
                               ? t("dashboard.packOpen")
@@ -922,85 +921,106 @@ export default function DashboardPage() {
               )}
             </article>
 
-            {/* Subscription — upgradeHref points to /offres */}
-            <PremiumCard
-              status={
-                isStaff
-                  ? "active"
-                  : subscription.isLoading
-                    ? "loading"
-                    : subscription.error
-                      ? "error"
-                      : !currentSubscription
-                        ? "free"
-                        : currentSubscription.cancelledAt && !currentSubscription.autoRenew
-                          ? "cancelled"
-                          : "active"
-              }
-              planName={
-                isStaff
-                  ? t("premium.adminPlan")
-                  : coveredPackLabel ?? currentSubscription?.plan.name
-              }
-              priceLabel={isStaff ? undefined : subscriptionPrice}
-              renewsAt={
-                isStaff || !currentSubscription
-                  ? undefined
-                  : formatDateShort(currentSubscription.currentPeriodEnd, lang)
-              }
-              endsAt={
-                isStaff || !currentSubscription || currentSubscription.autoRenew
-                  ? undefined
-                  : formatDateShort(currentSubscription.currentPeriodEnd, lang)
-              }
-              cancelsAt={
-                isStaff || !currentSubscription?.cancelledAt
-                  ? undefined
-                  : formatDateShort(currentSubscription.currentPeriodEnd, lang)
-              }
-              successMessage={isStaff ? t("premium.adminAll") : undefined}
-              error={subscription.error}
-              onRetry={subscription.refetch}
-              upgradeHref="/offres"
-            />
-
-            {/* Activation code — always directly visible when free/cancelled, and accessible
-                via a compact toggle for students who already own a pack (multi-pack redemption). */}
-            {!isStaff ? (
-              !hasActivePack ? (
-                <ActivationCodeCard
-                  onRedeemed={() => {
-                    subscription.refetch();
-                    packsRes.refetch();
-                  }}
+            {/* Subscription / Free-Mode status card */}
+            {allPacksFree ? (
+              <article className="rounded-card border border-emerald-500/45 bg-emerald-500/[0.08] p-card-padding shadow-card">
+                <span className="inline-flex items-center rounded-pill border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                  {t("freeMode.badge")}
+                </span>
+                <p className="mt-2 font-display text-h3 font-semibold text-text-primary">
+                  {t("freeMode.sidebarTitle")}
+                </p>
+                <p className="mt-1 text-meta text-text-secondary">
+                  {t("freeMode.sidebarDesc")}
+                </p>
+                <Link
+                  href="/qcm"
+                  className="mt-3 inline-flex min-h-touch-target items-center justify-center rounded-pill bg-accent-primary px-4 text-meta font-semibold text-on-accent transition hover:brightness-110"
+                >
+                  {t("dashboard.packLaunchQcm")}
+                </Link>
+              </article>
+            ) : (
+              <>
+                <PremiumCard
+                  status={
+                    isStaff
+                      ? "active"
+                      : subscription.isLoading
+                        ? "loading"
+                        : subscription.error
+                          ? "error"
+                          : !currentSubscription
+                            ? "free"
+                            : currentSubscription.cancelledAt && !currentSubscription.autoRenew
+                              ? "cancelled"
+                              : "active"
+                  }
+                  planName={
+                    isStaff
+                      ? t("premium.adminPlan")
+                      : coveredPackLabel ?? currentSubscription?.plan.name
+                  }
+                  priceLabel={isStaff ? undefined : subscriptionPrice}
+                  renewsAt={
+                    isStaff || !currentSubscription
+                      ? undefined
+                      : formatDateShort(currentSubscription.currentPeriodEnd, lang)
+                  }
+                  endsAt={
+                    isStaff || !currentSubscription || currentSubscription.autoRenew
+                      ? undefined
+                      : formatDateShort(currentSubscription.currentPeriodEnd, lang)
+                  }
+                  cancelsAt={
+                    isStaff || !currentSubscription?.cancelledAt
+                      ? undefined
+                      : formatDateShort(currentSubscription.currentPeriodEnd, lang)
+                  }
+                  successMessage={isStaff ? t("premium.adminAll") : undefined}
+                  error={subscription.error}
+                  onRetry={subscription.refetch}
+                  upgradeHref="/offres"
                 />
-              ) : (
-                <div className="flex flex-col gap-2">
-                  <button
-                    type="button"
-                    aria-expanded={showActivationToggle}
-                    onClick={() => setShowActivationToggle((v) => !v)}
-                    className="inline-flex min-h-touch-target w-full items-center justify-center gap-2 rounded-card border border-border bg-surface-1 px-4 text-meta font-medium text-text-secondary transition hover:border-border-strong hover:bg-surface-2 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                  >
-                    <Icon name="key" size={16} />
-                    <span>
-                      {showActivationToggle
-                        ? t("dashboard.hideActivationCode")
-                        : t("dashboard.haveActivationCode")}
-                    </span>
-                  </button>
-                  {showActivationToggle ? (
+
+                {/* Activation code — hidden in Free-Mode and for staff */}
+                {!isStaff ? (
+                  !hasActivePack ? (
                     <ActivationCodeCard
                       onRedeemed={() => {
-                        setShowActivationToggle(false);
                         subscription.refetch();
                         packsRes.refetch();
                       }}
                     />
-                  ) : null}
-                </div>
-              )
-            ) : null}
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      <button
+                        type="button"
+                        aria-expanded={showActivationToggle}
+                        onClick={() => setShowActivationToggle((v) => !v)}
+                        className="inline-flex min-h-touch-target w-full items-center justify-center gap-2 rounded-card border border-border bg-surface-1 px-4 text-meta font-medium text-text-secondary transition hover:border-border-strong hover:bg-surface-2 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                      >
+                        <Icon name="key" size={16} />
+                        <span>
+                          {showActivationToggle
+                            ? t("dashboard.hideActivationCode")
+                            : t("dashboard.haveActivationCode")}
+                        </span>
+                      </button>
+                      {showActivationToggle ? (
+                        <ActivationCodeCard
+                          onRedeemed={() => {
+                            setShowActivationToggle(false);
+                            subscription.refetch();
+                            packsRes.refetch();
+                          }}
+                        />
+                      ) : null}
+                    </div>
+                  )
+                ) : null}
+              </>
+            )}
 
             {/* Points quick card */}
             <article className="rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
