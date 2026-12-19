@@ -16,12 +16,13 @@ export interface NavKeyEntry {
   href: string;
   labelKey: I18nKey;
   icon?: IconName;
+  comingSoon?: boolean;
 }
 
 export const PRIMARY_NAV: NavKeyEntry[] = [
   { href: "/dashboard", labelKey: "nav.dashboard", icon: "dashboard" },
   { href: "/qcm", labelKey: "nav.qcm", icon: "qcm" },
-  { href: "/faculties", labelKey: "nav.library", icon: "library" },
+  { href: "/faculties", labelKey: "nav.library", icon: "library", comingSoon: true },
   { href: "/suivi", labelKey: "nav.progress", icon: "progress" },
   { href: "/revision", labelKey: "nav.revision", icon: "revision" },
   { href: "/offres", labelKey: "nav.offers", icon: "offers" },
@@ -45,7 +46,6 @@ export const NAV_GROUPS: NavGroup[] = [
     labelKey: "nav.groupStudy",
     items: [
       { href: "/simulations", labelKey: "nav.simulations", icon: "simulations" },
-      { href: "/resources", labelKey: "nav.resources", icon: "resources" },
       { href: "/notes", labelKey: "nav.notes", icon: "notes" },
       { href: "/ai-chat", labelKey: "nav.assistant", icon: "ai" },
       { href: "/historique", labelKey: "nav.history", icon: "history" },

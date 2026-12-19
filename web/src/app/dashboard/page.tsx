@@ -1038,19 +1038,6 @@ export default function DashboardPage() {
                 {t("dashboard.pointsCard")}
               </Link>
             </article>
-
-            {/* Resources */}
-            <article className="rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
-              <p className="text-meta font-medium uppercase tracking-wide text-text-secondary">
-                {t("dashboard.resources")}
-              </p>
-              <Link
-                href="/resources"
-                className="mt-3 inline-flex min-h-touch-target items-center justify-center rounded-pill border border-border bg-surface-2 px-4 text-meta font-semibold text-text-primary transition hover:border-border-strong hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-              >
-                {t("dashboard.allResources")}
-              </Link>
-            </article>
           </aside>
         </div>
       </main>

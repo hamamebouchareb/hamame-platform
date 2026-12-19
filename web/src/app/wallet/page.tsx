@@ -702,23 +702,17 @@ function WalletContent() {
             <h2 id="wallet-spend" className="font-display text-h3 font-bold text-text-primary">
               {t("wal.spendTitle")}
             </h2>
-            <div className="mt-3 grid grid-cols-1 gap-card-gap sm:grid-cols-2">
-              {[
-                ...(!allPacksFree
-                  ? [{ href: "/offres", title: t("wal.spendPremium"), desc: t("wal.spendPremiumDesc") }]
-                  : []),
-                { href: "/resources", title: t("wal.spendResources"), desc: t("wal.spendResourcesDesc") },
-              ].map((item) => (
+            {!allPacksFree ? (
+              <div className="mt-3 grid grid-cols-1 gap-card-gap">
                 <Link
-                  key={item.href}
-                  href={item.href}
+                  href="/offres"
                   className="rounded-card border border-border bg-surface-1 p-card-padding transition hover:border-border-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                 >
-                  <p className="text-body font-semibold text-text-primary">{item.title} →</p>
-                  <p className="mt-1 text-meta text-text-secondary">{item.desc}</p>
+                  <p className="text-body font-semibold text-text-primary">{t("wal.spendPremium")} →</p>
+                  <p className="mt-1 text-meta text-text-secondary">{t("wal.spendPremiumDesc")}</p>
                 </Link>
-              ))}
-            </div>
+              </div>
+            ) : null}
 
             <Card as="section" className="mt-card-gap" data-wallet-ai>
               <h3 className="text-body font-semibold text-text-primary">{t("wal.aiTitle")}</h3>

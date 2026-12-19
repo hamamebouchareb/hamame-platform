@@ -607,10 +607,6 @@ export default function OffersPage() {
                             </li>
                             <li className="flex items-start gap-2">
                               <Icon name="check" size={16} className="mt-0.5 shrink-0 text-emerald-500" />
-                              <span>{t("offers.freeResources")}</span>
-                            </li>
-                            <li className="flex items-start gap-2">
-                              <Icon name="check" size={16} className="mt-0.5 shrink-0 text-emerald-500" />
                               <span>{t("offers.aiPerDay", { n: freeAi })}</span>
                             </li>
                           </ul>
@@ -623,10 +619,6 @@ export default function OffersPage() {
                             <li className="flex items-start gap-2">
                               <Icon name="check" size={16} className="mt-0.5 shrink-0 text-accent-primary" />
                               <span className="font-medium">{t("offers.premQuestions")}</span>
-                            </li>
-                            <li className="flex items-start gap-2">
-                              <Icon name="check" size={16} className="mt-0.5 shrink-0 text-accent-primary" />
-                              <span className="font-medium">{t("offers.premResources")}</span>
                             </li>
                             <li className="flex items-start gap-2">
                               <Icon name="check" size={16} className="mt-0.5 shrink-0 text-accent-primary" />

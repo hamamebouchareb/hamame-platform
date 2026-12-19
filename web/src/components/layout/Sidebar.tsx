@@ -56,13 +56,15 @@ function NavRow({
   const pathname = usePathname();
   const { t } = useLanguage();
   const label = t(item.labelKey);
+  const comingSoonLabel = item.comingSoon ? t("nav.comingSoon") : null;
+  const collapsedTooltip = comingSoonLabel ? `${label} (${comingSoonLabel})` : label;
   const active = isNavActive(pathname, item.href);
   return (
     <Link
       href={item.href}
       aria-current={active ? "page" : undefined}
-      aria-label={collapsed ? label : undefined}
-      title={collapsed ? label : undefined}
+      aria-label={collapsed ? collapsedTooltip : undefined}
+      title={collapsed ? collapsedTooltip : undefined}
       className={cx(
         "inline-flex min-h-touch-target w-full items-center gap-3 rounded-control px-2.5 font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
         dense ? "text-meta" : "text-body",
@@ -77,7 +79,16 @@ function NavRow({
       ) : (
         <span className="h-[18px] w-[18px] shrink-0" />
       )}
-      {collapsed ? null : <span className="min-w-0 truncate">{label}</span>}
+      {collapsed ? null : (
+        <>
+          <span className="min-w-0 truncate">{label}</span>
+          {comingSoonLabel ? (
+            <span className="ml-auto shrink-0 rounded-pill border border-border-strong bg-surface-2 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-text-tertiary">
+              {comingSoonLabel}
+            </span>
+          ) : null}
+        </>
+      )}
     </Link>
   );
 }

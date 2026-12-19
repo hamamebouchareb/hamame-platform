@@ -80,6 +80,7 @@ const fr = {
   "nav.homeShort": "Accueil",
   "nav.qcm": "QCM",
   "nav.library": "Bibliothèque",
+  "nav.comingSoon": "Bientôt",
   "nav.progress": "Suivi",
   "nav.revision": "Révision",
   "nav.notes": "Notes",
@@ -1459,6 +1460,12 @@ const fr = {
   "library.trailersDesc": "Un avant-goût de la banque de cours pour chaque filière.",
   "library.footnote":
     "Le catalogue est entièrement gratuit pour tous les membres — aucun abonnement requis pour accéder aux cours.",
+  "library.soonBadge": "Bientôt disponible",
+  "library.soonTitle": "Bibliothèque médicale",
+  "library.soonDesc":
+    "Des cours PDF vérifiés, des résumés et des fiches de révision par faculté sont actuellement en cours de préparation pour les étudiants en médecine en Algérie.",
+  "library.soonCtaQcm": "S'entraîner aux QCM",
+  "library.soonCtaNotes": "Ouvrir mes notes",
   // ── Années ──
   "years.trackFallback": "Filière",
   "years.titleWith": "{name} — Années",
@@ -2968,6 +2975,7 @@ const en: Record<I18nKey, string> = {
   "nav.homeShort": "Home",
   "nav.qcm": "QCM",
   "nav.library": "Library",
+  "nav.comingSoon": "Soon",
   "nav.progress": "Progress",
   "nav.revision": "Review",
   "nav.notes": "Notes",
@@ -4347,6 +4355,12 @@ const en: Record<I18nKey, string> = {
   "library.trailersDesc": "A sneak peek of the course bank for each faculty.",
   "library.footnote":
     "The catalog is entirely free for all members — no subscription needed to access courses.",
+  "library.soonBadge": "Coming soon",
+  "library.soonTitle": "Medical Library",
+  "library.soonDesc":
+    "Verified course PDFs, summaries, and faculty study sheets are currently being prepared for Algerian medical students.",
+  "library.soonCtaQcm": "Practice QCMs",
+  "library.soonCtaNotes": "Open my notes",
   // ── Années ──
   "years.trackFallback": "Track",
   "years.titleWith": "{name} — Years",

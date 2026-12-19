@@ -232,7 +232,12 @@ export function AppHeader({
                   )}
                 >
                   {item.icon ? <Icon name={item.icon} size={18} /> : null}
-                  {t(item.labelKey)}
+                  <span>{t(item.labelKey)}</span>
+                  {item.comingSoon ? (
+                    <span className="ml-auto shrink-0 rounded-pill border border-border-strong bg-surface-2 px-2 py-0.5 text-[11px] font-semibold leading-none text-text-tertiary">
+                      {t("nav.comingSoon")}
+                    </span>
+                  ) : null}
                 </Link>
               );
             })}

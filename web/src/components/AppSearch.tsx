@@ -98,13 +98,6 @@ export function AppSearch({ roles, className }: { roles: string[] | undefined; c
         group: "nav.searchQuestions" as const,
         href: `/units/${row.unitId}`,
       })),
-      ...remote.resources.map((row) => ({
-        key: `resource:${row.id}`,
-        title: row.title,
-        icon: "resources" as const,
-        group: "nav.searchResources" as const,
-        href: `/resources/${row.id}`,
-      })),
       ...remote.people.map((row) => ({
         key: `person:${row.id}`,
         title: row.title,
