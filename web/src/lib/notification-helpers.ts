@@ -105,9 +105,9 @@ export function inferNotificationRoute(item: {
     return "/ai-chat";
   }
 
-  // 9. Points
+  // 9. Points (/points is hidden from student UI — route safely to /dashboard)
   if (/\bpoints\b/.test(text)) {
-    return "/points";
+    return "/dashboard";
   }
 
   // 10. Leaderboard vs Badges / Streak
