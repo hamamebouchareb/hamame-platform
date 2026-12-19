@@ -64,7 +64,7 @@ export function normalizePathname(originalUrl: string): string {
   return collapsed || "/";
 }
 
-function clientIp(req: Request): string {
+export function clientIp(req: Request): string {
   const cfIp = req.headers["cf-connecting-ip"];
   if (typeof cfIp === "string" && cfIp.trim().length > 0) {
     return cfIp.trim();

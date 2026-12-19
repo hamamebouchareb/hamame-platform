@@ -74,6 +74,26 @@ function localizedTimeoutMessage(): string {
     : "La requête a expiré. Veuillez réessayer.";
 }
 
+function localizedQcmGuardMessage(code: string, retryAfter?: number): string | null {
+  const isEn = getUiLang() === "en";
+  if (code === "QCM_CONTENT_BLOCKED") {
+    return isEn
+      ? "Access to QCM questions is temporarily suspended on this account due to unusual activity. Please contact support@hamame.app."
+      : "L'accès aux QCM est temporairement suspendu pour ce compte suite à une activité inhabituelle. Contactez support@hamame.app.";
+  }
+  if (code === "QCM_RATE_LIMIT") {
+    if (typeof retryAfter === "number" && retryAfter > 0) {
+      return isEn
+        ? `Too many QCM requests in a short time. Please wait ${retryAfter}s before trying again.`
+        : `Trop de requêtes QCM en peu de temps. Veuillez patienter ${retryAfter} s avant de réessayer.`;
+    }
+    return isEn
+      ? "Too many QCM requests in a short time. Please wait a moment before trying again."
+      : "Trop de requêtes QCM en peu de temps. Veuillez patienter avant de réessayer.";
+  }
+  return null;
+}
+
 export type ApiErrorDetails = { suspendedUntil?: string | null } & Record<string, unknown>;
 
 export interface ApiErrorBody {
@@ -192,9 +212,13 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   const data = await response.json().catch(() => null);
 
   if (!response.ok) {
-    const body = data as ApiErrorBody | null;
+    const body = data as (ApiErrorBody & { error?: { retryAfter?: number } }) | null;
     const code = body?.error?.code ?? "UNKNOWN_ERROR";
-    const message = body?.error?.message ?? "Something went wrong. Please try again.";
+    const retryAfter =
+      typeof body?.error?.retryAfter === "number" ? body.error.retryAfter : undefined;
+    const friendlyGuardMessage = localizedQcmGuardMessage(code, retryAfter);
+    const message =
+      friendlyGuardMessage ?? body?.error?.message ?? "Something went wrong. Please try again.";
     const details = body?.error?.details;
     if (response.status === 401 && token) {
       // Any authenticated request returning 401 (expired, invalid, or revoked

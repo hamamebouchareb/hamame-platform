@@ -5,6 +5,7 @@ import { validateBody, validateParams, validateQuery } from "../middleware/valid
 import { paginationQuery, uuidParam } from "../lib/common-schemas";
 import { optionalAuth, requireAuth } from "../middleware/auth";
 import { limitQuestionReads } from "../middleware/rateLimit";
+import { limitQcmBurst, requireQcmAccess, triggerQcmAbuseCheck } from "../middleware/qcmGuard";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { buildQuestionWhere, UNSPECIFIED_SITTING_FACULTY } from "../lib/question-filters";
@@ -184,12 +185,21 @@ async function listQuestions(req: Request, res: Response, next: NextFunction) {
     ]);
 
     res.status(200).json({ questions, pagination: { page, limit, total } });
+    triggerQcmAbuseCheck(req, questions.length);
   } catch (err) {
     next(err);
   }
 }
 
-router.get("/questions", requireAuth, limitQuestionReads, validateQuery(listQuestionsQuerySchema), listQuestions);
+router.get(
+  "/questions",
+  requireAuth,
+  requireQcmAccess,
+  limitQcmBurst,
+  limitQuestionReads,
+  validateQuery(listQuestionsQuerySchema),
+  listQuestions
+);
 
 // GET /api/questions/counts — live question counts for the session builder (Phase 1
 // builder depth). Same visibility rules as GET /api/questions (BR-2 approved-only +
@@ -961,6 +971,7 @@ async function getAnswerStats(req: Request, res: Response, next: NextFunction) {
 router.get(
   "/questions/:id/answer-stats",
   requireAuth,
+  requireQcmAccess,
   validateParams(uuidParam("id")),
   getAnswerStats
 );

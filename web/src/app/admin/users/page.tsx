@@ -27,6 +27,8 @@ interface AdminUserRow {
   email: string | null;
   phone: string | null;
   status: string;
+  qcmBlockedAt: string | null;
+  qcmBlockedReason: string | null;
   role: string;
   roles: string[];
   plan: string | null;
@@ -36,6 +38,8 @@ interface AdminUserRow {
   lastActiveAt: string | null;
   createdAt: string;
   sessionsLast24h: number;
+  openedQuestions24h: number;
+  answeredQuestions24h: number;
   isSuspicious: boolean;
 }
 
@@ -45,6 +49,7 @@ interface AdminUsersSummary {
   premiumCount: number;
   activeLast7d: number;
   suspiciousCount: number;
+  qcmBlockedCount: number;
 }
 
 interface AdminUsersResponse {
@@ -55,7 +60,7 @@ interface AdminUsersResponse {
   pagination: { page: number; limit: number; total: number; totalPages: number };
 }
 
-type StatusFilter = "all" | "active" | "unverified" | "suspended" | "deleted";
+type StatusFilter = "all" | "active" | "unverified" | "suspended" | "qcm_blocked" | "deleted";
 type PlanFilter = "all" | "premium" | "free";
 
 const USERS_PAGE_SIZE = 30;
@@ -203,16 +208,38 @@ export default function AdminUsersPage() {
     }
   }
 
+  async function handleToggleQcmBlock(row: AdminUserRow, blocked: boolean) {
+    setBusyUserId(row.id);
+    try {
+      await apiFetch(`/admin/users/${row.id}/qcm-block`, {
+        method: "POST",
+        body: JSON.stringify({ blocked }),
+      });
+      toast.success({
+        title: blocked ? t("adminUsers.blockQcmSuccess") : t("adminUsers.unblockQcmSuccess"),
+      });
+      await usersRes.refetch();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : t("adminUsers.actionError");
+      toast.error({ title: t("adminUsers.actionError"), description: msg });
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
   function renderQuickActions(row: AdminUserRow) {
     const isSelf = row.id === user?.id;
     const isSuperAdmin = row.roles.includes("super_admin");
     const isBusy = busyUserId === row.id;
+    const isQcmBlocked = Boolean(row.qcmBlockedAt);
 
     const canVerify = !row.emailVerifiedAt && row.status !== "deleted";
+    const canUnblockQcm = isQcmBlocked && row.status !== "deleted";
+    const canBlockQcm = !isQcmBlocked && row.status === "active" && !isSelf && !isSuperAdmin;
     const canSuspend = row.status === "active" && !isSelf && !isSuperAdmin;
     const canReactivate = row.status === "suspended";
 
-    if (!canVerify && !canSuspend && !canReactivate) {
+    if (!canVerify && !canUnblockQcm && !canBlockQcm && !canSuspend && !canReactivate) {
       return <span className="text-caption text-text-tertiary">—</span>;
     }
 
@@ -227,6 +254,30 @@ export default function AdminUsersPage() {
             onClick={() => void handleVerifyEmail(row)}
           >
             {t("adminUsers.actionVerifyEmail")}
+          </Button>
+        ) : null}
+        {canUnblockQcm ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={isBusy}
+            onClick={() => void handleToggleQcmBlock(row, false)}
+            className="border-success/40 text-success hover:bg-success/10"
+          >
+            {t("adminUsers.actionUnblockQcm")}
+          </Button>
+        ) : null}
+        {canBlockQcm ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={isBusy}
+            onClick={() => void handleToggleQcmBlock(row, true)}
+            className="border-warning/40 text-warning hover:bg-warning/10"
+          >
+            {t("adminUsers.actionBlockQcm")}
           </Button>
         ) : null}
         {canSuspend ? (
@@ -267,11 +318,12 @@ export default function AdminUsersPage() {
     { label: t("adminUsers.kpiActive7d"), value: summary?.activeLast7d ?? 0 },
   ];
 
-  const statusPills: Array<{ key: StatusFilter; label: string }> = [
+  const statusPills: Array<{ key: StatusFilter; label: string; tone?: "default" | "danger" }> = [
     { key: "all", label: t("adminUsers.filterStatusAll") },
     { key: "active", label: t("adminUsers.filterStatusActive") },
     { key: "unverified", label: t("adminUsers.filterStatusUnverified") },
     { key: "suspended", label: t("adminUsers.filterStatusSuspended") },
+    { key: "qcm_blocked", label: t("adminUsers.filterStatusQcmBlocked"), tone: "danger" },
     { key: "deleted", label: t("adminUsers.filterStatusDeleted") },
   ];
 
@@ -282,6 +334,7 @@ export default function AdminUsersPage() {
   ];
 
   const suspiciousCount = summary?.suspiciousCount ?? 0;
+  const qcmBlockedCount = summary?.qcmBlockedCount ?? 0;
 
   return (
     <PageShell
@@ -321,27 +374,52 @@ export default function AdminUsersPage() {
             ))}
           </div>
 
-          {/* Subtle red alert banner when suspicious accounts exist */}
-          {suspiciousCount > 0 ? (
-            <button
-              type="button"
-              onClick={() => {
-                setStatusFilter("all");
-                setSuspiciousOnly(true);
-                setPage(1);
-              }}
-              className="flex w-full flex-wrap items-center justify-between gap-2 rounded-card border border-danger/40 bg-danger/10 px-4 py-3 text-left transition hover:bg-danger/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-            >
-              <span className="flex items-center gap-2 text-meta font-medium text-danger">
-                <span aria-hidden className="inline-block h-2 w-2 rounded-full bg-danger" />
-                {t("adminUsers.suspiciousBanner", {
-                  count: suspiciousCount.toLocaleString(localeFor(lang)),
-                })}
-              </span>
-              <span className="text-caption font-semibold text-danger underline underline-offset-2">
-                {t("adminUsers.suspiciousBannerCta")}
-              </span>
-            </button>
+          {/* Subtle red alert banners when suspicious or QCM-blocked accounts exist */}
+          {suspiciousCount > 0 || qcmBlockedCount > 0 ? (
+            <div className="flex flex-col gap-2 sm:flex-row">
+              {qcmBlockedCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSuspiciousOnly(false);
+                    setStatusFilter("qcm_blocked");
+                    setPage(1);
+                  }}
+                  className="flex flex-1 flex-wrap items-center justify-between gap-2 rounded-card border border-danger/40 bg-danger/10 px-4 py-3 text-left transition hover:bg-danger/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                >
+                  <span className="flex items-center gap-2 text-meta font-medium text-danger">
+                    <span aria-hidden className="inline-block h-2 w-2 rounded-full bg-danger" />
+                    {t("adminUsers.qcmBlockedBanner", {
+                      count: qcmBlockedCount.toLocaleString(localeFor(lang)),
+                    })}
+                  </span>
+                  <span className="text-caption font-semibold text-danger underline underline-offset-2">
+                    {t("adminUsers.qcmBlockedBannerCta")}
+                  </span>
+                </button>
+              ) : null}
+              {suspiciousCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter("all");
+                    setSuspiciousOnly(true);
+                    setPage(1);
+                  }}
+                  className="flex flex-1 flex-wrap items-center justify-between gap-2 rounded-card border border-danger/40 bg-danger/10 px-4 py-3 text-left transition hover:bg-danger/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                >
+                  <span className="flex items-center gap-2 text-meta font-medium text-danger">
+                    <span aria-hidden className="inline-block h-2 w-2 rounded-full bg-danger" />
+                    {t("adminUsers.suspiciousBanner", {
+                      count: suspiciousCount.toLocaleString(localeFor(lang)),
+                    })}
+                  </span>
+                  <span className="text-caption font-semibold text-danger underline underline-offset-2">
+                    {t("adminUsers.suspiciousBannerCta")}
+                  </span>
+                </button>
+              ) : null}
+            </div>
           ) : null}
 
           {/* Search & Filter Bar */}
@@ -376,6 +454,10 @@ export default function AdminUsersPage() {
               <div className="flex flex-wrap items-center gap-1.5">
                 {statusPills.map((pill) => {
                   const active = !suspiciousOnly && statusFilter === pill.key;
+                  const countSuffix =
+                    pill.key === "qcm_blocked" && qcmBlockedCount > 0
+                      ? ` (${qcmBlockedCount})`
+                      : "";
                   return (
                     <button
                       key={pill.key}
@@ -387,10 +469,11 @@ export default function AdminUsersPage() {
                       }}
                       className={cx(
                         "rounded-pill border px-3 py-1.5 text-caption font-medium transition",
-                        pillClass(active)
+                        pillClass(active, pill.tone ?? "default")
                       )}
                     >
                       {pill.label}
+                      {countSuffix}
                     </button>
                   );
                 })}
@@ -584,6 +667,14 @@ export default function AdminUsersPage() {
                                   >
                                     {statusLabel(row.status)}
                                   </span>
+                                  {row.qcmBlockedAt ? (
+                                    <span
+                                      title={row.qcmBlockedReason ?? t("adminUsers.qcmBlockedBadge")}
+                                      className="rounded-pill border border-danger/50 bg-danger/15 px-2 py-0.5 text-caption font-semibold text-danger"
+                                    >
+                                      {t("adminUsers.qcmBlockedBadge")}
+                                    </span>
+                                  ) : null}
                                 </div>
                               </td>
 
@@ -616,6 +707,12 @@ export default function AdminUsersPage() {
                                     </span>
                                   ) : null}
                                 </div>
+                                <p className="mt-0.5 text-caption text-text-tertiary">
+                                  {t("adminUsers.qcm24hActivity", {
+                                    opened: row.openedQuestions24h.toLocaleString(localeFor(lang)),
+                                    answered: row.answeredQuestions24h.toLocaleString(localeFor(lang)),
+                                  })}
+                                </p>
                               </td>
 
                               <td className="whitespace-nowrap px-4 py-3 align-top text-caption text-text-secondary tabular-nums">
@@ -754,6 +851,20 @@ export default function AdminUsersPage() {
                             {t("adminUsers.colSessions24h")}: {row.sessionsLast24h}
                             {row.isSuspicious ? ` · ${t("adminUsers.suspiciousBadge")}` : ""}
                           </span>
+                          <span className="rounded-pill border border-border bg-surface-2 px-2 py-0.5 text-caption text-text-secondary tabular-nums">
+                            {t("adminUsers.qcm24hActivity", {
+                              opened: row.openedQuestions24h.toLocaleString(localeFor(lang)),
+                              answered: row.answeredQuestions24h.toLocaleString(localeFor(lang)),
+                            })}
+                          </span>
+                          {row.qcmBlockedAt ? (
+                            <span
+                              title={row.qcmBlockedReason ?? t("adminUsers.qcmBlockedBadge")}
+                              className="rounded-pill border border-danger/50 bg-danger/15 px-2 py-0.5 text-caption font-semibold text-danger"
+                            >
+                              {t("adminUsers.qcmBlockedBadge")}
+                            </span>
+                          ) : null}
                         </div>
 
                         <div className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-text-secondary tabular-nums">

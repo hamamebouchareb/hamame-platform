@@ -104,6 +104,10 @@ model User {
   // durationDays): null means indefinite. Once this timestamp passes,
   // src/jobs/unsuspendUsers.ts flips status back to 'active' and clears it.
   suspendedUntil              DateTime? @map("suspended_until") @db.Timestamptz
+  // Scoped QCM anti-scraping block (403 QCM_CONTENT_BLOCKED): blocks only QCM
+  // content endpoints while keeping login, profile, and billing accessible.
+  qcmBlockedAt                DateTime? @map("qcm_blocked_at") @db.Timestamptz
+  qcmBlockedReason            String?   @map("qcm_blocked_reason")
   // Token security epoch (docs/state/14-token-invalidation-plan.md): every
   // JWT carries this version; password change/reset, Google-link rotation
   // and restrict bump it, instantly revoking older tokens. Default 1 doubles

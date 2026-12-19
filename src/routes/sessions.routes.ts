@@ -6,6 +6,12 @@ import { validateBody, validateParams, validateQuery } from "../middleware/valid
 import { paginationQuery, uuidParam } from "../lib/common-schemas";
 import { requireAuth } from "../middleware/auth";
 import { limitSessionCreates, limitSessionReads } from "../middleware/rateLimit";
+import {
+  limitQcmBurst,
+  limitQcmSessionBurst,
+  requireQcmAccess,
+  triggerQcmAbuseCheck,
+} from "../middleware/qcmGuard";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { buildQuestionWhere } from "../lib/question-filters";
@@ -855,12 +861,20 @@ async function createSession(req: Request, res: Response, next: NextFunction) {
       showStats: body.showStats,
     });
     res.status(201).json({ session });
+    triggerQcmAbuseCheck(req, session.questionCount);
   } catch (err) {
     next(err);
   }
 }
 
-router.post("/", limitSessionCreates, validateBody(createSessionSchema), createSession);
+router.post(
+  "/",
+  requireQcmAccess,
+  limitQcmSessionBurst,
+  limitSessionCreates,
+  validateBody(createSessionSchema),
+  createSession
+);
 
 // GET /api/sessions — own session history, newest first (Phase 3 history page).
 //
@@ -1004,12 +1018,20 @@ async function getSessionDetail(req: Request, res: Response, next: NextFunction)
 
     const fullSession = await loadSessionWithQuestions(id);
     res.status(200).json({ session: formatSessionForResponse(fullSession!) });
+    triggerQcmAbuseCheck(req, fullSession?.sessionQuestions.length ?? 0);
   } catch (err) {
     next(err);
   }
 }
 
-router.get("/:id", limitSessionReads, validateParams(uuidParam("id")), getSessionDetail);
+router.get(
+  "/:id",
+  requireQcmAccess,
+  limitQcmBurst,
+  limitSessionReads,
+  validateParams(uuidParam("id")),
+  getSessionDetail
+);
 
 // POST /api/sessions/:id/answers — submit answer(s) for a question in-session.
 const submitAnswerSchema = z.object({
@@ -1646,11 +1668,19 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
       },
       results,
     });
+    triggerQcmAbuseCheck(req, rows.length);
   } catch (err) {
     next(err);
   }
 }
 
-router.get("/:id/results", limitSessionReads, validateParams(uuidParam("id")), getSessionResults);
+router.get(
+  "/:id/results",
+  requireQcmAccess,
+  limitQcmBurst,
+  limitSessionReads,
+  validateParams(uuidParam("id")),
+  getSessionResults
+);
 
 export default router;

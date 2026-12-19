@@ -4,6 +4,7 @@ import { z } from "zod";
 import { validateBody, validateParams, validateQuery } from "../middleware/validate";
 import { jsonObject, uuidParam } from "../lib/common-schemas";
 import { invalidateAccountState, requireAuth } from "../middleware/auth";
+import { invalidateQcmBlockCache } from "../middleware/qcmGuard";
 import { requireRole } from "../middleware/requireRole";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
@@ -194,7 +195,10 @@ const SUSPICIOUS_SESSIONS_24H_THRESHOLD = 15;
 
 const listAdminUsersQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
-  status: z.enum(["all", "active", "suspended", "unverified", "deleted"]).optional().default("all"),
+  status: z
+    .enum(["all", "active", "suspended", "unverified", "qcm_blocked", "deleted"])
+    .optional()
+    .default("all"),
   plan: z.enum(["all", "premium", "free"]).optional().default("all"),
   suspicious: z.enum(["1", "true", "0", "false"]).optional(),
   page: z.coerce.number().int().min(1).optional().default(1),
@@ -239,6 +243,9 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
     const activeLast7d = await prisma.user.count({
       where: { status: { not: "deleted" }, lastActiveAt: { gte: since7d } },
     });
+    const qcmBlockedCount = await prisma.user.count({
+      where: { status: { not: "deleted" }, qcmBlockedAt: { not: null } },
+    });
     const suspiciousGroups = await prisma.studySession.groupBy({
       by: ["userId"],
       where: { startedAt: { gte: since24h }, user: { status: { not: "deleted" } } },
@@ -257,6 +264,8 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
       andClauses.push({ status: "suspended" });
     } else if (status === "unverified") {
       andClauses.push({ status: { not: "deleted" }, emailVerifiedAt: null });
+    } else if (status === "qcm_blocked") {
+      andClauses.push({ status: { not: "deleted" }, qcmBlockedAt: { not: null } });
     } else {
       andClauses.push({ status: { not: "deleted" } });
     }
@@ -295,6 +304,8 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
         email: true,
         phone: true,
         status: true,
+        qcmBlockedAt: true,
+        qcmBlockedReason: true,
         emailVerifiedAt: true,
         lastActiveAt: true,
         createdAt: true,
@@ -327,9 +338,11 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
       },
     });
 
-    // Batched 24h session counts for ONLY the returned page's user IDs (zero N+1).
+    // Batched 24h session & unique question counts for ONLY the returned page's user IDs (zero N+1).
     const pageUserIds = rows.map((row) => row.id);
     const sessionsLast24hByUser = new Map<string, number>();
+    const openedQuestions24hByUser = new Map<string, number>();
+    const answeredQuestions24hByUser = new Map<string, number>();
     if (pageUserIds.length > 0) {
       const counts = await prisma.studySession.groupBy({
         by: ["userId"],
@@ -339,12 +352,39 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
       for (const entry of counts) {
         sessionsLast24hByUser.set(entry.userId, entry._count._all);
       }
+
+      const openedRows = await prisma.$queryRaw<Array<{ user_id: string; cnt: number }>>`
+        SELECT s.user_id, COUNT(DISTINCT sq.question_id)::int AS cnt
+        FROM session_questions sq
+        INNER JOIN study_sessions s ON s.id = sq.session_id
+        WHERE s.user_id = ANY(${pageUserIds}::uuid[])
+          AND s.started_at >= ${since24h}
+        GROUP BY s.user_id
+      `;
+      for (const r of openedRows) {
+        openedQuestions24hByUser.set(r.user_id, r.cnt);
+      }
+
+      const answeredRows = await prisma.$queryRaw<Array<{ user_id: string; cnt: number }>>`
+        SELECT s.user_id, COUNT(DISTINCT sq.question_id)::int AS cnt
+        FROM attempts a
+        INNER JOIN session_questions sq ON sq.id = a.session_question_id
+        INNER JOIN study_sessions s ON s.id = sq.session_id
+        WHERE s.user_id = ANY(${pageUserIds}::uuid[])
+          AND a.answered_at >= ${since24h}
+        GROUP BY s.user_id
+      `;
+      for (const r of answeredRows) {
+        answeredQuestions24hByUser.set(r.user_id, r.cnt);
+      }
     }
 
     const users = rows.map((row) => {
       const roles = row.userRoles.map((ur) => ur.role.name);
       const role = roles.length > 0 ? roles.join(", ") : "student_free";
       const sessionsLast24h = sessionsLast24hByUser.get(row.id) ?? 0;
+      const openedQuestions24h = openedQuestions24hByUser.get(row.id) ?? 0;
+      const answeredQuestions24h = answeredQuestions24hByUser.get(row.id) ?? 0;
       const activePlanName = row.subscriptions[0]?.plan.name ?? row.userPacks[0]?.pack.title ?? null;
       return {
         id: row.id,
@@ -353,6 +393,8 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
         email: row.email,
         phone: row.phone,
         status: row.status,
+        qcmBlockedAt: row.qcmBlockedAt,
+        qcmBlockedReason: row.qcmBlockedReason,
         role,
         roles,
         plan: activePlanName,
@@ -363,6 +405,8 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
         lastActiveAt: row.lastActiveAt,
         createdAt: row.createdAt,
         sessionsLast24h,
+        openedQuestions24h,
+        answeredQuestions24h,
         isSuspicious: sessionsLast24h > SUSPICIOUS_SESSIONS_24H_THRESHOLD,
       };
     });
@@ -382,6 +426,7 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
         premiumCount,
         activeLast7d,
         suspiciousCount,
+        qcmBlockedCount,
       },
       users,
     });
@@ -398,6 +443,8 @@ const adminUserActionSelect = {
   email: true,
   phone: true,
   status: true,
+  qcmBlockedAt: true,
+  qcmBlockedReason: true,
   emailVerifiedAt: true,
   lastActiveAt: true,
   createdAt: true,
@@ -502,6 +549,71 @@ router.post(
   validateParams(uuidParam("id")),
   validateBody(adminUserStatusSchema),
   adminUpdateUserStatus
+);
+
+const adminQcmBlockSchema = z.object({
+  blocked: z.boolean(),
+  reason: z.string().trim().max(200).optional(),
+});
+
+// POST /api/admin/users/:id/qcm-block — scoped QCM content block/unblock.
+// Blocks only QCM endpoints (403 QCM_CONTENT_BLOCKED); login/profile/billing stay open.
+async function adminUpdateQcmBlock(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params as { id: string };
+    const { blocked, reason } = req.body as z.infer<typeof adminQcmBlockSchema>;
+
+    if (blocked && id === req.auth!.userId) {
+      throw new ApiError(400, "SELF_BLOCK_NOT_ALLOWED", "You cannot QCM-block your own account.");
+    }
+
+    const existing = await prisma.user.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        status: true,
+        userRoles: { select: { role: { select: { name: true } } } },
+      },
+    });
+    if (!existing) {
+      throw new ApiError(404, "USER_NOT_FOUND", "No user exists with this id.");
+    }
+    if (existing.status === "deleted") {
+      throw new ApiError(409, "INVALID_STATUS", "Cannot modify QCM access for a deleted account.");
+    }
+    const targetRoles = existing.userRoles.map((ur) => ur.role.name);
+    if (blocked && targetRoles.includes("super_admin")) {
+      throw new ApiError(403, "FORBIDDEN", "A super_admin account cannot be QCM-blocked.");
+    }
+
+    const updated = await prisma.user.update({
+      where: { id },
+      data: blocked
+        ? {
+            qcmBlockedAt: new Date(),
+            qcmBlockedReason: reason && reason.length > 0 ? reason : "ADMIN_MANUAL_BLOCK",
+          }
+        : {
+            qcmBlockedAt: null,
+            qcmBlockedReason: null,
+          },
+      select: adminUserActionSelect,
+    });
+
+    invalidateQcmBlockCache(id);
+
+    res.status(200).json({ user: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.post(
+  "/users/:id/qcm-block",
+  requireAdmin,
+  validateParams(uuidParam("id")),
+  validateBody(adminQcmBlockSchema),
+  adminUpdateQcmBlock
 );
 
 const rolloutStatusSchema = z.object({
