@@ -281,6 +281,14 @@ function MiniChat({
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+        <div className="mb-2 flex justify-center">
+          <p
+            data-dm-retention-notice=""
+            className="inline-flex items-center rounded-pill border border-border bg-surface-2/70 px-2.5 py-0.5 text-center text-[11px] text-text-tertiary"
+          >
+            {t("dms.retentionNotice")}
+          </p>
+        </div>
         {loadState === "loading" ? (
           <ul className="flex flex-col gap-1.5" aria-label={t("dms.dockTitle")}>
             {[0, 1, 2].map((row) => (

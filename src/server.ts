@@ -8,6 +8,7 @@ import { expireSubscriptions } from "./jobs/expireSubscriptions";
 import { unsuspendUsers } from "./jobs/unsuspendUsers";
 import { generateLeaderboardSnapshots } from "./jobs/generateLeaderboardSnapshots";
 import { generateContributorsLeaderboardSnapshots } from "./jobs/generateContributorsLeaderboardSnapshots";
+import { purgeExpiredDirectMessages } from "./jobs/purgeExpiredDirectMessages";
 import { sendDailyPushReminders } from "./jobs/sendDailyPushReminders";
 import { warmPublicStatsCache } from "./routes/public.routes";
 
@@ -46,6 +47,13 @@ cron.schedule("0 3 * * *", () => {
   generateContributorsLeaderboardSnapshots();
 });
 generateContributorsLeaderboardSnapshots();
+
+// DM retention cleanup: purge direct messages older than DM_RETENTION_DAYS (default 30d)
+// once a day at 03:00 plus once at boot. Conversation rows stay intact; errors are swallowed.
+cron.schedule("0 3 * * *", () => {
+  purgeExpiredDirectMessages();
+});
+purgeExpiredDirectMessages();
 
 // Push notifications (V1 feature) — daily goal reminder + streak-at-risk warning, once a
 // day at 19:00 UTC (~20:00 Algiers), an evening nudge rather than the 03:00 maintenance

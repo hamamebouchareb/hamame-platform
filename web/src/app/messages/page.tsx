@@ -898,6 +898,14 @@ export default function MessagesPage() {
                         }}
                         className="h-full overflow-y-auto p-card-padding"
                       >
+                        <div className="mb-3 flex justify-center">
+                          <p
+                            data-dm-retention-notice=""
+                            className="inline-flex items-center rounded-pill border border-border bg-surface-2/70 px-3 py-1 text-center text-xs text-text-tertiary"
+                          >
+                            {t("dms.retentionNotice")}
+                          </p>
+                        </div>
                         {isThreadLoading ? (
                           <div className="flex flex-col gap-3" aria-busy="true" aria-label={t("common.loading")}>
                             {[0, 1, 2, 3].map((row) => (
