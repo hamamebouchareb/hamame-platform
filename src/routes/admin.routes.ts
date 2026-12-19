@@ -34,6 +34,7 @@ import {
 import { approvePackOrder } from "../lib/pack-orders";
 import { signedReceiptUrl } from "../lib/receipt-storage";
 import { createNotificationBestEffort } from "./notifications.routes";
+import { invalidatePublicStatsCache } from "./public.routes";
 import { simulationStatusOf } from "./simulations.routes";
 
 // ============================================================================
@@ -1504,6 +1505,25 @@ const upsertPackConfigSchema = z.object({
   price1YearDzd: z.number().int().min(0).max(500_000).nullable().optional(),
 });
 
+const upsertPackConfigBodySchema = upsertPackConfigSchema.extend({
+  configKey: packConfigKeyParamSchema.shape.configKey,
+});
+
+const bulkUpsertPackConfigSchema = z.object({
+  items: z.array(upsertPackConfigBodySchema).min(1).max(100),
+});
+
+function decodeConfigKeyParam(req: Request, _res: Response, next: NextFunction) {
+  if (typeof req.params.configKey === "string") {
+    try {
+      req.params.configKey = decodeURIComponent(req.params.configKey);
+    } catch {
+      // Leave malformed percent-encoding intact so Zod validation returns 400.
+    }
+  }
+  next();
+}
+
 const ADMIN_EXTERNAT_YEARS = [
   { yearNumber: 1, yearLabel: "Year 1", frLabel: "1ère année" },
   { yearNumber: 2, yearLabel: "Year 2", frLabel: "2ème année" },
@@ -1730,8 +1750,11 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
 
 async function upsertAdminPackConfig(req: Request, res: Response, next: NextFunction) {
   try {
-    const { configKey } = req.params as { configKey: string };
-    const body = req.body as z.infer<typeof upsertPackConfigSchema>;
+    const body = req.body as z.infer<typeof upsertPackConfigSchema> & { configKey?: string };
+    const configKey = (req.params as { configKey?: string }).configKey ?? body.configKey;
+    if (!configKey) {
+      throw new ApiError(400, "VALIDATION_ERROR", "configKey: Required");
+    }
     const row = await prisma.packConfig.upsert({
       where: { configKey },
       create: {
@@ -1751,7 +1774,50 @@ async function upsertAdminPackConfig(req: Request, res: Response, next: NextFunc
       },
     });
     invalidatePackConfigCache();
+    invalidatePublicStatsCache();
     res.status(200).json({ packConfig: row });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function bulkUpsertAdminPackConfigs(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { items } = req.body as z.infer<typeof bulkUpsertPackConfigSchema>;
+    // Deduplicate by configKey (last write wins) so a batch never upserts the same key twice.
+    const byKey = new Map<string, z.infer<typeof upsertPackConfigBodySchema>>();
+    for (const item of items) {
+      byKey.set(item.configKey, item);
+    }
+    const deduped = Array.from(byKey.values());
+    const userId = req.auth!.userId;
+
+    const rows = await prisma.$transaction(
+      deduped.map((item) =>
+        prisma.packConfig.upsert({
+          where: { configKey: item.configKey },
+          create: {
+            configKey: item.configKey,
+            accessMode: item.accessMode,
+            price1MonthDzd: item.price1MonthDzd ?? null,
+            price3MonthsDzd: item.price3MonthsDzd ?? null,
+            price1YearDzd: item.price1YearDzd ?? null,
+            updatedBy: userId,
+          },
+          update: {
+            accessMode: item.accessMode,
+            ...(item.price1MonthDzd !== undefined ? { price1MonthDzd: item.price1MonthDzd } : {}),
+            ...(item.price3MonthsDzd !== undefined ? { price3MonthsDzd: item.price3MonthsDzd } : {}),
+            ...(item.price1YearDzd !== undefined ? { price1YearDzd: item.price1YearDzd } : {}),
+            updatedBy: userId,
+          },
+        })
+      )
+    );
+
+    invalidatePackConfigCache();
+    invalidatePublicStatsCache();
+    res.status(200).json({ updatedCount: rows.length, packConfigs: rows });
   } catch (err) {
     next(err);
   }
@@ -1759,9 +1825,21 @@ async function upsertAdminPackConfig(req: Request, res: Response, next: NextFunc
 
 async function deleteAdminPackConfig(req: Request, res: Response, next: NextFunction) {
   try {
-    const { configKey } = req.params as { configKey: string };
+    let configKey = (req.params as { configKey?: string }).configKey;
+    if (!configKey) {
+      const rawKey =
+        (req.body as { configKey?: unknown } | undefined)?.configKey ??
+        (typeof req.query.configKey === "string" ? req.query.configKey : undefined);
+      const parsed = packConfigKeyParamSchema.shape.configKey.safeParse(rawKey);
+      if (!parsed.success) {
+        const msg = parsed.error.issues.map((i) => `configKey: ${i.message}`).join("; ");
+        throw new ApiError(400, "VALIDATION_ERROR", msg);
+      }
+      configKey = parsed.data;
+    }
     const result = await prisma.packConfig.deleteMany({ where: { configKey } });
     invalidatePackConfigCache();
+    invalidatePublicStatsCache();
     res.status(200).json({ deleted: result.count > 0, configKey });
   } catch (err) {
     next(err);
@@ -1770,8 +1848,26 @@ async function deleteAdminPackConfig(req: Request, res: Response, next: NextFunc
 
 router.get("/packs", requireAdmin, listAdminPacks);
 router.put(
+  "/packs/bulk",
+  requireAdmin,
+  validateBody(bulkUpsertPackConfigSchema),
+  bulkUpsertAdminPackConfigs
+);
+router.put(
+  "/packs",
+  requireAdmin,
+  validateBody(upsertPackConfigBodySchema),
+  upsertAdminPackConfig
+);
+router.delete(
+  "/packs",
+  requireAdmin,
+  deleteAdminPackConfig
+);
+router.put(
   "/packs/:configKey",
   requireAdmin,
+  decodeConfigKeyParam,
   validateParams(packConfigKeyParamSchema),
   validateBody(upsertPackConfigSchema),
   upsertAdminPackConfig
@@ -1779,6 +1875,7 @@ router.put(
 router.delete(
   "/packs/:configKey",
   requireAdmin,
+  decodeConfigKeyParam,
   validateParams(packConfigKeyParamSchema),
   deleteAdminPackConfig
 );

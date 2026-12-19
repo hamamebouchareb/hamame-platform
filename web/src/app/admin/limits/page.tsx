@@ -4,8 +4,9 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
-import { useApiResource } from "@/lib/useApiResource";
+import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
+import { cx } from "@/lib/cx";
 import {
   Button,
   Card,
@@ -55,6 +56,20 @@ function canManageLimits(roles: string[] | undefined): boolean {
   return roles.includes("admin") || roles.includes("super_admin");
 }
 
+function parseAiAllowance(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  if (!Number.isInteger(n) || n < 0 || n > 5000) return null;
+  return n;
+}
+
+const AI_CREDIT_PRESETS = [
+  { id: "launch", labelKey: "admin.limPresetLaunch" as const, free: 15, paid: 50 },
+  { id: "standard", labelKey: "admin.limPresetStandard" as const, free: 10, paid: 40 },
+  { id: "eco", labelKey: "admin.limPresetEco" as const, free: 5, paid: 30 },
+] as const;
+
 export default function AdminLimitsPage() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { t } = useLanguage();
@@ -90,29 +105,47 @@ export default function AdminLimitsPage() {
   /* eslint-enable react-hooks/set-state-in-effect */
 
   async function handleSaveGlobalNumbers() {
-    if (!freePlan || !paidPlan) return;
-    const freeAi = Number.parseInt(freeAiInput, 10);
-    const premAi = Number.parseInt(premAiInput, 10);
-    if (![freeAi, premAi].every((n) => Number.isInteger(n) && n >= 0)) return;
+    if (!freePlan && !paidPlan) {
+      toast.error({ title: t("admin.limMissingPlans") });
+      return;
+    }
+
+    const freeAi = freePlan ? parseAiAllowance(freeAiInput) : null;
+    if (freePlan && freeAi === null) {
+      toast.error({ title: t("admin.limInvalidAi") });
+      return;
+    }
+
+    const premAi = paidPlan ? parseAiAllowance(premAiInput) : null;
+    if (paidPlan && premAi === null) {
+      toast.error({ title: t("admin.limInvalidAi") });
+      return;
+    }
+
     setSavingGlobal(true);
     try {
-      await apiFetch(`/admin/plans/${freePlan.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          features: {
-            aiCredits: { dailyAllowance: freeAi, monthlyAllowance: freeAi * 30 },
-          },
-        }),
-      });
-      await apiFetch(`/admin/plans/${paidPlan.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          features: {
-            aiCredits: { dailyAllowance: premAi, monthlyAllowance: premAi * 30 },
-          },
-        }),
-      });
+      if (freePlan && freeAi !== null) {
+        await apiFetch(`/admin/plans/${freePlan.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            features: {
+              aiCredits: { dailyAllowance: freeAi, monthlyAllowance: freeAi * 30 },
+            },
+          }),
+        });
+      }
+      if (paidPlan && premAi !== null) {
+        await apiFetch(`/admin/plans/${paidPlan.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            features: {
+              aiCredits: { dailyAllowance: premAi, monthlyAllowance: premAi * 30 },
+            },
+          }),
+        });
+      }
       toast.success({ title: t("admin.limSaved") });
+      invalidateApiResourceCache("/plans");
       refetchPlans();
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
@@ -170,6 +203,7 @@ export default function AdminLimitsPage() {
         body: JSON.stringify(payload),
       });
       toast.success({ title: t("admin.limSaved") });
+      invalidateApiResourceCache(`/admin/users/${selectedUserId.trim()}/limits`);
       refetchUserLimits();
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
@@ -224,6 +258,39 @@ export default function AdminLimitsPage() {
 
             {!plansLoading && !plansError ? (
               <div className="mt-4 flex flex-col gap-4">
+                <div className="flex flex-col gap-2" data-ai-credit-presets>
+                  <span className="text-caption font-semibold uppercase tracking-wide text-text-secondary">
+                    {t("admin.limPresetsLabel")}
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {AI_CREDIT_PRESETS.map((preset) => {
+                      const active =
+                        freeAiInput.trim() === String(preset.free) &&
+                        premAiInput.trim() === String(preset.paid);
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-ai-preset={preset.id}
+                          aria-pressed={active}
+                          onClick={() => {
+                            setFreeAiInput(String(preset.free));
+                            setPremAiInput(String(preset.paid));
+                          }}
+                          className={cx(
+                            "min-h-touch-target rounded-pill border px-3.5 text-meta font-semibold transition",
+                            active
+                              ? "border-accent-primary bg-accent-primary text-on-accent"
+                              : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                          )}
+                        >
+                          {t(preset.labelKey)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Input
                     id="lim-free-ai"
@@ -231,6 +298,7 @@ export default function AdminLimitsPage() {
                     type="number"
                     min={0}
                     max={5000}
+                    disabled={!freePlan}
                     value={freeAiInput}
                     onChange={(e) => setFreeAiInput(e.target.value)}
                   />
@@ -240,6 +308,7 @@ export default function AdminLimitsPage() {
                     type="number"
                     min={0}
                     max={5000}
+                    disabled={!paidPlan}
                     value={premAiInput}
                     onChange={(e) => setPremAiInput(e.target.value)}
                   />
@@ -248,10 +317,10 @@ export default function AdminLimitsPage() {
                 <Button
                   type="button"
                   width="full"
-                  disabled={savingGlobal || !freePlan || !paidPlan}
+                  disabled={savingGlobal}
                   onClick={handleSaveGlobalNumbers}
                 >
-                  {t("admin.limSaveGlobal")}
+                  {savingGlobal ? t("adminPacks.saving") : t("admin.limSaveGlobal")}
                 </Button>
               </div>
             ) : null}
@@ -356,8 +425,10 @@ export default function AdminLimitsPage() {
                     type="button"
                     disabled={savingUser}
                     onClick={() => {
-                      const aiVal = userAiInput.trim() === "" ? null : Number.parseInt(userAiInput, 10);
-                      if (aiVal !== null && (!Number.isInteger(aiVal) || aiVal < 0)) {
+                      const trimmed = userAiInput.trim();
+                      const aiVal = trimmed === "" ? null : parseAiAllowance(trimmed);
+                      if (trimmed !== "" && aiVal === null) {
+                        toast.error({ title: t("admin.limInvalidAi") });
                         return;
                       }
                       patchUserLimits({

@@ -71,6 +71,24 @@ export function clearApiResourceCache(): void {
 }
 
 /**
+ * Evicts cached GET responses (and in-flight deduplication entries) matching
+ * `pathOrPrefix` (exact match, or followed by `?` or `/`). Call before
+ * `refetch()` after a mutation so the UI never snaps back to stale data.
+ */
+export function invalidateApiResourceCache(pathOrPrefix: string): void {
+  const matches = (key: string) =>
+    key === pathOrPrefix ||
+    key.startsWith(`${pathOrPrefix}?`) ||
+    key.startsWith(`${pathOrPrefix}/`);
+  for (const key of Array.from(responseCache.keys())) {
+    if (matches(key)) responseCache.delete(key);
+  }
+  for (const key of Array.from(inFlight.keys())) {
+    if (matches(key)) inFlight.delete(key);
+  }
+}
+
+/**
  * Fetches a GET endpoint with an in-memory Stale-While-Revalidate (SWR) cache and
  * in-flight request deduplication. Pass `null` to skip fetching (e.g. while waiting
  * for auth to hydrate).

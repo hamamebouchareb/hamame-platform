@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
-import { useApiResource } from "@/lib/useApiResource";
+import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { cx } from "@/lib/cx";
 import {
@@ -163,6 +163,26 @@ function parseOptionalDzd(raw: string): number | null | "invalid" {
   return n;
 }
 
+function rowToDraft(row: AdminPackRow): DraftRow {
+  return {
+    accessMode: row.accessMode,
+    p1m: row.price1MonthDzd !== null ? String(row.price1MonthDzd) : "",
+    p3m: row.price3MonthsDzd !== null ? String(row.price3MonthsDzd) : "",
+    p1y: row.price1YearDzd !== null ? String(row.price1YearDzd) : "",
+  };
+}
+
+function isRowDirty(row: AdminPackRow, draft: DraftRow | undefined): boolean {
+  if (!draft) return false;
+  const base = rowToDraft(row);
+  return (
+    draft.accessMode !== base.accessMode ||
+    draft.p1m.trim() !== base.p1m ||
+    draft.p3m.trim() !== base.p3m ||
+    draft.p1y.trim() !== base.p1y
+  );
+}
+
 export default function AdminPacksPage() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { t } = useLanguage();
@@ -181,7 +201,10 @@ export default function AdminPacksPage() {
   const [showExternatFaculties, setShowExternatFaculties] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, DraftRow>>({});
   const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [savingAll, setSavingAll] = useState(false);
   const [savedKeys, setSavedKeys] = useState<Record<string, boolean>>({});
+  const prevServerPacksRef = useRef<Map<string, AdminPackRow>>(new Map());
+  const forceSyncKeysRef = useRef<Set<string>>(new Set());
 
   // 2. Group & Referral Settings
   const [settingsDraft, setSettingsDraft] = useState<PricingSettings>(DEFAULT_PRICING_SETTINGS);
@@ -206,9 +229,17 @@ export default function AdminPacksPage() {
 
   // 4. Orders Approval
   const [orderStatusFilter, setOrderStatusFilter] = useState<"pending" | "approved" | "rejected">("pending");
-  const ordersRes = useApiResource<{ orders: AdminOrderRow[] }>(
+  const ordersRes = useApiResource<{ orders: AdminOrderRow[]; pagination?: { total: number } }>(
     canFetch && allowed ? `/admin/orders?status=${orderStatusFilter}` : null
   );
+  const pendingOrdersRes = useApiResource<{ orders: AdminOrderRow[]; pagination?: { total: number } }>(
+    canFetch && allowed ? "/admin/orders?status=pending&limit=1" : null
+  );
+  const pendingOrdersCount =
+    pendingOrdersRes.data?.pagination?.total ??
+    (orderStatusFilter === "pending"
+      ? (ordersRes.data?.pagination?.total ?? ordersRes.data?.orders.length ?? 0)
+      : 0);
   const [decidingOrderId, setDecidingOrderId] = useState<string | null>(null);
   // Optional decision note per pending order (sent as { decisionNote } and
   // included in the student's rejection notification).
@@ -216,25 +247,58 @@ export default function AdminPacksPage() {
   const [receiptModal, setReceiptModal] = useState<{ orderRef: string; url: string } | null>(null);
   const [loadingReceiptId, setLoadingReceiptId] = useState<string | null>(null);
 
-  /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     if (!data) return;
-    const next: Record<string, DraftRow> = {};
-    for (const p of data.packs) {
-      next[p.configKey] = {
-        accessMode: p.accessMode,
-        p1m: p.price1MonthDzd !== null ? String(p.price1MonthDzd) : "",
-        p3m: p.price3MonthsDzd !== null ? String(p.price3MonthsDzd) : "",
-        p1y: p.price1YearDzd !== null ? String(p.price1YearDzd) : "",
-      };
-    }
-    setDrafts(next);
+    setDrafts((prev) => {
+      const next: Record<string, DraftRow> = {};
+      for (const p of data.packs) {
+        const existingDraft = prev[p.configKey];
+        const prevServerRow = prevServerPacksRef.current.get(p.configKey);
+        const shouldForceSync = forceSyncKeysRef.current.has(p.configKey);
+        const wasDirty =
+          !shouldForceSync &&
+          existingDraft !== undefined &&
+          prevServerRow !== undefined &&
+          isRowDirty(prevServerRow, existingDraft);
+        next[p.configKey] = wasDirty ? existingDraft : rowToDraft(p);
+      }
+      return next;
+    });
+    prevServerPacksRef.current = new Map(data.packs.map((p) => [p.configKey, p]));
+    forceSyncKeysRef.current.clear();
     if (data.pricingSettings) {
       setSettingsDraft(data.pricingSettings);
       setSettingsNumDraft(settingsToNumDraft(data.pricingSettings));
     }
   }, [data]);
-  /* eslint-enable react-hooks/set-state-in-effect */
+
+  const dirtyRows = useMemo(
+    () => (data?.packs ?? []).filter((row) => isRowDirty(row, drafts[row.configKey])),
+    [data, drafts]
+  );
+
+  const packKpis = useMemo(() => {
+    let free = 0;
+    let premium = 0;
+    let hidden = 0;
+    for (const row of data?.packs ?? []) {
+      const mode = drafts[row.configKey]?.accessMode ?? row.accessMode;
+      if (mode === "free") free += 1;
+      else if (mode === "hidden") hidden += 1;
+      else premium += 1;
+    }
+    return { free, premium, hidden };
+  }, [data, drafts]);
+
+  function discardAllDrafts() {
+    if (!data) return;
+    const reset: Record<string, DraftRow> = {};
+    for (const p of data.packs) {
+      reset[p.configKey] = rowToDraft(p);
+    }
+    setDrafts(reset);
+    setSavedKeys({});
+  }
 
   function updateDraft(configKey: string, patch: Partial<DraftRow>) {
     setDrafts((prev) => {
@@ -255,8 +319,7 @@ export default function AdminPacksPage() {
   }
 
   async function saveRow(row: AdminPackRow) {
-    const draft = drafts[row.configKey];
-    if (!draft) return;
+    const draft = drafts[row.configKey] ?? rowToDraft(row);
     const p1m = parseOptionalDzd(draft.p1m);
     const p3m = parseOptionalDzd(draft.p3m);
     const p1y = parseOptionalDzd(draft.p1y);
@@ -267,9 +330,10 @@ export default function AdminPacksPage() {
 
     setSavingKey(row.configKey);
     try {
-      await apiFetch(`/admin/packs/${encodeURIComponent(row.configKey)}`, {
+      await apiFetch("/admin/packs", {
         method: "PUT",
         body: JSON.stringify({
+          configKey: row.configKey,
           accessMode: draft.accessMode,
           price1MonthDzd: p1m,
           price3MonthsDzd: p3m,
@@ -277,7 +341,9 @@ export default function AdminPacksPage() {
         }),
       });
       toast.success({ title: t("adminPacks.saved", { key: row.configKey }) });
+      forceSyncKeysRef.current.add(row.configKey);
       setSavedKeys((prev) => ({ ...prev, [row.configKey]: true }));
+      invalidateApiResourceCache("/admin/packs");
       refetch();
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
@@ -286,13 +352,65 @@ export default function AdminPacksPage() {
     }
   }
 
+  async function saveAllDirty() {
+    if (dirtyRows.length === 0) return;
+    const items: Array<{
+      configKey: string;
+      accessMode: PackAccessMode;
+      price1MonthDzd: number | null;
+      price3MonthsDzd: number | null;
+      price1YearDzd: number | null;
+    }> = [];
+    for (const row of dirtyRows) {
+      const draft = drafts[row.configKey] ?? rowToDraft(row);
+      const p1m = parseOptionalDzd(draft.p1m);
+      const p3m = parseOptionalDzd(draft.p3m);
+      const p1y = parseOptionalDzd(draft.p1y);
+      if (p1m === "invalid" || p3m === "invalid" || p1y === "invalid") {
+        toast.error({ title: t("adminPacks.invalidPrice") });
+        return;
+      }
+      items.push({
+        configKey: row.configKey,
+        accessMode: draft.accessMode,
+        price1MonthDzd: p1m,
+        price3MonthsDzd: p3m,
+        price1YearDzd: p1y,
+      });
+    }
+
+    setSavingAll(true);
+    try {
+      await apiFetch("/admin/packs/bulk", {
+        method: "PUT",
+        body: JSON.stringify({ items }),
+      });
+      const nextSaved: Record<string, boolean> = {};
+      for (const item of items) {
+        forceSyncKeysRef.current.add(item.configKey);
+        nextSaved[item.configKey] = true;
+      }
+      setSavedKeys((prev) => ({ ...prev, ...nextSaved }));
+      toast.success({ title: t("adminPacks.bulkSaved", { count: items.length }) });
+      invalidateApiResourceCache("/admin/packs");
+      refetch();
+    } catch (err) {
+      toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
+    } finally {
+      setSavingAll(false);
+    }
+  }
+
   async function resetRow(row: AdminPackRow) {
     setSavingKey(row.configKey);
     try {
-      await apiFetch(`/admin/packs/${encodeURIComponent(row.configKey)}`, {
+      await apiFetch("/admin/packs", {
         method: "DELETE",
+        body: JSON.stringify({ configKey: row.configKey }),
       });
       toast.success({ title: t("adminPacks.resetDone", { key: row.configKey }) });
+      forceSyncKeysRef.current.add(row.configKey);
+      invalidateApiResourceCache("/admin/packs");
       refetch();
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
@@ -326,6 +444,7 @@ export default function AdminPacksPage() {
         }),
       });
       toast.success({ title: t("wal.adminSaved") });
+      invalidateApiResourceCache("/admin/packs");
       refetch();
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
@@ -353,6 +472,7 @@ export default function AdminPacksPage() {
       setNewCode("");
       setNewMaxUses("");
       toast.success({ title: t("wal.adminSaved") });
+      invalidateApiResourceCache("/admin/promos");
       promosRes.refetch();
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
@@ -368,6 +488,7 @@ export default function AdminPacksPage() {
         method: "PATCH",
         body: JSON.stringify({ isActive: !promo.isActive }),
       });
+      invalidateApiResourceCache("/admin/promos");
       promosRes.refetch();
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
@@ -381,6 +502,7 @@ export default function AdminPacksPage() {
     try {
       await apiFetch(`/admin/promos/${promo.id}`, { method: "DELETE" });
       toast.success({ title: t("wal.adminDone") });
+      invalidateApiResourceCache("/admin/promos");
       promosRes.refetch();
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
@@ -403,7 +525,9 @@ export default function AdminPacksPage() {
         return copy;
       });
       toast.success({ title: t("wal.adminDone") });
+      invalidateApiResourceCache("/admin/orders");
       ordersRes.refetch();
+      pendingOrdersRes.refetch();
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
     } finally {
@@ -504,13 +628,24 @@ export default function AdminPacksPage() {
                   aria-selected={active}
                   onClick={() => setTab(item.id)}
                   className={cx(
-                    "min-h-touch-target rounded-pill border px-4 text-meta font-semibold transition",
+                    "inline-flex min-h-touch-target items-center gap-2 rounded-pill border px-4 text-meta font-semibold transition",
                     active
                       ? "border-accent-primary bg-accent-primary text-on-accent"
                       : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
                   )}
                 >
-                  {item.label}
+                  <span>{item.label}</span>
+                  {item.id === "orders" && pendingOrdersCount > 0 ? (
+                    <span
+                      data-pending-orders-badge
+                      className={cx(
+                        "inline-flex min-w-5 items-center justify-center rounded-pill px-1.5 py-0.5 text-caption font-bold tabular-nums",
+                        active ? "bg-white/20 text-on-accent" : "bg-danger text-white"
+                      )}
+                    >
+                      {pendingOrdersCount}
+                    </span>
+                  ) : null}
                 </button>
               );
             })}
@@ -519,6 +654,61 @@ export default function AdminPacksPage() {
           {/* TAB 1: PACKS & TARIFS (DA) */}
           {tab === "packs" ? (
             <>
+              {/* Live 4-Stat Summary KPI Strip */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-admin-packs-kpis>
+                <Card className="flex flex-col gap-1 p-3.5">
+                  <span className="text-caption font-medium text-text-secondary">
+                    {t("adminPacks.kpiFree")}
+                  </span>
+                  <span className="font-display text-h2 font-bold tabular-nums text-success">
+                    {packKpis.free}
+                  </span>
+                </Card>
+                <Card className="flex flex-col gap-1 p-3.5">
+                  <span className="text-caption font-medium text-text-secondary">
+                    {t("adminPacks.kpiPremium")}
+                  </span>
+                  <span className="font-display text-h2 font-bold tabular-nums text-accent-primary">
+                    {packKpis.premium}
+                  </span>
+                </Card>
+                <Card className="flex flex-col gap-1 p-3.5">
+                  <span className="text-caption font-medium text-text-secondary">
+                    {t("adminPacks.kpiHidden")}
+                  </span>
+                  <span className="font-display text-h2 font-bold tabular-nums text-danger">
+                    {packKpis.hidden}
+                  </span>
+                </Card>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderStatusFilter("pending");
+                    setTab("orders");
+                  }}
+                  className="text-left transition hover:opacity-90"
+                >
+                  <Card
+                    className={cx(
+                      "flex h-full flex-col gap-1 p-3.5",
+                      pendingOrdersCount > 0 ? "border-warning/50 bg-warning/5" : ""
+                    )}
+                  >
+                    <span className="text-caption font-medium text-text-secondary">
+                      {t("adminPacks.kpiPendingOrders")}
+                    </span>
+                    <span
+                      className={cx(
+                        "font-display text-h2 font-bold tabular-nums",
+                        pendingOrdersCount > 0 ? "text-warning" : "text-text-primary"
+                      )}
+                    >
+                      {pendingOrdersCount}
+                    </span>
+                  </Card>
+                </button>
+              </div>
+
               <Card className="flex flex-col gap-4">
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   <Input
@@ -599,7 +789,9 @@ export default function AdminPacksPage() {
                   <h2 className="font-display text-h3 font-semibold text-text-primary">
                     {group.title} ({group.rows.length})
                   </h2>
-                  <Card className="overflow-x-auto p-0">
+
+                  {/* Desktop Table (lg+) */}
+                  <Card className="hidden overflow-x-auto p-0 lg:block">
                     <table className="w-full min-w-[58rem] text-left text-meta">
                       <thead>
                         <tr className="border-b border-border bg-surface-2/60 text-caption font-semibold uppercase tracking-wide text-text-secondary">
@@ -613,18 +805,18 @@ export default function AdminPacksPage() {
                       </thead>
                       <tbody className="divide-y divide-border">
                         {group.rows.map((row) => {
-                          const draft = drafts[row.configKey] ?? {
-                            accessMode: row.accessMode,
-                            p1m: row.price1MonthDzd !== null ? String(row.price1MonthDzd) : "",
-                            p3m: row.price3MonthsDzd !== null ? String(row.price3MonthsDzd) : "",
-                            p1y: row.price1YearDzd !== null ? String(row.price1YearDzd) : "",
-                          };
-                          const isBusy = savingKey === row.configKey;
-                          const isSaved = Boolean(savedKeys[row.configKey]);
+                          const draft = drafts[row.configKey] ?? rowToDraft(row);
+                          const dirty = isRowDirty(row, draft);
+                          const isBusy = savingAll || savingKey === row.configKey;
+                          const isSaved = Boolean(savedKeys[row.configKey]) && !dirty;
                           const preview1m = Number(draft.p1m) || row.defaultPrice1MonthDzd;
 
                           return (
-                            <tr key={row.configKey} data-pack-row={row.configKey} className="align-middle">
+                            <tr
+                              key={row.configKey}
+                              data-pack-row={row.configKey}
+                              className={cx("align-middle transition-colors", dirty ? "bg-accent-primary/5" : "")}
+                            >
                               <td className="px-4 py-3">
                                 <div className="flex flex-col gap-0.5">
                                   <span className="font-semibold text-text-primary">{row.label}</span>
@@ -636,6 +828,11 @@ export default function AdminPacksPage() {
                                     {row.isCustomized ? (
                                       <span className="rounded-pill border border-accent-primary/40 bg-accent-primary/10 px-2 py-0.5 font-semibold text-accent-soft">
                                         {t("adminPacks.customizedBadge")}
+                                      </span>
+                                    ) : null}
+                                    {dirty ? (
+                                      <span className="rounded-pill border border-warning/40 bg-warning/10 px-2 py-0.5 font-semibold text-warning">
+                                        {t("adminPacks.unsavedBadge")}
                                       </span>
                                     ) : null}
                                   </div>
@@ -728,7 +925,7 @@ export default function AdminPacksPage() {
                                     disabled={isBusy}
                                     onClick={() => void saveRow(row)}
                                   >
-                                    {isBusy
+                                    {savingKey === row.configKey
                                       ? t("adminPacks.saving")
                                       : isSaved
                                         ? t("adminPacks.savedShort")
@@ -753,8 +950,209 @@ export default function AdminPacksPage() {
                       </tbody>
                     </table>
                   </Card>
+
+                  {/* Mobile / Tablet Stacked Cards (< lg) */}
+                  <div className="flex flex-col gap-3 lg:hidden">
+                    {group.rows.map((row) => {
+                      const draft = drafts[row.configKey] ?? rowToDraft(row);
+                      const dirty = isRowDirty(row, draft);
+                      const isBusy = savingAll || savingKey === row.configKey;
+                      const isSaved = Boolean(savedKeys[row.configKey]) && !dirty;
+                      const preview1m = Number(draft.p1m) || row.defaultPrice1MonthDzd;
+
+                      return (
+                        <Card
+                          key={row.configKey}
+                          data-pack-card={row.configKey}
+                          className={cx(
+                            "flex flex-col gap-3.5 p-4",
+                            dirty ? "border-accent-primary/60 bg-accent-primary/5" : ""
+                          )}
+                        >
+                          <div className="flex flex-col gap-1">
+                            <span className="font-semibold text-text-primary">{row.label}</span>
+                            <div className="flex flex-wrap items-center gap-2 text-caption text-text-tertiary">
+                              <code className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-text-secondary">
+                                {row.configKey}
+                              </code>
+                              <span className="tabular-nums">{row.questionCount.toLocaleString()} QCM</span>
+                              {row.isCustomized ? (
+                                <span className="rounded-pill border border-accent-primary/40 bg-accent-primary/10 px-2 py-0.5 font-semibold text-accent-soft">
+                                  {t("adminPacks.customizedBadge")}
+                                </span>
+                              ) : null}
+                              {dirty ? (
+                                <span className="rounded-pill border border-warning/40 bg-warning/10 px-2 py-0.5 font-semibold text-warning">
+                                  {t("adminPacks.unsavedBadge")}
+                                </span>
+                              ) : null}
+                            </div>
+                            {draft.accessMode === "free" ? (
+                              <span className="mt-0.5 text-caption font-medium text-success">
+                                {t("adminPacks.freePreviewLabel", { price: preview1m })}
+                              </span>
+                            ) : null}
+                          </div>
+
+                          <div className="flex flex-col gap-1.5">
+                            <span className="text-caption font-semibold uppercase tracking-wide text-text-secondary">
+                              {t("adminPacks.colAccess")}
+                            </span>
+                            <div className="grid grid-cols-3 gap-1 rounded-pill border border-border bg-surface-2 p-1">
+                              {(["free", "premium", "hidden"] as const).map((mode) => {
+                                const selected = draft.accessMode === mode;
+                                const modeLabel =
+                                  mode === "free"
+                                    ? t("adminPacks.modeFree")
+                                    : mode === "premium"
+                                      ? t("adminPacks.modePremium")
+                                      : t("adminPacks.modeHidden");
+                                return (
+                                  <button
+                                    key={mode}
+                                    type="button"
+                                    aria-pressed={selected}
+                                    disabled={isBusy}
+                                    onClick={() => updateDraft(row.configKey, { accessMode: mode })}
+                                    className={cx(
+                                      "min-h-touch-target rounded-pill px-2 py-1.5 text-meta font-semibold transition",
+                                      selected
+                                        ? mode === "free"
+                                          ? "bg-success text-white"
+                                          : mode === "hidden"
+                                            ? "bg-danger text-white"
+                                            : "bg-accent-primary text-white"
+                                        : "text-text-secondary hover:text-text-primary"
+                                    )}
+                                  >
+                                    {modeLabel}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                            <label className="flex flex-col gap-1">
+                              <span className="text-caption font-medium text-text-secondary">
+                                {t("adminPacks.colMonthly")}
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={500000}
+                                inputMode="numeric"
+                                aria-label={`${row.configKey} 1m`}
+                                placeholder={t("adminPacks.defaultPh", { n: row.defaultPrice1MonthDzd })}
+                                value={draft.p1m}
+                                disabled={isBusy}
+                                onChange={(e) => updateDraft(row.configKey, { p1m: e.target.value })}
+                                className="min-h-touch-target w-full rounded-input border border-border bg-surface-1 px-3 py-2 text-[16px] tabular-nums text-text-primary focus:border-accent-primary focus:outline-none"
+                              />
+                            </label>
+                            <label className="flex flex-col gap-1">
+                              <span className="text-caption font-medium text-text-secondary">
+                                {t("adminPacks.colSemester")}
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={500000}
+                                inputMode="numeric"
+                                aria-label={`${row.configKey} 3m`}
+                                placeholder={t("adminPacks.defaultPh", { n: row.defaultPrice3MonthsDzd })}
+                                value={draft.p3m}
+                                disabled={isBusy}
+                                onChange={(e) => updateDraft(row.configKey, { p3m: e.target.value })}
+                                className="min-h-touch-target w-full rounded-input border border-border bg-surface-1 px-3 py-2 text-[16px] tabular-nums text-text-primary focus:border-accent-primary focus:outline-none"
+                              />
+                            </label>
+                            <label className="flex flex-col gap-1">
+                              <span className="text-caption font-medium text-text-secondary">
+                                {t("adminPacks.colAnnual")}
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={500000}
+                                inputMode="numeric"
+                                aria-label={`${row.configKey} 1y`}
+                                placeholder={t("adminPacks.defaultPh", { n: row.defaultPrice1YearDzd })}
+                                value={draft.p1y}
+                                disabled={isBusy}
+                                onChange={(e) => updateDraft(row.configKey, { p1y: e.target.value })}
+                                className="min-h-touch-target w-full rounded-input border border-border bg-surface-1 px-3 py-2 text-[16px] tabular-nums text-text-primary focus:border-accent-primary focus:outline-none"
+                              />
+                            </label>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
+                            {row.isCustomized ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isBusy}
+                                onClick={() => void resetRow(row)}
+                              >
+                                {t("adminPacks.reset")}
+                              </Button>
+                            ) : null}
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={isBusy}
+                              onClick={() => void saveRow(row)}
+                            >
+                              {savingKey === row.configKey
+                                ? t("adminPacks.saving")
+                                : isSaved
+                                  ? t("adminPacks.savedShort")
+                                  : t("adminPacks.save")}
+                            </Button>
+                          </div>
+                        </Card>
+                      );
+                    })}
+                  </div>
                 </section>
               ))}
+
+              {/* Sticky Bulk Save Bar */}
+              {dirtyRows.length > 0 ? (
+                <div
+                  data-admin-packs-dirty-bar
+                  className="sticky bottom-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-card border border-accent-primary/40 bg-surface-1/95 px-4 py-3 shadow-lg backdrop-blur"
+                >
+                  <span className="text-meta font-semibold text-text-primary">
+                    {dirtyRows.length === 1
+                      ? t("adminPacks.unsavedOne")
+                      : t("adminPacks.unsavedMany", { count: dirtyRows.length })}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={savingAll || savingKey !== null}
+                      onClick={discardAllDrafts}
+                    >
+                      {t("adminPacks.discardAll")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      data-save-all-packs-btn
+                      disabled={savingAll || savingKey !== null}
+                      onClick={() => void saveAllDirty()}
+                    >
+                      {savingAll
+                        ? t("adminPacks.saving")
+                        : t("adminPacks.saveAll", { count: dirtyRows.length })}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
             </>
           ) : null}
 
