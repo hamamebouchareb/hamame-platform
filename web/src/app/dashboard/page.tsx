@@ -254,44 +254,27 @@ export default function DashboardPage() {
       p.accessMode === "free" ||
       (p.pricing?.startingPriceDzd ?? null) === 0;
 
-    // 1. Up to 2 active/unlocked packs (or Free Annales if none unlocked)
-    const ownedPacks = raw
-      .filter((p) => isOwned(p) && !isFree(p))
-      .sort((a, b) => b.totalQuestions - a.totalQuestions)
-      .slice(0, 2);
-
-    const freePacks = raw
-      .filter((p) => isFree(p))
-      .sort((a, b) => (a.kind === "annales" ? -1 : 0) - (b.kind === "annales" ? -1 : 0) || b.totalQuestions - a.totalQuestions);
-
-    const personalReady: Array<{
-      pack: PackSummary;
-      owned: boolean;
-      free: boolean;
-      recommended: boolean;
-    }> =
-      ownedPacks.length > 0
-        ? ownedPacks.map((pack) => ({ pack, owned: true, free: false, recommended: false }))
-        : freePacks.slice(0, 2).map((pack) => ({ pack, owned: false, free: true, recommended: false }));
-
-    // 2. At most 1 single personalized "✦ Recommandé" locked pack matching faculty or Résidanat
+    // Pick a single best recommended locked pack (matches student's faculty first, else Résidanat).
     const lockedCandidates = raw.filter((p) => !isOwned(p) && !isFree(p));
     const recommendedPack =
       lockedCandidates.find((p) => p.facultyId && userFacultyId && p.facultyId === userFacultyId) ??
       lockedCandidates.find((p) => p.kind === "residanat") ??
       lockedCandidates[0] ??
       null;
+    const recommendedKey = recommendedPack?.packKey ?? null;
 
-    if (recommendedPack) {
-      personalReady.push({
-        pack: recommendedPack,
-        owned: false,
-        free: false,
-        recommended: true,
-      });
-    }
+    const scored = raw.map((pack) => {
+      const owned = isOwned(pack);
+      const free = !owned && isFree(pack);
+      const recommended = !owned && !free && pack.packKey === recommendedKey;
+      const tier = owned ? 0 : free ? 1 : recommended ? 2 : 3;
+      return { pack, owned, free, recommended, tier };
+    });
 
-    return personalReady.slice(0, 3);
+    scored.sort(
+      (a, b) => a.tier - b.tier || b.pack.totalQuestions - a.pack.totalQuestions
+    );
+    return scored.slice(0, 6);
   }, [packsRes.data, activePackAccess, isStaff, userFacultyId]);
 
   if (!isHydrated || !user) {

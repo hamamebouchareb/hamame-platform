@@ -1,34 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
-import { localeFor, type I18nKey, type UiLanguage } from "@/lib/i18n";
-import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
-import { useIsNativeApp } from "@/lib/capacitor";
+import { localeFor, type UiLanguage } from "@/lib/i18n";
+import { useApiResource } from "@/lib/useApiResource";
 import { cx } from "@/lib/cx";
-import {
-  ActivationCodeCard,
-  Button,
-  ButtonLink,
-  Card,
-  ErrorState,
-  Footer,
-  Icon,
-  LoadingSkeleton,
-  PageShell,
-} from "@/components";
+import { ButtonLink, Card, ErrorState, Footer, LoadingSkeleton, PageShell } from "@/components";
+import { PackCard } from "@/components/PackCard";
 import { LegalBackRow } from "@/components/LegalBackRow";
-import type {
-  AiCreditPack,
-  Entitlements,
-  PackOrderSummary,
-  PacksCatalogResponse,
-  PackSummary,
-  PricingSettings,
-  Year,
-} from "@/lib/types";
+import type { AiCreditPack, PacksCatalogResponse } from "@/lib/types";
 
 interface PlanRow {
   name: string;
@@ -39,65 +21,14 @@ interface Catalog {
   aiCreditPacks: AiCreditPack[];
 }
 
-interface MyOrdersResponse {
-  referralCode: string;
-  referralStats: { rewardedCount: number };
-  pricingSettings: PricingSettings;
-  orders: PackOrderSummary[];
-}
-
-type OffersTab = "catalog" | "mine";
-
-const EXTERNAT_TITLE_KEYS: Record<number, I18nKey> = {
-  1: "packs.externatYear1",
-  2: "packs.externatYear2",
-  3: "packs.externatYear3",
-  4: "packs.externatYear4",
-  5: "packs.externatYear5",
-  6: "packs.externatYear6",
-};
-
 function formatNumber(value: number, lang: UiLanguage): string {
   return new Intl.NumberFormat(localeFor(lang)).format(value);
-}
-
-function formatDate(iso: string, lang: UiLanguage): string {
-  try {
-    return new Date(iso).toLocaleDateString(localeFor(lang), { dateStyle: "medium" });
-  } catch {
-    return "";
-  }
-}
-
-function extractYearNumber(label: string | null): number | null {
-  if (!label) return null;
-  const frMatch = /\b([1-6])\s*(?:ère|ere|ème|eme|e)?\s*ann[ée]e\b/i.exec(label);
-  if (frMatch) return Number(frMatch[1]);
-  const enMatch = /\byear\s*([1-6])\b/i.exec(label);
-  if (enMatch) return Number(enMatch[1]);
-  return null;
 }
 
 export default function OffersPage() {
   const { user, isHydrated, logout } = useAuth();
   const { lang, t } = useLanguage();
-  const isNative = useIsNativeApp();
-  const isAuthed = isHydrated && !!user;
-  const isStaff = Boolean(user?.roles.some((role) => role === "admin" || role === "super_admin"));
-
-  const [tab, setTab] = useState<OffersTab>("catalog");
   const [selectedFaculty, setSelectedFaculty] = useState<string>("national");
-  const [copiedRef, setCopiedRef] = useState(false);
-  const facultyAutoApplied = useRef(false);
-
-  // Honor ?tab=mine deep link for authenticated students
-  useEffect(() => {
-    if (!isAuthed) return;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("tab") === "mine") {
-      queueMicrotask(() => setTab("mine"));
-    }
-  }, [isAuthed]);
 
   const packsEndpoint =
     selectedFaculty && selectedFaculty !== "national"
@@ -107,73 +38,41 @@ export default function OffersPage() {
   const packsRes = useApiResource<PacksCatalogResponse>(packsEndpoint);
   const plans = useApiResource<{ plans: PlanRow[] }>("/plans");
   const catalog = useApiResource<Catalog>("/wallet/catalog");
-  const entitlementsRes = useApiResource<Entitlements>(
-    isAuthed ? "/subscriptions/me/entitlements" : null
-  );
-  const ordersRes = useApiResource<MyOrdersResponse>(
-    isAuthed && !isStaff ? "/packs/orders/me" : null
-  );
-  const profileYearsRes = useApiResource<{ years: Year[] }>(
-    isAuthed && user?.facultyId && user?.yearId ? `/faculties/${user.facultyId}/years` : null
-  );
-
-  const premium = entitlementsRes.data?.premium ?? null;
-  const activePackAccess = premium?.packAccess ?? null;
-  const userFacultyId = user?.facultyId ?? null;
-  const userYearId = user?.yearId ?? null;
-
-  // Auto-select the student's active pack faculty (or profile faculty) once
-  useEffect(() => {
-    if (!isAuthed || facultyAutoApplied.current || !packsRes.data?.faculties) return;
-    if (entitlementsRes.isLoading && !entitlementsRes.data) return;
-    const preferredSlug = activePackAccess?.facultySlug ?? null;
-    const preferredId = activePackAccess?.facultyId ?? userFacultyId;
-    if (!preferredSlug && !preferredId) return;
-    facultyAutoApplied.current = true;
-    const match =
-      (preferredSlug ? packsRes.data.faculties.find((f) => f.slug === preferredSlug) : null) ??
-      (preferredId ? packsRes.data.faculties.find((f) => f.facultyId === preferredId) : null);
-    if (match) {
-      queueMicrotask(() => setSelectedFaculty(match.slug));
-    }
-  }, [
-    isAuthed,
-    activePackAccess?.facultySlug,
-    activePackAccess?.facultyId,
-    userFacultyId,
-    packsRes.data,
-    entitlementsRes.isLoading,
-    entitlementsRes.data,
-  ]);
-
-  const activePackHref = useMemo(() => {
-    if (!activePackAccess) return isStaff ? "/qcm" : null;
-    if (activePackAccess.kind === "externat") {
-      return `/qcm/packs/${encodeURIComponent(activePackAccess.packKey)}?faculty=${encodeURIComponent(activePackAccess.facultySlug)}`;
-    }
-    return `/qcm/packs/${encodeURIComponent(activePackAccess.packKey)}`;
-  }, [activePackAccess, isStaff]);
-
-  const userYearNumber = useMemo(() => {
-    if (!userYearId || !profileYearsRes.data?.years) return null;
-    const label = profileYearsRes.data.years.find((y) => y.id === userYearId)?.label ?? null;
-    return extractYearNumber(label);
-  }, [userYearId, profileYearsRes.data]);
 
   const free = plans.data?.plans.find((plan) => plan.name === "free");
-  const premPlan = plans.data?.plans.find((plan) => plan.name === "premium");
+  const premium = plans.data?.plans.find((plan) => plan.name === "premium");
   const freeAi = free?.features.aiCredits?.dailyAllowance ?? 5;
-  const premiumAi = premPlan?.features.aiCredits?.dailyAllowance ?? 30;
+  const premiumAi = premium?.features.aiCredits?.dailyAllowance ?? 30;
 
   const faculties = packsRes.data?.faculties ?? [];
   const activeFacultyObj = faculties.find((f) => f.slug === selectedFaculty) ?? null;
 
-  const visiblePacks = useMemo(
-    () => (packsRes.data?.packs ?? []).filter((p) => p.accessMode !== "hidden"),
+  const freePacks = useMemo(
+    () => (packsRes.data?.packs ?? []).filter((p) => p.kind === "annales"),
+    [packsRes.data]
+  );
+  const externatPacks = useMemo(
+    () => (packsRes.data?.packs ?? []).filter((p) => p.kind === "externat"),
+    [packsRes.data]
+  );
+  const residanatPacks = useMemo(
+    () => (packsRes.data?.packs ?? []).filter((p) => p.kind === "residanat"),
     [packsRes.data]
   );
 
-  const settings = packsRes.data?.pricingSettings ?? ordersRes.data?.pricingSettings;
+  const settings = packsRes.data?.pricingSettings;
+
+  const rows: { label: string; free: string; premium: string }[] = [
+    { label: t("offers.rowQuestions"), free: t("offers.freeQuestions"), premium: t("offers.premQuestions") },
+    { label: t("offers.rowResources"), free: t("offers.freeResources"), premium: t("offers.premResources") },
+    {
+      label: t("offers.rowAi"),
+      free: t("offers.aiPerDay", { n: freeAi }),
+      premium: t("offers.aiPerDayPremium", { n: premiumAi }),
+    },
+    { label: t("offers.rowExtraAi"), free: t("offers.extraAi"), premium: t("offers.extraAi") },
+    { label: t("offers.rowSimulations"), free: t("offers.included"), premium: t("offers.included") },
+  ];
 
   const faqs = [
     [t("offers.faq1q"), t("offers.faq1a")],
@@ -182,671 +81,235 @@ export default function OffersPage() {
     [t("offers.faq4q"), t("offers.faq4a")],
   ];
 
-  function packTitle(pack: PackSummary): string {
-    if (pack.kind === "annales") {
-      return pack.shortFacultyName
-        ? t("packs.annalesFaculty", { faculty: pack.shortFacultyName })
-        : t("packs.annalesNational");
-    }
-    if (pack.kind === "externat" && pack.yearNumber && EXTERNAT_TITLE_KEYS[pack.yearNumber]) {
-      return t(EXTERNAT_TITLE_KEYS[pack.yearNumber]);
-    }
-    if (pack.packKey === "residanat-national") return t("packs.residanatNational");
-    return t("packs.residanatFaculty", {
-      faculty: pack.shortFacultyName ?? pack.facultyName ?? "",
-    });
-  }
-
-  function copyReferralCode() {
-    const code = ordersRes.data?.referralCode;
-    if (!code || typeof navigator === "undefined" || !navigator.clipboard) return;
-    void navigator.clipboard.writeText(code).catch(() => {});
-    setCopiedRef(true);
-    window.setTimeout(() => setCopiedRef(false), 2000);
-  }
-
-  function handleCodeRedeemed() {
-    invalidateApiResourceCache("/subscriptions/me/entitlements");
-    invalidateApiResourceCache("/packs");
-    invalidateApiResourceCache("/packs/orders/me");
-    entitlementsRes.refetch();
-    ordersRes.refetch();
-    packsRes.refetch();
-  }
-
-  const pendingOrdersCount = useMemo(
-    () => (ordersRes.data?.orders ?? []).filter((o) => o.status === "pending").length,
-    [ordersRes.data]
-  );
-
-  const catalogError = packsRes.error ?? plans.error;
-  const catalogLoading = packsRes.isLoading && !packsRes.data;
+  const error = packsRes.error ?? plans.error ?? catalog.error;
+  const loading = packsRes.isLoading && !packsRes.data;
 
   const content = (
-    <div className="mt-section-gap flex flex-col gap-section-gap" data-offers>
-      {/* 2-Tab Switcher for Authenticated Students */}
-      {isAuthed ? (
-        <div role="tablist" aria-label={t("nav.offers")} className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "catalog"}
-            onClick={() => setTab("catalog")}
-            className={cx(
-              "inline-flex min-h-touch-target items-center gap-2 rounded-pill border px-4 text-meta font-semibold transition",
-              tab === "catalog"
-                ? "border-accent-primary bg-accent-primary text-on-accent"
-                : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
-            )}
-          >
-            <span>{t("offers.tabCatalog")}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "mine"}
-            onClick={() => setTab("mine")}
-            className={cx(
-              "inline-flex min-h-touch-target items-center gap-2 rounded-pill border px-4 text-meta font-semibold transition",
-              tab === "mine"
-                ? "border-accent-primary bg-accent-primary text-on-accent"
-                : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
-            )}
-          >
-            <span>{t("offers.tabMine")}</span>
-            {pendingOrdersCount > 0 ? (
-              <span
-                className={cx(
-                  "inline-flex min-w-5 items-center justify-center rounded-pill px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
-                  tab === "mine" ? "bg-white/20 text-on-accent" : "bg-warning/20 text-warning"
-                )}
-              >
-                {pendingOrdersCount}
-              </span>
-            ) : null}
-          </button>
-        </div>
-      ) : null}
+    <>
+      {loading && (
+        <LoadingSkeleton className="mt-section-gap h-64 w-full rounded-card" ariaLabel={t("common.loading")} />
+      )}
+      {error && <ErrorState message={error} onRetry={packsRes.refetch} className="mt-section-gap" />}
 
-      {/* ══════════════════════════════════════════════════════════════════ */}
-      {/* TAB 1: CATALOGUE DES PACKS                                        */}
-      {/* ══════════════════════════════════════════════════════════════════ */}
-      {tab === "catalog" ? (
-        <>
-          {/* Payment Trust Strip (web only) */}
-          {!isNative ? (
-            <div className="flex flex-wrap items-center gap-2 text-caption font-semibold text-text-secondary">
-              <span className="inline-flex items-center gap-1.5 rounded-pill border border-border bg-surface-1 px-3 py-1">
-                <Icon name="check" size={13} className="text-success" />
-                {t("offers.trustEdahabia")}
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-pill border border-border bg-surface-1 px-3 py-1">
-                <Icon name="check" size={13} className="text-success" />
-                {t("offers.trustBaridimob")}
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-pill border border-border bg-surface-1 px-3 py-1">
-                <Icon name="key" size={13} className="text-accent-soft" />
-                {t("offers.trustCode")}
-              </span>
-            </div>
-          ) : null}
-
-          {/* Active Pack Status Banner (if logged in & has active pack or staff) */}
-          {isAuthed && (isStaff || premium) ? (
-            <Card className="flex flex-wrap items-center justify-between gap-3 border-success/45 bg-success/[0.06]">
-              <div className="min-w-0 flex-1">
-                <p className="text-caption font-bold uppercase tracking-wide text-success">
-                  {t("dashboard.packActive")}
-                </p>
-                <p className="mt-0.5 font-display text-body font-bold text-text-primary">
-                  {isStaff
-                    ? t("premium.adminPlan")
-                    : activePackAccess
-                      ? activePackAccess.kind === "residanat"
-                        ? t("prem.previewResidanatTitle", { faculty: activePackAccess.facultyName })
-                        : t("prem.previewExternatTitle", {
-                            year: premium?.year ?? activePackAccess.yearLabel,
-                            faculty: activePackAccess.facultyName,
-                          })
-                      : t("prem.statusPremiumNoYear")}
-                </p>
-                {!isStaff && premium?.currentPeriodEnd ? (
-                  <p className="text-caption text-text-secondary">
-                    {t("prem.until", { date: formatDate(premium.currentPeriodEnd, lang) })}
-                  </p>
-                ) : null}
-              </div>
-              {activePackHref ? (
-                <ButtonLink href={activePackHref} size="sm">
-                  {t("prem.openPackCta")} →
-                </ButtonLink>
-              ) : null}
-            </Card>
-          ) : null}
-
-          {catalogLoading ? (
-            <div className="grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3" aria-busy="true">
-              {[0, 1, 2, 3, 4, 5].map((i) => (
-                <LoadingSkeleton key={i} className="h-52 w-full rounded-card" ariaLabel={t("common.loading")} />
-              ))}
-            </div>
-          ) : null}
-
-          {catalogError ? (
-            <ErrorState message={catalogError} onRetry={packsRes.refetch} />
-          ) : null}
-
-          {packsRes.data ? (
-            <>
-              {/* Faculty Selector */}
-              {faculties.length > 0 ? (
-                <section aria-label={t("packs.facultySwitcherAria")}>
-                  <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1.5">
+      {packsRes.data && (
+        <div className="mt-section-gap flex flex-col gap-section-gap" data-offers>
+          {/* Faculty switcher (no Mensuel/Semestriel/Annuel toggle!) */}
+          {faculties.length > 0 ? (
+            <section aria-label={t("packs.facultySwitcherAria")}>
+              <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1.5">
+                <button
+                  type="button"
+                  aria-pressed={selectedFaculty === "national"}
+                  onClick={() => setSelectedFaculty("national")}
+                  className={cx(
+                    "inline-flex min-h-touch-target shrink-0 items-center gap-2 rounded-pill border px-4 text-meta font-semibold transition",
+                    selectedFaculty === "national"
+                      ? "border-accent-qcm bg-accent-qcm text-white shadow-glow-qcm"
+                      : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                  )}
+                >
+                  {t("packs.facultyNational")}
+                </button>
+                {faculties.map((fac) => {
+                  const active = selectedFaculty === fac.slug;
+                  return (
                     <button
+                      key={fac.slug}
                       type="button"
-                      aria-pressed={selectedFaculty === "national"}
-                      onClick={() => setSelectedFaculty("national")}
+                      aria-pressed={active}
+                      onClick={() => setSelectedFaculty(fac.slug)}
                       className={cx(
-                        "inline-flex min-h-touch-target shrink-0 items-center gap-2 rounded-pill border px-4 text-meta font-semibold transition",
-                        selectedFaculty === "national"
+                        "inline-flex min-h-touch-target shrink-0 items-center gap-2 rounded-pill border px-3.5 text-meta font-semibold transition",
+                        active
                           ? "border-accent-qcm bg-accent-qcm text-white shadow-glow-qcm"
                           : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
                       )}
                     >
-                      {t("packs.facultyNational")}
+                      <span>{fac.shortName}</span>
                     </button>
-                    {faculties.map((fac) => {
-                      const active = selectedFaculty === fac.slug;
-                      return (
-                        <button
-                          key={fac.slug}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => setSelectedFaculty(fac.slug)}
-                          className={cx(
-                            "inline-flex min-h-touch-target shrink-0 items-center gap-2 rounded-pill border px-3.5 text-meta font-semibold transition",
-                            active
-                              ? "border-accent-qcm bg-accent-qcm text-white shadow-glow-qcm"
-                              : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
-                          )}
-                        >
-                          <span>{fac.shortName}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-              ) : null}
-
-              {/* Interactive Live Packs Grid */}
-              <section aria-label={t("offers.tabCatalog")}>
-                <div className="grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
-                  {visiblePacks.map((pack) => {
-                    const isFree =
-                      pack.isFree ||
-                      pack.access === "free" ||
-                      pack.accessMode === "free" ||
-                      (pack.pricing?.startingPriceDzd ?? null) === 0;
-                    const isUnlocked =
-                      !isFree &&
-                      (pack.access === "unlocked" ||
-                        isStaff ||
-                        (activePackAccess !== null && activePackAccess.packKey === pack.packKey));
-                    const isRecommended =
-                      !isFree &&
-                      !isUnlocked &&
-                      ((pack.kind === "externat" && userYearNumber !== null && pack.yearNumber === userYearNumber) ||
-                        pack.packKey === "residanat-national");
-
-                    const facultyQuery =
-                      pack.kind === "externat" && activeFacultyObj
-                        ? `?faculty=${encodeURIComponent(activeFacultyObj.slug)}`
-                        : "";
-                    const detailHref = `/qcm/packs/${encodeURIComponent(pack.packKey)}${facultyQuery}`;
-                    const buyHref = `/qcm/packs/${encodeURIComponent(pack.packKey)}/acheter${facultyQuery}`;
-                    const startingPrice =
-                      pack.pricing?.startingPriceDzd ?? (pack.kind === "residanat" ? 700 : 500);
-
-                    const ctaHref = isFree
-                      ? isAuthed
-                        ? detailHref
-                        : "/register"
-                      : isUnlocked
-                        ? detailHref
-                        : isNative
-                          ? detailHref
-                          : isAuthed
-                            ? buyHref
-                            : "/register";
-
-                    const ctaLabel = isFree
-                      ? t("offers.openFreeCta")
-                      : isUnlocked
-                        ? t("dashboard.packLaunchQcm")
-                        : isNative
-                          ? t("packs.viewDetails")
-                          : t("dashboard.packUnlock");
-
-                    return (
-                      <article
-                        key={pack.packKey}
-                        className={cx(
-                          "flex flex-col justify-between gap-4 rounded-card border bg-surface-1 p-5 shadow-card transition hover:border-border-strong",
-                          isUnlocked
-                            ? "border-success/45 bg-success/[0.03]"
-                            : isFree
-                              ? "border-emerald-500/40 bg-emerald-500/[0.03]"
-                              : isRecommended
-                                ? "border-accent-primary/55 bg-accent-primary/[0.04] ring-1 ring-accent-primary/20"
-                                : "border-border"
-                        )}
-                      >
-                        <div className="flex flex-col gap-2.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            {isUnlocked ? (
-                              <span className="inline-flex items-center rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-bold text-success">
-                                {t("dashboard.packActive")}
-                              </span>
-                            ) : isFree ? (
-                              <span className="inline-flex items-center rounded-pill border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-caption font-bold text-emerald-600 dark:text-emerald-400">
-                                {t("dashboard.packFree")}
-                              </span>
-                            ) : isRecommended ? (
-                              <span className="inline-flex items-center rounded-pill border border-accent-primary/40 bg-accent-primary/15 px-2.5 py-0.5 text-caption font-bold text-accent-soft">
-                                ✦ {t("offers.recommendedBadge")}
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-caption font-semibold uppercase tracking-wide text-text-secondary">
-                                {pack.kind}
-                              </span>
-                            )}
-
-                            {!isFree && !isUnlocked && !isNative ? (
-                              <span className="font-display text-body font-bold tabular-nums text-text-primary">
-                                {formatNumber(startingPrice, lang)} DA
-                              </span>
-                            ) : null}
-                          </div>
-
-                          <h3 className="font-display text-h3 font-bold text-text-primary">
-                            {packTitle(pack)}
-                          </h3>
-
-                          <p className="text-meta tabular-nums text-text-secondary">
-                            {formatNumber(pack.totalQuestions, lang)} QCM
-                            {pack.moduleCount > 0
-                              ? ` · ${t("dashboard.packModulesCount", { count: pack.moduleCount })}`
-                              : ""}
-                          </p>
-                        </div>
-
-                        <Link
-                          href={ctaHref}
-                          className={cx(
-                            "inline-flex min-h-touch-target w-full items-center justify-center rounded-pill px-4 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                            isUnlocked || isRecommended
-                              ? "bg-accent-primary text-on-accent hover:brightness-110"
-                              : isFree
-                                ? "border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                                : "border border-border bg-surface-2 text-text-primary hover:bg-surface-3"
-                          )}
-                        >
-                          {ctaLabel}
-                        </Link>
-                      </article>
-                    );
-                  })}
-                </div>
-              </section>
-
-              {/* Mobile-Friendly 2-Card Comparison: Gratuit vs Pack Débloqué */}
-              <section aria-labelledby="offers-compare-heading">
-                <h2 id="offers-compare-heading" className="font-display text-h3 font-bold text-text-primary">
-                  {t("offers.compareTitle")}
-                </h2>
-                <div className="mt-3 grid grid-cols-1 gap-card-gap md:grid-cols-2">
-                  <Card className="flex flex-col gap-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="font-display text-h3 font-bold text-text-primary">{t("offers.free")}</h3>
-                      <span className="rounded-pill border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-0.5 text-caption font-bold text-emerald-600 dark:text-emerald-400">
-                        0 DA
-                      </span>
-                    </div>
-                    <ul className="flex flex-col gap-2 text-meta text-text-secondary">
-                      <li className="flex items-start gap-2">
-                        <Icon name="check" size={16} className="mt-0.5 shrink-0 text-emerald-500" />
-                        <span>{t("offers.freeQuestions")}</span>
-                      </li>
-                      <li className="flex items-start gap-2">
-                        <Icon name="check" size={16} className="mt-0.5 shrink-0 text-emerald-500" />
-                        <span>{t("offers.freeResources")}</span>
-                      </li>
-                      <li className="flex items-start gap-2">
-                        <Icon name="check" size={16} className="mt-0.5 shrink-0 text-emerald-500" />
-                        <span>{t("offers.aiPerDay", { n: freeAi })}</span>
-                      </li>
-                      <li className="flex items-start gap-2">
-                        <Icon name="check" size={16} className="mt-0.5 shrink-0 text-emerald-500" />
-                        <span>{t("offers.rowSimulations")} : {t("offers.included")}</span>
-                      </li>
-                    </ul>
-                  </Card>
-
-                  <Card className="flex flex-col gap-3 border-accent-primary/45 bg-accent-primary/[0.04]">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="font-display text-h3 font-bold text-accent-primary">
-                        {t("offers.unlockedTierTitle")}
-                      </h3>
-                      {!isNative ? (
-                        <span className="rounded-pill border border-accent-primary/40 bg-accent-primary/15 px-2.5 py-0.5 text-caption font-bold text-accent-soft">
-                          {t("offers.fromDzdBadge")}
-                        </span>
-                      ) : null}
-                    </div>
-                    <ul className="flex flex-col gap-2 text-meta text-text-primary">
-                      <li className="flex items-start gap-2">
-                        <Icon name="check" size={16} className="mt-0.5 shrink-0 text-accent-primary" />
-                        <span className="font-medium">{t("offers.premQuestions")}</span>
-                      </li>
-                      <li className="flex items-start gap-2">
-                        <Icon name="check" size={16} className="mt-0.5 shrink-0 text-accent-primary" />
-                        <span className="font-medium">{t("offers.premResources")}</span>
-                      </li>
-                      <li className="flex items-start gap-2">
-                        <Icon name="check" size={16} className="mt-0.5 shrink-0 text-accent-primary" />
-                        <span className="font-medium">{t("offers.aiPerDayPremium", { n: premiumAi })}</span>
-                      </li>
-                      <li className="flex items-start gap-2">
-                        <Icon name="check" size={16} className="mt-0.5 shrink-0 text-accent-primary" />
-                        <span className="font-medium">{t("offers.extraAi")}</span>
-                      </li>
-                    </ul>
-                  </Card>
-                </div>
-              </section>
-
-              {/* AI Credit Packs Strip + Points Free-Access Card */}
-              <div className="grid grid-cols-1 gap-card-gap lg:grid-cols-3">
-                {!isNative && catalog.data && catalog.data.aiCreditPacks.length > 0 ? (
-                  <Card className="flex flex-col justify-between gap-4 lg:col-span-2">
-                    <div>
-                      <h2 className="font-display text-h3 font-bold text-text-primary">{t("wal.aiTitle")}</h2>
-                      <p className="mt-1 text-meta text-text-secondary">{t("wal.aiDesc")}</p>
-                      <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                        {catalog.data.aiCreditPacks.map((pack) => (
-                          <div
-                            key={pack.id}
-                            className="rounded-control border border-border bg-surface-2/60 p-3"
-                          >
-                            <p className="font-display text-body font-bold text-text-primary">
-                              {t("wal.aiCredits", { n: pack.credits })}
-                            </p>
-                            <p className="text-caption font-semibold tabular-nums text-text-secondary">
-                              {formatNumber(pack.priceDzd, lang)} DA
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                    <div>
-                      <ButtonLink href={isAuthed ? "/wallet" : "/register"} variant="outline" size="sm">
-                        {isAuthed ? t("offers.ctaWallet") : t("landing.ctaPrimary")}
-                      </ButtonLink>
-                    </div>
-                  </Card>
-                ) : null}
-
-                <Card
-                  className={cx(
-                    "flex flex-col justify-between gap-4 border-warning/35 bg-warning/[0.04]",
-                    isNative || !catalog.data?.aiCreditPacks.length ? "lg:col-span-3" : ""
-                  )}
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <Icon name="points" size={18} className="text-warning" />
-                      <h2 className="font-display text-h3 font-bold text-text-primary">
-                        {t("offers.pointsCardTitle")}
-                      </h2>
-                    </div>
-                    <p className="mt-1.5 text-meta text-text-secondary">{t("offers.pointsCardDesc")}</p>
-                  </div>
-                  <div>
-                    <ButtonLink href={isAuthed ? "/points" : "/register"} variant="outline" size="sm">
-                      {t("offers.pointsCardCta")} →
-                    </ButtonLink>
-                  </div>
-                </Card>
+                  );
+                })}
               </div>
-
-              {/* Collapsible Accordion FAQ */}
-              <section aria-labelledby="offers-faq">
-                <h2 id="offers-faq" className="font-display text-h3 font-bold text-text-primary">
-                  {t("offers.faqTitle")}
-                </h2>
-                <div className="mt-3 flex flex-col gap-2.5">
-                  {faqs.map(([question, answer]) => (
-                    <details
-                      key={question}
-                      className="group rounded-card border border-border bg-surface-1 px-4 py-3 shadow-card"
-                    >
-                      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-body font-semibold text-text-primary">
-                        <span>{question}</span>
-                        <Icon
-                          name="chevronDown"
-                          size={16}
-                          className="shrink-0 text-text-secondary transition-transform group-open:rotate-180"
-                        />
-                      </summary>
-                      <p className="mt-2.5 border-t border-border pt-2.5 text-meta leading-relaxed text-text-secondary">
-                        {answer}
-                      </p>
-                    </details>
-                  ))}
-                </div>
-              </section>
-            </>
+            </section>
           ) : null}
-        </>
-      ) : null}
 
-      {/* ══════════════════════════════════════════════════════════════════ */}
-      {/* TAB 2: MES PACKS & COMMANDES (Authenticated Students Only)        */}
-      {/* ══════════════════════════════════════════════════════════════════ */}
-      {tab === "mine" && isAuthed ? (
-        <div className="flex flex-col gap-section-gap">
-          {entitlementsRes.isLoading && !entitlementsRes.data ? (
-            <LoadingSkeleton className="h-36 w-full rounded-card" ariaLabel={t("common.loading")} />
-          ) : entitlementsRes.error ? (
-            <ErrorState message={entitlementsRes.error} onRetry={entitlementsRes.refetch} />
-          ) : (
-            <Card radius="card-lg" accentTone="primary" data-entitlements>
-              {isStaff ? (
-                <>
-                  <p className="font-display text-h3 font-bold text-text-primary">{t("premium.adminPlan")}</p>
-                  <p className="mt-1 text-meta text-text-secondary">{t("premium.adminAll")}</p>
-                </>
-              ) : premium ? (
-                <>
-                  <p className="font-display text-h3 font-bold text-text-primary">
-                    {activePackAccess
-                      ? activePackAccess.kind === "residanat"
-                        ? t("prem.previewResidanatTitle", { faculty: activePackAccess.facultyName })
-                        : t("prem.previewExternatTitle", {
-                            year: premium.year ?? activePackAccess.yearLabel,
-                            faculty: activePackAccess.facultyName,
-                          })
-                      : premium.year
-                        ? t("prem.statusPremium", { faculty: premium.faculty ?? "", year: premium.year })
-                        : t("prem.statusPremiumNoYear")}
+          {/* Group & Referral highlight banner */}
+          {settings && (settings.groupEnabled || settings.referralEnabled) ? (
+            <div className="grid grid-cols-1 gap-card-gap sm:grid-cols-2">
+              {settings.groupEnabled ? (
+                <Card className="border-accent-primary/35 bg-accent-primary/5">
+                  <p className="font-display text-body font-semibold text-accent-primary">
+                    {t("checkout.groupTitle", {
+                      min: settings.groupMinSize,
+                      pct: settings.groupDiscountPercent,
+                    })}
                   </p>
                   <p className="mt-1 text-meta text-text-secondary">
-                    {t("prem.until", { date: formatDate(premium.currentPeriodEnd, lang) })}
+                    {t("checkout.groupDesc", {
+                      others: Math.max(1, settings.groupMinSize - 1),
+                      pct: settings.groupDiscountPercent,
+                    })}
                   </p>
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    {activePackHref ? (
-                      <ButtonLink href={activePackHref} size="sm">
-                        {t("prem.openPackCta")} →
-                      </ButtonLink>
-                    ) : null}
-                    <Button type="button" variant="outline" size="sm" onClick={() => setTab("catalog")}>
-                      {t("offers.tabCatalog")}
-                    </Button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <p className="font-display text-h3 font-bold text-text-primary">{t("prem.statusFree")}</p>
-                  <p className="mt-1 text-meta text-text-secondary">{t("prem.statusFreeDesc")}</p>
-                  <div className="mt-4">
-                    <Button type="button" onClick={() => setTab("catalog")}>
-                      {t("sub.browseOffersCta")} →
-                    </Button>
-                  </div>
-                </>
-              )}
-            </Card>
-          )}
-
-          {/* Referral Code Card (Non-staff) */}
-          {!isStaff && ordersRes.data ? (
-            <Card className="border-success/40 bg-success/5" data-referral-card>
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <h2 className="font-display text-h3 font-bold text-text-primary">
-                    {t("sub.referralTitle")}
-                  </h2>
+                </Card>
+              ) : null}
+              {settings.referralEnabled ? (
+                <Card className="border-success/35 bg-success/5">
+                  <p className="font-display text-body font-semibold text-success">
+                    {t("sub.referralTitle")} · -{settings.referralDiscountPercent}%
+                  </p>
                   <p className="mt-1 text-meta text-text-secondary">
                     {t("sub.referralDesc", {
-                      discount: settings?.referralDiscountPercent ?? 10,
-                      days: settings?.referralRewardDays ?? 15,
-                      credits: settings?.referralRewardAiCredits ?? 20,
+                      discount: settings.referralDiscountPercent,
+                      days: settings.referralRewardDays,
+                      credits: settings.referralRewardAiCredits,
                     })}
                   </p>
-                  <p className="mt-1 text-caption font-medium text-success">
-                    {t("sub.referralStats", { count: ordersRes.data.referralStats.rewardedCount })}
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <code
-                    data-referral-code
-                    className="rounded-control border border-border bg-surface-1 px-4 py-2 font-mono text-h3 font-bold tracking-wider text-text-primary"
-                  >
-                    {ordersRes.data.referralCode}
-                  </code>
-                  <Button type="button" size="sm" onClick={copyReferralCode} data-copy-referral-btn>
-                    {copiedRef ? t("sub.referralCopied") : t("sub.referralCopy")}
-                  </Button>
-                </div>
-              </div>
-            </Card>
-          ) : null}
-
-          {/* Order History */}
-          {!isStaff ? (
-            <section aria-labelledby="offers-my-orders" data-my-orders>
-              <h2 id="offers-my-orders" className="font-display text-h3 font-bold text-text-primary">
-                {t("sub.myOrdersTitle")}
-              </h2>
-              {ordersRes.isLoading && !ordersRes.data ? (
-                <LoadingSkeleton className="mt-3 h-28 w-full rounded-card" ariaLabel={t("common.loading")} />
-              ) : ordersRes.error ? (
-                <ErrorState message={ordersRes.error} onRetry={ordersRes.refetch} className="mt-3" />
-              ) : (ordersRes.data?.orders ?? []).length === 0 ? (
-                <Card className="mt-3">
-                  <p className="text-meta text-text-secondary">{t("sub.myOrdersEmpty")}</p>
                 </Card>
-              ) : (
-                <ul className="mt-3 flex flex-col gap-3">
-                  {(ordersRes.data?.orders ?? []).map((order) => {
-                    const statusLabel =
-                      order.status === "approved"
-                        ? t("sub.statusApproved")
-                        : order.status === "rejected"
-                          ? t("sub.statusRejected")
-                          : t("sub.statusPending");
-                    return (
-                      <Card as="li" key={order.id} className="flex flex-col gap-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <code className="rounded bg-surface-2 px-2 py-0.5 font-mono text-caption font-bold text-text-primary">
-                              {order.orderRef}
-                            </code>
-                            <span className="font-semibold text-text-primary">
-                              {order.packSlug}
-                              {order.facultyName ? ` · ${order.facultyName}` : ""}
-                            </span>
-                            <span className="text-caption text-text-secondary">
-                              (
-                              {order.duration === "1y"
-                                ? t("checkout.dur1y")
-                                : order.duration === "3m"
-                                  ? t("checkout.dur3m")
-                                  : t("checkout.dur1m")}
-                              )
-                            </span>
-                          </div>
-                          <span
-                            className={cx(
-                              "rounded-pill px-2.5 py-0.5 text-caption font-semibold",
-                              order.status === "approved"
-                                ? "bg-success/15 text-success"
-                                : order.status === "rejected"
-                                  ? "bg-danger/15 text-danger"
-                                  : "bg-warning/15 text-warning"
-                            )}
-                          >
-                            {statusLabel}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-meta text-text-secondary">
-                          <span className="font-semibold tabular-nums text-text-primary">
-                            {formatNumber(order.finalPriceDzd, lang)} DA
-                            {order.discountDzd > 0 ? (
-                              <span className="ml-2 text-caption font-normal text-success">
-                                (-{formatNumber(order.discountDzd, lang)} DA)
-                              </span>
-                            ) : null}
-                          </span>
-                          <span className="text-caption text-text-tertiary">
-                            {formatDate(order.createdAt, lang)}
-                          </span>
-                        </div>
-                        {order.decisionNote ? (
-                          <p className="text-caption text-text-tertiary">{order.decisionNote}</p>
-                        ) : null}
-                      </Card>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
+              ) : null}
+            </div>
           ) : null}
 
-          {/* Activation Code Card */}
-          {!isStaff ? (
-            <section aria-labelledby="offers-activation-codes">
-              <h2 id="offers-activation-codes" className="font-display text-h3 font-bold text-text-primary">
-                {t("prem.codesTitle")}
+          {/* Unified Pack Cards — Annales */}
+          {freePacks.length > 0 ? (
+            <section aria-labelledby="offers-annales-heading">
+              <h2 id="offers-annales-heading" className="font-display text-h3 font-bold text-text-primary">
+                {t("packs.freeSection")}
               </h2>
-              <div className="mt-3">
-                <ActivationCodeCard onRedeemed={handleCodeRedeemed} />
+              <div className="mt-4 grid grid-cols-1 gap-card-gap md:grid-cols-2">
+                {freePacks.map((pack) => (
+                  <PackCard
+                    key={pack.packKey}
+                    pack={pack}
+                    selectedFacultySlug={activeFacultyObj?.slug ?? null}
+                    showProgress={false}
+                  />
+                ))}
               </div>
             </section>
           ) : null}
+
+          {/* Unified Pack Cards — Externat */}
+          <section aria-labelledby="offers-externat-heading">
+            <h2 id="offers-externat-heading" className="font-display text-h3 font-bold text-text-primary">
+              {t("packs.externatSection")}
+            </h2>
+            <p className="mt-1 text-meta text-text-secondary">{t("packs.externatSectionSub")}</p>
+            <div className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
+              {externatPacks.map((pack) => (
+                <PackCard
+                  key={pack.packKey}
+                  pack={pack}
+                  selectedFacultySlug={activeFacultyObj?.slug ?? null}
+                  onResetToNational={() => setSelectedFaculty("national")}
+                  showProgress={false}
+                />
+              ))}
+            </div>
+          </section>
+
+          {/* Unified Pack Cards — Résidanat */}
+          {residanatPacks.length > 0 ? (
+            <section aria-labelledby="offers-residanat-heading">
+              <h2 id="offers-residanat-heading" className="font-display text-h3 font-bold text-text-primary">
+                {t("packs.residanatSection")}
+              </h2>
+              <p className="mt-1 text-meta text-text-secondary">{t("packs.residanatSectionSub")}</p>
+              <div className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
+                {residanatPacks.map((pack) => (
+                  <PackCard
+                    key={pack.packKey}
+                    pack={pack}
+                    selectedFacultySlug={activeFacultyObj?.slug ?? null}
+                    showProgress={false}
+                  />
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {/* Free vs Premium feature table */}
+          <Card className="overflow-x-auto">
+            <table className="w-full min-w-[32rem] text-left text-meta">
+              <thead>
+                <tr className="border-b border-border">
+                  <th scope="col" className="px-4 py-3 font-semibold text-text-secondary">{t("offers.colFeature")}</th>
+                  <th scope="col" className="px-4 py-3 font-display text-body font-bold text-text-primary">{t("offers.free")}</th>
+                  <th scope="col" className="px-4 py-3 font-display text-body font-bold text-accent-primary">{t("offers.premium")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.label} className="border-b border-border last:border-b-0">
+                    <th scope="row" className="px-4 py-3 font-medium text-text-primary">{row.label}</th>
+                    <td className="px-4 py-3 text-text-secondary">{row.free}</td>
+                    <td className="px-4 py-3 font-semibold text-text-primary">{row.premium}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Card>
+
+          {/* How DA checkout works */}
+          <section aria-labelledby="offers-how">
+            <h2 id="offers-how" className="font-display text-h3 font-bold text-text-primary">{t("offers.jetonsTitle")}</h2>
+            <p className="mt-2 text-body text-text-secondary">{t("offers.jetonsBody")}</p>
+            <ol className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-3">
+              {[t("offers.step1"), t("offers.step2"), t("offers.step3")].map((step, index) => (
+                <Card as="li" key={step} className="flex items-center gap-3">
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent-primary font-semibold text-on-accent">
+                    {index + 1}
+                  </span>
+                  <span className="text-meta font-medium text-text-primary">{step}</span>
+                </Card>
+              ))}
+            </ol>
+          </section>
+
+          {/* Isolated Optional Crédits IA section */}
+          {catalog.data && catalog.data.aiCreditPacks.length > 0 ? (
+            <section aria-labelledby="offers-ai">
+              <h2 id="offers-ai" className="font-display text-h3 font-bold text-text-primary">{t("wal.aiTitle")}</h2>
+              <p className="mt-2 text-meta text-text-secondary">{t("wal.aiDesc")}</p>
+              <ul className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-3">
+                {catalog.data.aiCreditPacks.map((pack) => (
+                  <Card as="li" key={pack.id} className="flex flex-col gap-1">
+                    <p className="font-display text-h3 font-bold text-text-primary">{t("wal.aiCredits", { n: pack.credits })}</p>
+                    <p className="text-meta text-text-secondary">
+                      {formatNumber(pack.priceDzd, lang)} DA
+                    </p>
+                  </Card>
+                ))}
+              </ul>
+              <ButtonLink href={user ? "/wallet" : "/register"} variant="outline" className="mt-4">
+                {user ? t("offers.ctaWallet") : t("landing.ctaPrimary")}
+              </ButtonLink>
+            </section>
+          ) : null}
+
+          <section aria-labelledby="offers-faq">
+            <h2 id="offers-faq" className="font-display text-h3 font-bold text-text-primary">{t("offers.faqTitle")}</h2>
+            <div className="mt-4 flex flex-col gap-card-gap">
+              {faqs.map(([question, answer]) => (
+                <Card key={question}>
+                  <h3 className="text-body font-semibold text-text-primary">{question}</h3>
+                  <p className="mt-1 text-meta text-text-secondary">{answer}</p>
+                </Card>
+              ))}
+            </div>
+          </section>
         </div>
-      ) : null}
-    </div>
+      )}
+    </>
   );
 
-  if (isAuthed) {
+  if (isHydrated && user) {
     return (
       <PageShell
         user={user}
         isHydrated={isHydrated}
         onLogout={logout}
         width="wide"
-        title={t("nav.offers")}
+        title={t("offers.title")}
         description={t("offers.subtitle")}
         loadingLabel={t("common.loading")}
       >
@@ -862,7 +325,7 @@ export default function OffersPage() {
         <header className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h1 className="font-display text-h2 font-bold leading-tight text-text-primary sm:text-h1">
-              {t("nav.offers")}
+              {t("offers.title")}
             </h1>
             <p className="mt-2 text-body text-text-secondary">{t("offers.subtitle")}</p>
           </div>

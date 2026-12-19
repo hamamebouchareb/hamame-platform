@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
@@ -8,23 +8,32 @@ import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type I18nKey, type UiLanguage } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
-import { PageShell, ButtonLink, Card, ErrorState, Icon, LoadingSkeleton, ProgressBar } from "@/components";
+import { PageShell, ButtonLink, Card, ErrorState, LoadingSkeleton } from "@/components";
+import { PackCard } from "@/components/PackCard";
 import { cx } from "@/lib/cx";
-import type { Entitlements, PacksCatalogResponse, PackSummary, SessionHistoryEntry } from "@/lib/types";
+import type { Entitlements, PacksCatalogResponse, SessionHistoryEntry, Year } from "@/lib/types";
 
 interface HistoryResponse {
   sessions: SessionHistoryEntry[];
   pagination: { page: number; limit: number; total: number };
 }
 
-const EXTERNAT_TITLE_KEYS: Record<number, I18nKey> = {
-  1: "packs.externatYear1",
-  2: "packs.externatYear2",
-  3: "packs.externatYear3",
-  4: "packs.externatYear4",
-  5: "packs.externatYear5",
-  6: "packs.externatYear6",
-};
+type StudyTrack = "medecine" | "dentaire" | "pharmacie";
+
+const STUDY_TRACKS: readonly { id: StudyTrack; labelKey: I18nKey; soon: boolean }[] = [
+  { id: "medecine", labelKey: "onboard.trackMed", soon: false },
+  { id: "dentaire", labelKey: "onboard.trackDent", soon: true },
+  { id: "pharmacie", labelKey: "onboard.trackPharma", soon: true },
+];
+
+function extractYearNumber(label: string | null): number | null {
+  if (!label) return null;
+  const frMatch = /\b([1-6])\s*(?:ère|ere|ème|eme|e)?\s*ann[ée]e\b/i.exec(label);
+  if (frMatch) return Number(frMatch[1]);
+  const enMatch = /\byear\s*([1-6])\b/i.exec(label);
+  if (enMatch) return Number(enMatch[1]);
+  return null;
+}
 
 function formatDate(iso: string, lang: UiLanguage): string {
   return new Date(iso).toLocaleString(localeFor(lang), {
@@ -38,185 +47,292 @@ function accuracy(answered: number, correct: number): string {
   return `${Math.round((correct / answered) * 100)} %`;
 }
 
-function ReadyPacksStrip({
+function PacksCatalog({
   canFetch,
-  isStaff,
+  userFacultyId,
+  userYearId,
 }: {
   canFetch: boolean;
-  isStaff: boolean;
+  userFacultyId: string | null;
+  userYearId: string | null;
 }) {
-  const { lang, t } = useLanguage();
-  const packsRes = useApiResource<PacksCatalogResponse>(canFetch ? "/packs" : null);
+  const { t } = useLanguage();
+  const [selectedTrack, setSelectedTrack] = useState<StudyTrack>("medecine");
+  const [selectedFaculty, setSelectedFaculty] = useState<string>("national");
+  const profileFacultyApplied = useRef(false);
+
+  const packsEndpoint = canFetch
+    ? selectedFaculty && selectedFaculty !== "national"
+      ? `/packs?faculty=${encodeURIComponent(selectedFaculty)}`
+      : "/packs"
+    : null;
+  const packsRes = useApiResource<PacksCatalogResponse>(packsEndpoint);
   const entitlementsRes = useApiResource<Entitlements>(
     canFetch ? "/subscriptions/me/entitlements" : null
   );
   const activePackAccess = entitlementsRes.data?.premium?.packAccess ?? null;
 
-  const readyPacks = useMemo(() => {
-    const all = (packsRes.data?.packs ?? []).filter((p) => p.accessMode !== "hidden");
-    const unlocked: PackSummary[] = [];
-    const freeAnnales: PackSummary[] = [];
+  const profileYears = useApiResource<{ years: Year[] }>(
+    canFetch && userFacultyId && userYearId ? `/faculties/${userFacultyId}/years` : null
+  );
 
-    for (const pack of all) {
-      const isFree =
-        pack.isFree ||
-        pack.access === "free" ||
-        pack.accessMode === "free" ||
-        (pack.pricing?.startingPriceDzd ?? null) === 0;
-      const isOwned =
-        !isFree &&
-        (pack.access === "unlocked" ||
-          (activePackAccess !== null && activePackAccess.packKey === pack.packKey) ||
-          isStaff);
-      if (isOwned) {
-        unlocked.push(pack);
-      } else if (isFree && pack.kind === "annales") {
-        freeAnnales.push(pack);
-      }
-    }
+  // Auto-select the logged-in student's active Premium faculty first, falling back to profile faculty.
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    if (profileFacultyApplied.current || !packsRes.data?.faculties) return;
+    if (entitlementsRes.isLoading && !entitlementsRes.data) return;
+    const preferredFacultyId = activePackAccess?.facultyId ?? userFacultyId;
+    if (!preferredFacultyId) return;
+    profileFacultyApplied.current = true;
+    const match = packsRes.data.faculties.find((f) => f.facultyId === preferredFacultyId);
+    if (match) setSelectedFaculty(match.slug);
+  }, [activePackAccess, userFacultyId, packsRes.data, entitlementsRes.isLoading, entitlementsRes.data]);
+  /* eslint-enable react-hooks/set-state-in-effect */
 
-    // Show unlocked packs first, then Free Annales (deduplicated, capped cleanly for staff)
-    const combined = [...unlocked.slice(0, 4), ...freeAnnales.slice(0, 2)];
-    return combined;
-  }, [packsRes.data, activePackAccess, isStaff]);
+  const userYearLabel = useMemo(() => {
+    if (!userYearId || !profileYears.data?.years) return null;
+    return profileYears.data.years.find((y) => y.id === userYearId)?.label ?? null;
+  }, [userYearId, profileYears.data]);
+  const userYearNumber = useMemo(() => extractYearNumber(userYearLabel), [userYearLabel]);
 
-  function packTitle(pack: PackSummary): string {
-    if (pack.kind === "annales") {
-      return pack.shortFacultyName
-        ? t("packs.annalesFaculty", { faculty: pack.shortFacultyName })
-        : t("packs.annalesNational");
-    }
-    if (pack.kind === "externat" && pack.yearNumber && EXTERNAT_TITLE_KEYS[pack.yearNumber]) {
-      return t(EXTERNAT_TITLE_KEYS[pack.yearNumber]);
-    }
-    if (pack.packKey === "residanat-national") return t("packs.residanatNational");
-    return t("packs.residanatFaculty", {
-      faculty: pack.shortFacultyName ?? pack.facultyName ?? "",
-    });
+  const faculties = packsRes.data?.faculties ?? [];
+  const activeFacultyObj = faculties.find((f) => f.slug === selectedFaculty) ?? null;
+
+  const freePacks = useMemo(
+    () => (packsRes.data?.packs ?? []).filter((p) => p.kind === "annales"),
+    [packsRes.data]
+  );
+  const externatPacks = useMemo(
+    () => (packsRes.data?.packs ?? []).filter((p) => p.kind === "externat"),
+    [packsRes.data]
+  );
+  const residanatPacks = useMemo(
+    () => (packsRes.data?.packs ?? []).filter((p) => p.kind === "residanat"),
+    [packsRes.data]
+  );
+
+  if (packsRes.isLoading && !packsRes.data) {
+    return (
+      <div className="mt-section-gap grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3" aria-busy="true">
+        {[0, 1, 2, 3, 4, 5].map((i) => (
+          <LoadingSkeleton key={i} className="h-48 w-full rounded-card-lg" />
+        ))}
+      </div>
+    );
   }
 
-  return (
-    <section aria-label={t("qcm.readyPacksTitle")} className="mt-section-gap">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-display text-h3 font-semibold text-text-primary">
-          {t("qcm.readyPacksTitle")}
-        </h2>
-        <Link
-          href="/offres"
-          className="text-meta font-semibold text-accent-soft transition hover:underline"
-        >
-          {t("qcm.allPacksLink")}
-        </Link>
-      </div>
+  if (packsRes.error) {
+    return <ErrorState className="mt-section-gap" message={packsRes.error} onRetry={packsRes.refetch} />;
+  }
 
-      {packsRes.isLoading && !packsRes.data ? (
-        <div className="grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3" aria-busy="true">
-          {[0, 1, 2].map((i) => (
-            <LoadingSkeleton key={i} className="h-32 w-full rounded-card" />
-          ))}
+  const selectedTrackLabel =
+    selectedTrack === "dentaire"
+      ? t("onboard.trackDent")
+      : selectedTrack === "pharmacie"
+        ? t("onboard.trackPharma")
+        : t("onboard.trackMed");
+
+  return (
+    <div id="packs-catalog" className="mt-section-gap flex flex-col gap-section-gap">
+      {/* TRACK SWITCHER BAR */}
+      <section aria-label={t("packs.trackSwitcherAria")}>
+        <div className="-mx-1 flex flex-wrap gap-2 px-1">
+          {STUDY_TRACKS.map((tr) => {
+            const active = selectedTrack === tr.id;
+            return (
+              <button
+                key={tr.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setSelectedTrack(tr.id)}
+                className={cx(
+                  "inline-flex min-h-touch-target shrink-0 items-center gap-2 rounded-pill border px-4 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                  active
+                    ? "border-accent-qcm bg-accent-qcm text-white shadow-glow-qcm"
+                    : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                )}
+              >
+                <span>{t(tr.labelKey)}</span>
+                {tr.soon ? (
+                  <span
+                    className={cx(
+                      "rounded-pill px-2 py-0.5 text-caption font-medium",
+                      active ? "bg-white/20 text-white" : "bg-surface-3 text-text-secondary"
+                    )}
+                  >
+                    {t("onboard.soonBadge")}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
         </div>
-      ) : packsRes.error ? (
-        <ErrorState message={packsRes.error} onRetry={packsRes.refetch} />
+      </section>
+
+      {selectedTrack !== "medecine" ? (
+        <Card className="border-accent-qcm/30 bg-surface-1 p-card-padding">
+          <div className="flex flex-col gap-3 sm:max-w-xl">
+            <span className="w-fit rounded-pill border border-border bg-surface-2 px-3 py-1 text-caption font-semibold text-text-secondary">
+              {t("onboard.soonBadge")}
+            </span>
+            <h2 className="font-display text-h2 font-semibold text-text-primary">
+              {t("packs.comingSoonTitle", { track: selectedTrackLabel })}
+            </h2>
+            <p className="text-body text-text-secondary">
+              {t("packs.comingSoonDesc", { track: selectedTrackLabel })}
+            </p>
+            <div className="mt-1">
+              <button
+                type="button"
+                onClick={() => setSelectedTrack("medecine")}
+                className="inline-flex min-h-touch-target items-center justify-center gap-2 rounded-control bg-accent-qcm px-5 text-body font-semibold text-on-accent shadow-glow-qcm transition hover:brightness-110 active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+              >
+                {t("packs.backToMedicine")}
+              </button>
+            </div>
+          </div>
+        </Card>
       ) : (
-        <div className="grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
-          {readyPacks.length === 0 ? (
-            <Link
-              href="/qcm/packs/annales-national"
-              className="group flex flex-col justify-between gap-2 rounded-card border border-emerald-500/40 bg-emerald-500/[0.04] p-4 shadow-card transition hover:border-emerald-500/70"
+        <>
+          {/* FACULTY SWITCHER BAR */}
+      {faculties.length > 0 ? (
+        <section aria-label={t("packs.facultySwitcherAria")}>
+          <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1.5">
+            <button
+              type="button"
+              aria-pressed={selectedFaculty === "national"}
+              onClick={() => setSelectedFaculty("national")}
+              className={cx(
+                "inline-flex min-h-touch-target shrink-0 items-center gap-2 rounded-pill border px-4 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                selectedFaculty === "national"
+                  ? "border-accent-qcm bg-accent-qcm text-white shadow-glow-qcm"
+                  : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+              )}
             >
-              <div>
-                <span className="inline-flex rounded-pill border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                  {t("dashboard.packFree")}
-                </span>
-                <p className="mt-2 font-display text-body font-bold text-text-primary group-hover:text-accent-primary">
-                  {t("packs.annalesNational")}
-                </p>
-              </div>
-              <span className="text-meta font-semibold text-emerald-700 dark:text-emerald-300">
-                {t("dashboard.packOpen")}
-              </span>
-            </Link>
-          ) : (
-            readyPacks.map((pack) => {
-              const isFree =
-                pack.isFree ||
-                pack.access === "free" ||
-                pack.accessMode === "free" ||
-                (pack.pricing?.startingPriceDzd ?? null) === 0;
-              const facultyQuery =
-                pack.kind === "externat" && activePackAccess?.facultySlug
-                  ? `?faculty=${encodeURIComponent(activePackAccess.facultySlug)}`
-                  : "";
-              const href = `/qcm/packs/${encodeURIComponent(pack.packKey)}${facultyQuery}`;
-              const pct =
-                pack.totalQuestions > 0
-                  ? Math.min(100, Math.round((pack.progress.resolved / pack.totalQuestions) * 100))
-                  : 0;
+              {t("packs.facultyNational")}
+            </button>
+            {faculties.map((fac) => {
+              const active = selectedFaculty === fac.slug;
+              const totalFacCount = fac.externatCount + fac.residanatCount;
               return (
-                <Link
-                  key={pack.packKey}
-                  href={href}
+                <button
+                  key={fac.slug}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setSelectedFaculty(fac.slug)}
                   className={cx(
-                    "group flex flex-col justify-between gap-3 rounded-card border bg-surface-1 p-4 shadow-card transition hover:border-border-strong",
-                    isFree
-                      ? "border-emerald-500/40 bg-emerald-500/[0.03]"
-                      : "border-success/45 bg-success/[0.03]"
+                    "inline-flex min-h-touch-target shrink-0 items-center gap-2 rounded-pill border px-3.5 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                    active
+                      ? "border-accent-qcm bg-accent-qcm text-white shadow-glow-qcm"
+                      : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
                   )}
                 >
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={cx(
-                          "inline-flex rounded-pill border px-2.5 py-0.5 text-[11px] font-bold",
-                          isFree
-                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                            : "border-success/40 bg-success/15 text-success"
-                        )}
-                      >
-                        {isFree ? t("dashboard.packFree") : t("dashboard.packActive")}
-                      </span>
-                      <span className="text-caption tabular-nums text-text-tertiary">
-                        {pack.totalQuestions.toLocaleString(localeFor(lang))} QCM
-                      </span>
-                    </div>
-                    <p className="font-display text-body font-bold text-text-primary group-hover:text-accent-primary">
-                      {packTitle(pack)}
-                    </p>
-                    {pack.progress.resolved > 0 ? (
-                      <ProgressBar value={pct} label={packTitle(pack)} tone={isFree ? "primary" : "success"} />
-                    ) : null}
-                  </div>
-                  <span className="text-meta font-semibold text-accent-soft group-hover:underline">
-                    {isFree ? t("dashboard.packOpen") : t("dashboard.packLaunchQcm")}
+                  <span>{fac.shortName}</span>
+                  <span
+                    className={cx(
+                      "rounded-pill px-1.5 py-0.5 text-caption font-semibold tabular-nums",
+                      active ? "bg-white/20 text-white" : "bg-surface-3 text-text-secondary"
+                    )}
+                  >
+                    {totalFacCount.toLocaleString()}
                   </span>
-                </Link>
+                </button>
               );
-            })
-          )}
+            })}
+          </div>
+          {activeFacultyObj ? (
+            <p className="mt-1.5 text-caption text-text-secondary">
+              {t("packs.facultyScopeHint", { faculty: activeFacultyObj.shortName })}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
 
-          {/* Compact "+ Tous les packs & offres →" card */}
-          <Link
-            href="/offres"
-            className="group flex flex-col items-start justify-between gap-2 rounded-card border border-dashed border-border-strong bg-surface-2/40 p-4 transition hover:border-accent-primary/50 hover:bg-surface-2"
-          >
-            <span className="inline-flex h-9 w-9 items-center justify-center rounded-control bg-accent-primary/12 text-accent-soft">
-              <Icon name="offers" size={18} />
-            </span>
-            <div>
-              <p className="font-display text-body font-bold text-text-primary group-hover:text-accent-primary">
-                {t("qcm.exploreOffersCardTitle")}
-              </p>
-              <p className="mt-0.5 text-caption text-text-secondary">
-                {t("qcm.exploreOffersCardDesc")}
-              </p>
-            </div>
-            <span className="text-meta font-semibold text-accent-soft group-hover:underline">
-              {t("qcm.allPacksLink")}
-            </span>
-          </Link>
+      {/* DEDICATED FREE PACK: PACK ANNALES OFFICIELLES */}
+      {freePacks.length > 0 ? (
+        <section aria-labelledby="packs-free-heading">
+          <div>
+            <h2 id="packs-free-heading" className="font-display text-h3 font-semibold text-text-primary">
+              {t("packs.freeSection")}
+            </h2>
+            <p className="mt-1 text-meta text-text-secondary">{t("packs.freeSectionSub")}</p>
+          </div>
+          <div className="mt-4 grid grid-cols-1 gap-card-gap md:grid-cols-2">
+            {freePacks.map((pack) => (
+              <PackCard
+                key={pack.packKey}
+                pack={pack}
+                selectedFacultySlug={activeFacultyObj?.slug ?? null}
+                isUserMatch={false}
+              />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {/* EXTERNAT PACKS (YEARS 1–6) */}
+      <section aria-labelledby="packs-externat-heading">
+        <div>
+          <h2 id="packs-externat-heading" className="font-display text-h3 font-semibold text-text-primary">
+            {t("packs.externatSection")}
+          </h2>
+          <p className="mt-1 text-meta text-text-secondary">{t("packs.externatSectionSub")}</p>
         </div>
+        <div className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
+          {externatPacks.map((pack) => {
+            const isMatch = activePackAccess
+              ? activePackAccess.kind === "externat" && pack.yearNumber === activePackAccess.yearNumber
+              : (userYearLabel !== null && userYearLabel === pack.yearLabel) ||
+                (userYearNumber !== null && pack.yearNumber === userYearNumber);
+            return (
+              <PackCard
+                key={pack.packKey}
+                pack={pack}
+                selectedFacultySlug={activeFacultyObj?.slug ?? null}
+                isUserMatch={isMatch}
+                matchBadgeLabel={t("packs.myYearBadge")}
+                onResetToNational={() => setSelectedFaculty("national")}
+              />
+            );
+          })}
+        </div>
+      </section>
+
+      {/* RÉSIDANAT PACKS */}
+      {residanatPacks.length > 0 ? (
+        <section aria-labelledby="packs-residanat-heading">
+          <div>
+            <h2 id="packs-residanat-heading" className="font-display text-h3 font-semibold text-text-primary">
+              {t("packs.residanatSection")}
+            </h2>
+            <p className="mt-1 text-meta text-text-secondary">{t("packs.residanatSectionSub")}</p>
+          </div>
+          <div className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
+            {residanatPacks.map((pack) => {
+              const isMatch = activePackAccess
+                ? activePackAccess.kind === "residanat" &&
+                  pack.facultyId !== null &&
+                  pack.facultyId === activePackAccess.facultyId
+                : (pack.facultyId !== null && pack.facultyId === userFacultyId) ||
+                  (pack.packKey === "residanat-national" && userYearLabel === "Résidanat");
+              return (
+                <PackCard
+                  key={pack.packKey}
+                  pack={pack}
+                  selectedFacultySlug={activeFacultyObj?.slug ?? null}
+                  isUserMatch={isMatch}
+                  matchBadgeLabel={
+                    pack.facultyId !== null ? t("packs.myFacultyBadge") : t("packs.myYearBadge")
+                  }
+                />
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+        </>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -273,8 +389,8 @@ function RecentSessions({ canFetch }: { canFetch: boolean }) {
         <Card className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-meta text-text-secondary">{t("qcm.emptyOpenPackHint")}</p>
           <div className="flex flex-wrap gap-2">
-            <ButtonLink href="/qcm/builder" variant="primary">
-              {t("qcm.launcherExternatCta")}
+            <ButtonLink href="#packs-catalog" variant="primary">
+              {t("qcm.openPackCta")}
             </ButtonLink>
             <ButtonLink href="/qcm/packs/annales-national" variant="outline">
               {t("rb.tryFreeAnnalesCta")}
@@ -336,8 +452,6 @@ export default function QcmPage() {
   const router = useRouter();
   const { user, isHydrated } = useRequireAuth();
   const { t } = useLanguage();
-  const canFetch = isHydrated && !!user;
-  const isStaff = Boolean(user?.roles.some((role) => role === "admin" || role === "super_admin"));
 
   function handleLogout() {
     logout();
@@ -355,60 +469,13 @@ export default function QcmPage() {
       titleSize="hero"
       description={t("qcm.subtitle")}
     >
-      {/* 1. Ready-to-study personal packs + link to /offres */}
-      <ReadyPacksStrip canFetch={canFetch} isStaff={isStaff} />
+      <PacksCatalog
+        canFetch={isHydrated && !!user}
+        userFacultyId={user?.facultyId ?? null}
+        userYearId={user?.yearId ?? null}
+      />
 
-      {/* 2. Fast 2-tap Externat / Résidanat Session Launchers */}
-      <section aria-label={t("qcm.launchersTitle")} className="mt-section-gap">
-        <h2 className="mb-3 font-display text-h3 font-semibold text-text-primary">
-          {t("qcm.launchersTitle")}
-        </h2>
-        <div className="grid grid-cols-1 gap-card-gap md:grid-cols-2">
-          <Card className="flex flex-col justify-between gap-4 border-accent-qcm/40 bg-gradient-to-br from-accent-qcm/[0.06] to-surface-1">
-            <div>
-              <span className="inline-flex h-10 w-10 items-center justify-center rounded-control bg-accent-qcm/15 text-accent-qcm">
-                <Icon name="qcm" size={20} />
-              </span>
-              <h3 className="mt-3 font-display text-h3 font-bold text-text-primary">
-                {t("qcm.launcherExternatTitle")}
-              </h3>
-              <p className="mt-1 text-meta text-text-secondary">
-                {t("qcm.launcherExternatDesc")}
-              </p>
-            </div>
-            <div>
-              <ButtonLink href="/qcm/builder" variant="primary" size="sm">
-                {t("qcm.launcherExternatCta")} →
-              </ButtonLink>
-            </div>
-          </Card>
-
-          <Card className="flex flex-col justify-between gap-4 border-accent-secondary/40 bg-gradient-to-br from-accent-secondary/[0.06] to-surface-1">
-            <div>
-              <span className="inline-flex h-10 w-10 items-center justify-center rounded-control bg-accent-secondary/15 text-accent-secondary">
-                <Icon name="trophy" size={20} />
-              </span>
-              <h3 className="mt-3 font-display text-h3 font-bold text-text-primary">
-                {t("qcm.launcherResidanatTitle")}
-              </h3>
-              <p className="mt-1 text-meta text-text-secondary">
-                {t("qcm.launcherResidanatDesc")}
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <ButtonLink href="/qcm/packs/residanat-national" variant="primary" size="sm">
-                {t("qcm.launcherResidanatCta")} →
-              </ButtonLink>
-              <ButtonLink href="/qcm/packs/annales-national" variant="outline" size="sm">
-                {t("packs.annalesNational")}
-              </ButtonLink>
-            </div>
-          </Card>
-        </div>
-      </section>
-
-      {/* 3. Recent Sessions */}
-      <RecentSessions canFetch={canFetch} />
+      <RecentSessions canFetch={isHydrated && !!user} />
 
       <p className="mt-section-gap text-center text-meta text-text-tertiary">{t("qcm.footnote")}</p>
     </PageShell>

@@ -64,8 +64,9 @@ export const NAV_GROUPS: NavGroup[] = [
     id: "account",
     labelKey: "nav.groupAccount",
     items: [
-      { href: "/offres", labelKey: "nav.offers", icon: "offers" },
       { href: "/wallet", labelKey: "nav.wallet", icon: "wallet" },
+      { href: "/subscription", labelKey: "nav.subscription", icon: "subscription" },
+      { href: "/offres", labelKey: "nav.offers", icon: "offers" },
       { href: "/points", labelKey: "nav.points", icon: "points" },
     ],
   },
