@@ -63,7 +63,6 @@ export default function LeaderboardPage() {
   const facultyList = useMemo(() => faculties.data?.faculties ?? [], [faculties.data]);
   const yearList = useMemo(() => years.data?.years ?? [], [years.data]);
 
-  /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     if (
       !didInitFacultyRef.current &&
@@ -87,7 +86,6 @@ export default function LeaderboardPage() {
       setYearId(user.yearId);
     }
   }, [facultyId, user, yearList]);
-  /* eslint-enable react-hooks/set-state-in-effect */
 
   const boardPath =
     facultyId && yearId

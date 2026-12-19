@@ -121,15 +121,10 @@ export default function QcmPage() {
     [availablePacks, effectivePackKey]
   );
 
-  const faculties = useMemo(() => packsRes.data?.faculties ?? [], [packsRes.data]);
-  const defaultFacultySlug = useMemo(() => {
-    if (activePackAccess?.facultySlug) return activePackAccess.facultySlug;
-    if (userFacultyId) {
-      const m = faculties.find((f) => f.facultyId === userFacultyId);
-      if (m) return m.slug;
-    }
-    return null;
-  }, [activePackAccess?.facultySlug, userFacultyId, faculties]);
+  const faculties = packsRes.data?.faculties ?? [];
+  const defaultFacultySlug =
+    activePackAccess?.facultySlug ??
+    (userFacultyId ? (faculties.find((f) => f.facultyId === userFacultyId)?.slug ?? null) : null);
 
   const effectiveFacultySlug =
     selectedPackObj?.kind === "externat"

@@ -159,8 +159,9 @@ export default function GroupsPage() {
 
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
+    const timer = noticeTimerRef.current;
     return () => {
-      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      if (timer) clearTimeout(timer);
     };
   }, []);
 
