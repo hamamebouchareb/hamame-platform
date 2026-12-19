@@ -1,18 +1,37 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLanguage } from "@/context/LanguageContext";
 import { useTheme, type ThemeChoice } from "@/context/ThemeContext";
-import type { I18nKey } from "@/lib/i18n";
+import { localeFor, type I18nKey } from "@/lib/i18n";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useAuth } from "@/context/AuthContext";
 import { apiFetch, ApiError } from "@/lib/api";
 import { useApiResource } from "@/lib/useApiResource";
 import { usePushSubscription } from "@/lib/usePushSubscription";
 import { useToast } from "@/components/Toast";
-import { AvatarPickerPanel, Button, Card, ErrorState, Input, LanguageToggle, LoadingSkeleton, PageShell, PrimaryTabs, Select } from "@/components";
+import { cx } from "@/lib/cx";
+import {
+  AvatarPickerPanel,
+  Button,
+  Card,
+  ErrorState,
+  Icon,
+  Input,
+  LanguageToggle,
+  LoadingSkeleton,
+  Modal,
+  PageShell,
+  Select,
+  UserAvatar,
+} from "@/components";
+import type { PlayerTextSize } from "@/components/QuestionCard";
 import type { PushPreferences } from "@/lib/types";
 import { WILAYAS } from "@/lib/wilayas";
+
+const PLAYER_TEXT_SIZE_KEY = "hamame_player_text_size";
+const PLAYER_ZEN_DEFAULT_KEY = "hamame_qcm_zen_default";
+const PLAYER_FOCUS_KEY = "hamame_player_focus";
 
 function Switch({
   checked,
@@ -47,6 +66,20 @@ function Switch({
   );
 }
 
+function EyeIcon({ visible }: { visible: boolean }) {
+  return visible ? (
+    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+      <line x1="1" y1="1" x2="23" y2="23" />
+    </svg>
+  ) : (
+    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
 const PREFERENCE_ROWS: { key: keyof PushPreferences; labelKey: I18nKey; descriptionKey: I18nKey }[] = [
   {
     key: "dailyGoalReminder",
@@ -65,6 +98,14 @@ const PREFERENCE_ROWS: { key: keyof PushPreferences; labelKey: I18nKey; descript
   },
 ];
 
+const JUMP_SECTIONS: { id: string; labelKey: I18nKey }[] = [
+  { id: "section-profile", labelKey: "settings.jumpProfile" },
+  { id: "section-security", labelKey: "settings.jumpSecurity" },
+  { id: "section-appearance", labelKey: "settings.jumpAppearance" },
+  { id: "section-notifications", labelKey: "settings.jumpNotifications" },
+  { id: "section-account", labelKey: "settings.jumpAccount" },
+];
+
 interface FieldErrors {
   fullName?: string;
   phone?: string;
@@ -73,16 +114,71 @@ interface FieldErrors {
   wilaya?: string;
 }
 
+function passwordStrengthScore(pw: string): 0 | 1 | 2 | 3 | 4 {
+  if (!pw) return 0;
+  let score = 0;
+  if (pw.length >= 8) score += 1;
+  if (pw.length >= 12) score += 1;
+  if (/[0-9]/.test(pw) && /[a-zA-Z]/.test(pw)) score += 1;
+  if (/[^a-zA-Z0-9]/.test(pw) || (/[a-z]/.test(pw) && /[A-Z]/.test(pw))) score += 1;
+  return Math.min(4, Math.max(1, score)) as 1 | 2 | 3 | 4;
+}
+
 export default function SettingsPage() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
-  // Reuses loginWithToken (the existing OAuth token-staging setter) to swap in
-  // the fresh change-password token without logging out — reported per plan.
   const { loginWithToken, refreshProfile } = useAuth();
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
   const { theme, setTheme } = useTheme();
   const toast = useToast();
   const push = usePushSubscription();
   const canFetch = isHydrated && !!user;
+
+  /* ── Copy feedback states ── */
+  const [referralCopied, setReferralCopied] = useState(false);
+  const [telegramCopied, setTelegramCopied] = useState(false);
+
+  /* ── Study comfort preferences (localStorage) ── */
+  const [qcmTextSize, setQcmTextSize] = useState<PlayerTextSize>("md");
+  const [zenDefault, setZenDefault] = useState(false);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      try {
+        const savedSize = window.localStorage.getItem(PLAYER_TEXT_SIZE_KEY);
+        if (savedSize === "sm" || savedSize === "md" || savedSize === "lg") {
+          setQcmTextSize(savedSize);
+        }
+        const savedZen =
+          window.localStorage.getItem(PLAYER_ZEN_DEFAULT_KEY) ??
+          window.localStorage.getItem(PLAYER_FOCUS_KEY);
+        if (savedZen === "1") {
+          setZenDefault(true);
+        }
+      } catch {
+        // Ignore storage errors in private browsing.
+      }
+    });
+  }, []);
+
+  function updateQcmTextSize(next: PlayerTextSize) {
+    setQcmTextSize(next);
+    try {
+      window.localStorage.setItem(PLAYER_TEXT_SIZE_KEY, next);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  function updateZenDefault(next: boolean) {
+    setZenDefault(next);
+    try {
+      const flag = next ? "1" : "0";
+      window.localStorage.setItem(PLAYER_ZEN_DEFAULT_KEY, flag);
+      window.localStorage.setItem(PLAYER_FOCUS_KEY, flag);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
 
   /* ── Push preferences ── */
   const [preferences, setPreferences] = useState<PushPreferences | null>(null);
@@ -102,24 +198,55 @@ export default function SettingsPage() {
     }
   }, [t]);
 
-  /* ── Telegram relay ── */
+  /* ── Telegram relay (hidden completely unless deployed === true) ── */
   const [telegram, setTelegram] = useState<{ linked: boolean; pendingCode: boolean; deployed: boolean } | null>(null);
-  const [telegramError, setTelegramError] = useState<string | null>(null);
   const [telegramBusy, setTelegramBusy] = useState(false);
   const [telegramCode, setTelegramCode] = useState<string | null>(null);
   const [telegramActionError, setTelegramActionError] = useState<string | null>(null);
 
-  const loadTelegram = useCallback(async () => {
-    setTelegramError(null);
+  const refreshTelegram = useCallback(async () => {
     try {
       const data = await apiFetch<{ linked: boolean; pendingCode: boolean; deployed: boolean }>(
         "/users/me/telegram"
       );
       setTelegram(data);
-    } catch (err) {
-      setTelegramError(err instanceof ApiError ? err.message : t("tg.loadFailed"));
+    } catch {
+      // Silently ignore when Telegram relay is unconfigured/unavailable.
+      setTelegram(null);
     }
-  }, [t]);
+  }, []);
+
+  useEffect(() => {
+    if (!canFetch) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const data = await apiFetch<{ preferences: PushPreferences }>("/push/preferences");
+        if (!cancelled) {
+          setPreferences(data.preferences);
+          setPreferencesError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setPreferencesError(err instanceof ApiError ? err.message : t("settings.prefsLoadError"));
+        }
+      } finally {
+        if (!cancelled) setPreferencesLoaded(true);
+      }
+      if (cancelled) return;
+      try {
+        const tg = await apiFetch<{ linked: boolean; pendingCode: boolean; deployed: boolean }>(
+          "/users/me/telegram"
+        );
+        if (!cancelled) setTelegram(tg);
+      } catch {
+        if (!cancelled) setTelegram(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [canFetch, t]);
 
   async function linkTelegram() {
     setTelegramActionError(null);
@@ -130,7 +257,7 @@ export default function SettingsPage() {
         { method: "POST" }
       );
       setTelegramCode(data.botCommand);
-      await loadTelegram();
+      await refreshTelegram();
     } catch (err) {
       setTelegramActionError(err instanceof ApiError ? err.message : t("tg.linkFailed"));
     } finally {
@@ -144,7 +271,7 @@ export default function SettingsPage() {
     try {
       await apiFetch("/users/me/telegram/link", { method: "DELETE" });
       setTelegramCode(null);
-      await loadTelegram();
+      await refreshTelegram();
     } catch (err) {
       setTelegramActionError(err instanceof ApiError ? err.message : t("tg.unlinkFailed"));
     } finally {
@@ -152,16 +279,34 @@ export default function SettingsPage() {
     }
   }
 
+  async function copyText(value: string, onCopied: () => void) {
+    try {
+      await navigator.clipboard.writeText(value);
+      onCopied();
+      toast.success({ title: t("settings.copied") });
+    } catch {
+      toast.error({ title: t("settings.copyError") });
+    }
+  }
+
   /* ── Password change ── */
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showCurrentPw, setShowCurrentPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
+  const [showConfirmPw, setShowConfirmPw] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordFieldErrors, setPasswordFieldErrors] = useState<{
     newPassword?: string;
     confirmPassword?: string;
   }>({});
+
+  const pwStrength = useMemo(() => passwordStrengthScore(newPassword), [newPassword]);
+  const pwHasLength = newPassword.length >= 8;
+  const pwHasNumOrSymbol = /[0-9\W_]/.test(newPassword);
+  const pwMatches = confirmPassword.length > 0 && newPassword === confirmPassword;
 
   async function changePassword() {
     setPasswordError(null);
@@ -181,8 +326,6 @@ export default function SettingsPage() {
         method: "POST",
         body: JSON.stringify({ currentPassword, newPassword }),
       });
-      // The backend bumped the token version with the password: adopt the
-      // returned token so this session keeps working past the next request.
       if (data.accessToken) {
         await loginWithToken(data.accessToken);
       }
@@ -191,25 +334,11 @@ export default function SettingsPage() {
       setConfirmPassword("");
       toast.success({ title: t("settings.passwordUpdated") });
     } catch {
-      // Generic on purpose — the API rejects every failure mode with the same
-      // PASSWORD_CHANGE_FAILED code so the UI must not reveal whether the current
-      // password was wrong.
       setPasswordError(t("settings.passwordChangeError"));
     } finally {
       setChangingPassword(false);
     }
   }
-
-  /* eslint-disable react-hooks/set-state-in-effect */
-  useEffect(() => {
-    if (canFetch && !preferencesLoaded) {
-      loadPreferences();
-    }
-    if (canFetch) {
-      void loadTelegram();
-    }
-  }, [canFetch, preferencesLoaded, loadPreferences, loadTelegram]);
-  /* eslint-enable react-hooks/set-state-in-effect */
 
   async function updatePreference(key: keyof PushPreferences, value: boolean) {
     if (!preferences) return;
@@ -248,13 +377,7 @@ export default function SettingsPage() {
   );
   const [yearId, setYearId] = useState(user?.yearId ?? "");
 
-  // The fields above initialize from `user` once at mount, but `user` is null on
-  // a hard reload until the localStorage hydration effect lands, and changes
-  // again after refreshProfile() below. Adjust state in RENDER (React's
-  // documented "adjusting state when a prop changes" pattern — a setState
-  // effect here fails the react-hooks lint rule and cascades renders): before
-  // this, forms initialized empty on reload and a save there sent "" → null,
-  // silently wiping faculty/year/wilaya server-side.
+  // Adjust state during render when hydrated `user` changes (React documented pattern).
   const identityNow = [
     user?.id ?? "",
     user?.fullName ?? "",
@@ -273,6 +396,27 @@ export default function SettingsPage() {
     setWilaya(user.wilaya ?? "");
   }
 
+  const isProfileDirty = useMemo(() => {
+    if (!user) return false;
+    return (
+      fullName.trim() !== (user.fullName ?? "").trim() ||
+      phone.trim() !== (user.phone ?? "") ||
+      facultyId !== (user.facultyId ?? "") ||
+      yearId !== (user.yearId ?? "") ||
+      wilaya !== (user.wilaya ?? "")
+    );
+  }, [user, fullName, phone, facultyId, yearId, wilaya]);
+
+  function resetProfileDraft() {
+    if (!user) return;
+    setFullName(user.fullName ?? "");
+    setPhone(user.phone ?? "");
+    setFacultyId(user.facultyId ?? "");
+    setYearId(user.yearId ?? "");
+    setWilaya(user.wilaya ?? "");
+    setProfileErrors({});
+  }
+
   async function saveProfile() {
     setProfileErrors({});
     const errors: FieldErrors = {};
@@ -287,10 +431,10 @@ export default function SettingsPage() {
     setSavingProfile(true);
     try {
       const body: Record<string, unknown> = {};
-      if (fullName.trim() !== user?.fullName) body.fullName = fullName.trim();
+      if (fullName.trim() !== (user?.fullName ?? "").trim()) body.fullName = fullName.trim();
       if (phoneClean !== (user?.phone ?? "")) body.phone = phoneClean || null;
-      if (facultyId !== user?.facultyId) body.facultyId = facultyId || null;
-      if (yearId !== user?.yearId) body.yearId = yearId || null;
+      if (facultyId !== (user?.facultyId ?? "")) body.facultyId = facultyId || null;
+      if (yearId !== (user?.yearId ?? "")) body.yearId = yearId || null;
       if (wilaya !== (user?.wilaya ?? "")) body.wilaya = wilaya || null;
 
       if (Object.keys(body).length === 0) {
@@ -303,15 +447,9 @@ export default function SettingsPage() {
         method: "PUT",
         body: JSON.stringify(body),
       });
-      // The PUT only mutates the DB row — the cached session identity in
-      // localStorage that /profile, the header avatar, and even a reloaded
-      // page display stayed stale until logout without this refresh.
-      // refreshProfile exists precisely for post-save syncing.
       await refreshProfile();
       toast.success({ title: t("settings.profileUpdated") });
     } catch (err) {
-      // Known profile-save failures get FR/EN copy; anything else (network,
-      // unexpected server states) keeps the raw server message as before.
       const known: Record<string, string> = {
         PHONE_IN_USE: t("settings.errPhoneInUse"),
         YEAR_FACULTY_MISMATCH: t("settings.errYearMismatch"),
@@ -325,7 +463,96 @@ export default function SettingsPage() {
     }
   }
 
+  /* ── Privacy: Data Export & Account Deletion ── */
+  const [exportingData, setExportingData] = useState(false);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState("");
+  const [deletingAccount, setDeletingAccount] = useState(false);
+
+  async function handleExportData() {
+    if (exportingData) return;
+    setExportingData(true);
+    try {
+      const snapshot = await apiFetch<unknown>("/users/me/export");
+      const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "hamame-data-export.json";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      toast.success({ title: t("settings.exportSuccess") });
+    } catch (err) {
+      toast.error({
+        title: err instanceof ApiError ? err.message : t("settings.exportError"),
+      });
+    } finally {
+      setExportingData(false);
+    }
+  }
+
+  async function handleDeleteAccount() {
+    const expectedWord = t("settings.deleteConfirmWord");
+    if (deletingAccount || deleteConfirmInput.trim().toUpperCase() !== expectedWord.toUpperCase()) {
+      return;
+    }
+    setDeletingAccount(true);
+    try {
+      await apiFetch("/users/me", { method: "DELETE" });
+      setDeleteModalOpen(false);
+      toast.success({ title: t("settings.deleteSuccess") });
+      handleLogout();
+    } catch (err) {
+      toast.error({
+        title: err instanceof ApiError ? err.message : t("settings.deleteError"),
+      });
+    } finally {
+      setDeletingAccount(false);
+    }
+  }
+
   const masterEnabled = preferences?.masterEnabled ?? true;
+
+  const currentFacultyName = useMemo(() => {
+    const targetId = user?.facultyId;
+    if (!targetId) return null;
+    return faculties.data?.faculties.find((f) => f.id === targetId)?.name ?? null;
+  }, [faculties.data, user?.facultyId]);
+
+  const currentYearLabel = useMemo(() => {
+    const targetId = user?.yearId;
+    if (!targetId) return null;
+    return years.data?.years.find((y) => y.id === targetId)?.label ?? null;
+  }, [years.data, user?.yearId]);
+
+  const strengthLabelKey: I18nKey =
+    pwStrength <= 1
+      ? "settings.pwWeak"
+      : pwStrength === 2
+        ? "settings.pwMedium"
+        : pwStrength === 3
+          ? "settings.pwStrong"
+          : "settings.pwExcellent";
+
+  const strengthBarClass =
+    pwStrength <= 1
+      ? "bg-danger"
+      : pwStrength === 2
+        ? "bg-warning"
+        : pwStrength === 3
+          ? "bg-accent-primary"
+          : "bg-success";
+
+  const previewTextClass =
+    qcmTextSize === "sm"
+      ? "text-[0.9375rem] leading-relaxed"
+      : qcmTextSize === "lg"
+        ? "text-[1.1875rem] leading-relaxed"
+        : "text-[1.0625rem] leading-relaxed";
 
   return (
     <PageShell
@@ -336,308 +563,806 @@ export default function SettingsPage() {
       title={t("nav.settings")}
       loadingLabel={t("common.loadingMore")}
     >
-      {(authed) => (
-      <>
-        <div className="mt-section-gap grid gap-section-gap lg:grid-cols-2">
-          {/* ── Avatar customization card ── */}
-          <Card as="section" aria-label={t("avatar.modalTitle")} className="lg:col-span-2">
-            <h2 className="font-display text-h2 font-semibold text-text-primary">{t("avatar.modalTitle")}</h2>
-            <div className="mt-4">
-              <AvatarPickerPanel
-                currentPhotoUrl={authed.profilePhotoUrl}
-                userName={authed.fullName}
-                userId={authed.id}
-                compact
-              />
-            </div>
-          </Card>
+      {(authed) => {
+        const completionChecks = [
+          Boolean(authed.profilePhotoUrl),
+          Boolean(authed.fullName?.trim()),
+          Boolean(authed.phone?.trim()),
+          Boolean(authed.facultyId && authed.yearId),
+          Boolean(authed.wilaya?.trim()),
+        ];
+        const completedCount = completionChecks.filter(Boolean).length;
+        const completionPct = Math.round((completedCount / completionChecks.length) * 100);
+        const memberSince = (() => {
+          try {
+            return new Date(authed.createdAt).toLocaleDateString(localeFor(lang), {
+              month: "short",
+              year: "numeric",
+            });
+          } catch {
+            return "";
+          }
+        })();
+        const deleteWord = t("settings.deleteConfirmWord");
+        const deleteReady = deleteConfirmInput.trim().toUpperCase() === deleteWord.toUpperCase();
 
-          {/* ── Personal info card ── */}
-          <Card as="section" aria-label={t("settings.personalInfo")}>
-            <h2 className="font-display text-h2 font-semibold text-text-primary">{t("settings.personalInfo")}</h2>
+        return (
+          <>
+            {/* ── Student Identity & Profile Completion Hero Card ── */}
+            <Card className="mt-section-gap flex flex-col gap-4 border-accent-primary/25 bg-gradient-to-br from-surface-1 to-surface-2/60">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="flex min-w-0 items-center gap-3.5">
+                  <UserAvatar
+                    name={authed.fullName}
+                    seed={authed.id}
+                    photoUrl={authed.profilePhotoUrl}
+                    size={56}
+                  />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="truncate font-display text-h3 font-bold text-text-primary">
+                        {authed.fullName}
+                      </h2>
+                      <span
+                        className={cx(
+                          "inline-flex items-center gap-1 rounded-pill border px-2 py-0.5 text-[11px] font-semibold",
+                          authed.emailVerifiedAt
+                            ? "border-success/40 bg-success/12 text-success"
+                            : "border-warning/45 bg-warning/12 text-warning"
+                        )}
+                      >
+                        {authed.emailVerifiedAt ? t("settings.emailVerified") : t("settings.emailUnverified")}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-caption text-text-secondary">
+                      {currentFacultyName ? (
+                        <span className="rounded-pill bg-surface-2 px-2 py-0.5 font-medium text-text-primary">
+                          {currentFacultyName}
+                        </span>
+                      ) : null}
+                      {currentYearLabel ? (
+                        <span className="rounded-pill bg-surface-2 px-2 py-0.5 font-medium text-text-primary">
+                          {currentYearLabel}
+                        </span>
+                      ) : null}
+                      {authed.wilaya ? (
+                        <span className="rounded-pill bg-surface-2 px-2 py-0.5 font-medium text-text-primary">
+                          {authed.wilaya}
+                        </span>
+                      ) : null}
+                      {memberSince ? (
+                        <span className="text-text-tertiary">
+                          {t("settings.memberSince", { date: memberSince })}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
 
-            <div className="mt-4 flex flex-col gap-4">
-              {/* Full name */}
-              <Input
-                id="fullName"
-                label={t("settings.fullName")}
-                type="text"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                error={profileErrors.fullName}
-              />
+                {authed.referralCode ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyText(authed.referralCode!, () => {
+                        setReferralCopied(true);
+                        window.setTimeout(() => setReferralCopied(false), 2000);
+                      })
+                    }
+                    className="inline-flex min-h-touch-target shrink-0 items-center gap-2 rounded-pill border border-accent-primary/40 bg-accent-primary/10 px-3.5 text-caption font-semibold text-accent-soft transition hover:bg-accent-primary/20"
+                  >
+                    <span>{t("settings.referralPill")}</span>
+                    <code className="font-mono font-bold text-text-primary">{authed.referralCode}</code>
+                    <span className="text-[11px]">
+                      {referralCopied ? t("settings.copiedShort") : t("settings.copy")}
+                    </span>
+                  </button>
+                ) : null}
+              </div>
 
-              {/* Email (read-only) */}
-              <Input
-                id="email"
-                label={t("settings.email")}
-                type="email"
-                value={authed.email ?? "—"}
-                readOnly
-                hint={t("settings.emailReadonly")}
-                className="opacity-60 cursor-not-allowed"
-              />
+              <div className="flex flex-col gap-1.5 border-t border-border pt-3">
+                <div className="flex items-center justify-between text-caption">
+                  <span className="font-medium text-text-secondary">{t("settings.completionTitle")}</span>
+                  <span className="font-semibold tabular-nums text-text-primary">
+                    {t("settings.completionProgress", {
+                      done: completedCount,
+                      total: completionChecks.length,
+                      pct: completionPct,
+                    })}
+                  </span>
+                </div>
+                <div
+                  className="h-2 w-full overflow-hidden rounded-pill bg-surface-3"
+                  role="progressbar"
+                  aria-valuenow={completionPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label={t("settings.completionTitle")}
+                >
+                  <div
+                    className="h-full rounded-pill bg-accent-primary transition-all duration-300"
+                    style={{ width: `${completionPct}%` }}
+                  />
+                </div>
+              </div>
+            </Card>
 
-              {/* Phone (editable as of the profile-edit fix; server maps the
-                  PHONE_IN_USE clash the field error toasts cover) */}
-              <Input
-                id="phone"
-                label={t("settings.phone")}
-                type="tel"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                error={profileErrors.phone}
-                hint={t("settings.phoneHint")}
-              />
+            {/* ── Horizontal Scrollable Section Jump Pills ── */}
+            <nav
+              aria-label={t("settings.jumpNavAria")}
+              className="mt-4 flex gap-2 overflow-x-auto pb-1"
+            >
+              {JUMP_SECTIONS.map((sec) => (
+                <button
+                  key={sec.id}
+                  type="button"
+                  onClick={() => {
+                    document.getElementById(sec.id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  }}
+                  className="min-h-touch-target shrink-0 rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-text-secondary transition hover:border-accent-primary/40 hover:bg-surface-2 hover:text-text-primary"
+                >
+                  {t(sec.labelKey)}
+                </button>
+              ))}
+            </nav>
 
-              {/* Faculty */}
-              <Select
-                id="facultyId"
-                label={t("settings.faculty")}
-                value={facultyId}
-                onChange={(e) => { setFacultyId(e.target.value); setYearId(""); }}
-              >
-                <option value="">{t("settings.none")}</option>
-                {faculties.data?.faculties
-                  .filter((f) => f.slug.startsWith("fac-"))
-                  .map((f) => (
-                    <option key={f.id} value={f.id}>{f.name}</option>
-                  ))}
-              </Select>
+            <div className="mt-section-gap grid gap-section-gap lg:grid-cols-2">
+              {/* ── Avatar customization card ── */}
+              <div id="section-profile" className="scroll-mt-24 lg:col-span-2">
+                <Card as="section" aria-label={t("avatar.modalTitle")}>
+                  <h2 className="font-display text-h2 font-semibold text-text-primary">{t("avatar.modalTitle")}</h2>
+                  <div className="mt-4">
+                    <AvatarPickerPanel
+                      currentPhotoUrl={authed.profilePhotoUrl}
+                      userName={authed.fullName}
+                      userId={authed.id}
+                      compact
+                    />
+                  </div>
+                </Card>
+              </div>
 
-              {/* Year */}
-              <Select
-                id="yearId"
-                label={t("settings.year")}
-                value={yearId}
-                onChange={(e) => setYearId(e.target.value)}
-                disabled={!facultyId}
-                hint={!facultyId ? t("settings.needFaculty") : undefined}
-              >
-                <option value="">{t("settings.none")}</option>
-                {years.data?.years.map((y) => (
-                  <option key={y.id} value={y.id}>{y.label}</option>
-                ))}
-              </Select>
+              {/* ── Personal info card ── */}
+              <Card as="section" aria-label={t("settings.personalInfo")}>
+                <h2 className="font-display text-h2 font-semibold text-text-primary">{t("settings.personalInfo")}</h2>
 
-              {/* Wilaya */}
-              <Select
-                id="wilaya"
-                label={t("settings.wilaya")}
-                value={wilaya}
-                onChange={(e) => setWilaya(e.target.value)}
-              >
-                <option value="">{t("settings.none")}</option>
-                {WILAYAS.map((w) => (
-                  <option key={w} value={w}>{w}</option>
-                ))}
-              </Select>
+                <div className="mt-4 flex flex-col gap-4">
+                  <Input
+                    id="fullName"
+                    label={t("settings.fullName")}
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    error={profileErrors.fullName}
+                    className="text-[16px] sm:text-body"
+                  />
 
-              <Button width="full-mobile" onClick={saveProfile} disabled={savingProfile} className="mt-2">
-                {savingProfile ? t("settings.saving") : t("settings.save")}
-              </Button>
-            </div>
-          </Card>
+                  <Input
+                    id="email"
+                    label={t("settings.email")}
+                    type="email"
+                    value={authed.email ?? "—"}
+                    readOnly
+                    hint={t("settings.emailReadonly")}
+                    className="cursor-not-allowed text-[16px] opacity-60 sm:text-body"
+                  />
 
-          {/* ── Password change card ── */}
-          <Card as="section" aria-label={t("settings.passwordTitle")}>
-            <h2 className="font-display text-h2 font-semibold text-text-primary">{t("settings.passwordTitle")}</h2>
+                  <Input
+                    id="phone"
+                    label={t("settings.phone")}
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    error={profileErrors.phone}
+                    hint={t("settings.phoneHint")}
+                    className="text-[16px] sm:text-body"
+                  />
 
-            <div className="mt-4 flex flex-col gap-3">
-              <Input
-                id="current-password"
-                label={t("settings.currentPassword")}
-                type="password"
-                autoComplete="current-password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-              />
-              <Input
-                id="new-password"
-                label={t("settings.newPassword")}
-                type="password"
-                autoComplete="new-password"
-                value={newPassword}
-                onChange={(e) => {
-                  setNewPassword(e.target.value);
-                  if (passwordFieldErrors.newPassword) {
-                    setPasswordFieldErrors((prev) => ({ ...prev, newPassword: undefined }));
-                  }
-                }}
-                error={passwordFieldErrors.newPassword}
-                hint={passwordFieldErrors.newPassword ? undefined : t("settings.minLength")}
-              />
-              <Input
-                id="confirm-password"
-                label={t("settings.confirmPassword")}
-                type="password"
-                autoComplete="new-password"
-                value={confirmPassword}
-                onChange={(e) => {
-                  setConfirmPassword(e.target.value);
-                  if (passwordFieldErrors.confirmPassword) {
-                    setPasswordFieldErrors((prev) => ({ ...prev, confirmPassword: undefined }));
-                  }
-                }}
-                error={passwordFieldErrors.confirmPassword}
-              />
+                  <Select
+                    id="facultyId"
+                    label={t("settings.faculty")}
+                    value={facultyId}
+                    onChange={(e) => {
+                      setFacultyId(e.target.value);
+                      setYearId("");
+                    }}
+                    className="text-[16px] sm:text-body"
+                  >
+                    <option value="">{t("settings.none")}</option>
+                    {faculties.data?.faculties
+                      .filter((f) => f.slug.startsWith("fac-"))
+                      .map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name}
+                        </option>
+                      ))}
+                  </Select>
 
-              {passwordError ? <ErrorState message={passwordError} /> : null}
+                  <Select
+                    id="yearId"
+                    label={t("settings.year")}
+                    value={yearId}
+                    onChange={(e) => setYearId(e.target.value)}
+                    disabled={!facultyId}
+                    hint={!facultyId ? t("settings.needFaculty") : undefined}
+                    className="text-[16px] sm:text-body"
+                  >
+                    <option value="">{t("settings.none")}</option>
+                    {years.data?.years.map((y) => (
+                      <option key={y.id} value={y.id}>
+                        {y.label}
+                      </option>
+                    ))}
+                  </Select>
 
-              <Button
-                width="full-mobile"
-                onClick={changePassword}
-                disabled={changingPassword || !currentPassword || !newPassword || !confirmPassword}
-                className="mt-2"
-              >
-                {changingPassword ? t("settings.updating") : t("settings.changePassword")}
-              </Button>
-            </div>
-          </Card>
+                  <Select
+                    id="wilaya"
+                    label={t("settings.wilaya")}
+                    value={wilaya}
+                    onChange={(e) => setWilaya(e.target.value)}
+                    className="text-[16px] sm:text-body"
+                  >
+                    <option value="">{t("settings.none")}</option>
+                    {WILAYAS.map((w) => (
+                      <option key={w} value={w}>
+                        {w}
+                      </option>
+                    ))}
+                  </Select>
 
-          {/* ── Language card ── */}
-          <Card as="section" aria-label={t("language.label")}>
-            <h2 className="font-display text-h2 font-semibold text-text-primary">{t("language.label")}</h2>
-            <p className="mt-1 text-body text-text-secondary">{t("settings.languageDesc")}</p>
-            <div className="mt-4">
-              <LanguageToggle />
-            </div>
-          </Card>
+                  <Button width="full-mobile" onClick={saveProfile} disabled={savingProfile} className="mt-2">
+                    {savingProfile ? t("settings.saving") : t("settings.save")}
+                  </Button>
+                </div>
+              </Card>
 
-          {/* ── Theme card ── */}
-          <Card as="section" aria-label={t("theme.label")}>
-            <h2 className="font-display text-h2 font-semibold text-text-primary">{t("theme.label")}</h2>
-            <p className="mt-1 text-body text-text-secondary">{t("theme.desc")}</p>
-            <div className="mt-4">
-              <PrimaryTabs
-                tabs={[
-                  { id: "light", label: t("theme.light") },
-                  { id: "dark", label: t("theme.dark") },
-                  { id: "system", label: t("theme.system") },
-                ]}
-                activeId={theme}
-                onChange={(id) => setTheme(id as ThemeChoice)}
-                ariaLabel={t("theme.label")}
-              />
-            </div>
-          </Card>
-        </div>
+              {/* ── Password change card ── */}
+              <div id="section-security" className="scroll-mt-24">
+                <Card as="section" aria-label={t("settings.passwordTitle")} className="h-full">
+                <h2 className="font-display text-h2 font-semibold text-text-primary">
+                  {t("settings.passwordTitle")}
+                </h2>
 
-        {/* ── Telegram relay (full width) ── */}
-        <Card as="section" aria-label={t("tg.title")} className="mt-section-gap">
-          <h2 className="font-display text-h2 font-semibold text-text-primary">{t("tg.title")}</h2>
-          <p className="mt-1 text-body text-text-secondary">{t("tg.desc")}</p>
+                <div className="mt-4 flex flex-col gap-3">
+                  <div className="relative">
+                    <Input
+                      id="current-password"
+                      label={t("settings.currentPassword")}
+                      type={showCurrentPw ? "text" : "password"}
+                      autoComplete="current-password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      className="pr-11 text-[16px] sm:text-body"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCurrentPw((v) => !v)}
+                      aria-label={showCurrentPw ? t("settings.hidePassword") : t("settings.showPassword")}
+                      className="absolute right-2 top-[2.35rem] inline-flex h-8 w-8 items-center justify-center rounded-pill text-text-secondary transition hover:bg-surface-3 hover:text-text-primary"
+                    >
+                      <EyeIcon visible={showCurrentPw} />
+                    </button>
+                  </div>
 
-          {telegramError ? (
-            <ErrorState message={telegramError} onRetry={loadTelegram} className="mt-4" />
-          ) : !telegram ? (
-            <div className="mt-4">
-              <LoadingSkeleton className="h-8 w-48" ariaLabel={t("common.loadingMore")} />
-            </div>
-          ) : telegram.deployed ? (
-            <div className="mt-4">
-              <p className="text-body text-text-secondary">
-                {telegram.linked ? t("tg.linked") : t("tg.notLinked")}
-              </p>
-              {telegramCode ? (
-                <div className="mt-3 rounded-2xl border border-border bg-surface-2 p-4">
-                  <p className="text-meta font-medium text-text-primary">{t("tg.codeIssued")}</p>
-                  <p className="mt-1 text-body text-text-secondary">{t("tg.linkedCode")}</p>
-                  <code className="mt-2 block break-all rounded-lg bg-surface-3 px-3 py-2 font-mono text-meta text-text-primary select-all">
-                    {telegramCode}
-                  </code>
-                  {telegram.pendingCode ? (
-                    <p className="mt-2 text-meta text-text-secondary">{t("tg.codePending")}</p>
+                  <div className="relative">
+                    <Input
+                      id="new-password"
+                      label={t("settings.newPassword")}
+                      type={showNewPw ? "text" : "password"}
+                      autoComplete="new-password"
+                      value={newPassword}
+                      onChange={(e) => {
+                        setNewPassword(e.target.value);
+                        if (passwordFieldErrors.newPassword) {
+                          setPasswordFieldErrors((prev) => ({ ...prev, newPassword: undefined }));
+                        }
+                      }}
+                      error={passwordFieldErrors.newPassword}
+                      className="pr-11 text-[16px] sm:text-body"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPw((v) => !v)}
+                      aria-label={showNewPw ? t("settings.hidePassword") : t("settings.showPassword")}
+                      className="absolute right-2 top-[2.35rem] inline-flex h-8 w-8 items-center justify-center rounded-pill text-text-secondary transition hover:bg-surface-3 hover:text-text-primary"
+                    >
+                      <EyeIcon visible={showNewPw} />
+                    </button>
+                  </div>
+
+                  {/* 4-bar strength meter + inline checklist */}
+                  {newPassword.length > 0 ? (
+                    <div className="flex flex-col gap-2 rounded-control border border-border bg-surface-2/60 p-3">
+                      <div className="flex items-center justify-between text-caption">
+                        <span className="text-text-secondary">{t("settings.pwStrengthLabel")}</span>
+                        <span className="font-semibold text-text-primary">{t(strengthLabelKey)}</span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5" aria-hidden>
+                        {[1, 2, 3, 4].map((bar) => (
+                          <span
+                            key={bar}
+                            className={cx(
+                              "h-1.5 rounded-pill transition-colors",
+                              pwStrength >= bar ? strengthBarClass : "bg-surface-3"
+                            )}
+                          />
+                        ))}
+                      </div>
+                      <ul className="flex flex-col gap-1 text-caption">
+                        <li className={cx("flex items-center gap-1.5", pwHasLength ? "text-success" : "text-text-tertiary")}>
+                          <span>{pwHasLength ? "✓" : "•"}</span>
+                          <span>{t("settings.pwRuleLength")}</span>
+                        </li>
+                        <li className={cx("flex items-center gap-1.5", pwHasNumOrSymbol ? "text-success" : "text-text-tertiary")}>
+                          <span>{pwHasNumOrSymbol ? "✓" : "•"}</span>
+                          <span>{t("settings.pwRuleNumberSymbol")}</span>
+                        </li>
+                        <li className={cx("flex items-center gap-1.5", pwMatches ? "text-success" : "text-text-tertiary")}>
+                          <span>{pwMatches ? "✓" : "•"}</span>
+                          <span>{t("settings.pwRuleMatch")}</span>
+                        </li>
+                      </ul>
+                    </div>
                   ) : null}
+
+                  <div className="relative">
+                    <Input
+                      id="confirm-password"
+                      label={t("settings.confirmPassword")}
+                      type={showConfirmPw ? "text" : "password"}
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => {
+                        setConfirmPassword(e.target.value);
+                        if (passwordFieldErrors.confirmPassword) {
+                          setPasswordFieldErrors((prev) => ({ ...prev, confirmPassword: undefined }));
+                        }
+                      }}
+                      error={passwordFieldErrors.confirmPassword}
+                      className="pr-11 text-[16px] sm:text-body"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPw((v) => !v)}
+                      aria-label={showConfirmPw ? t("settings.hidePassword") : t("settings.showPassword")}
+                      className="absolute right-2 top-[2.35rem] inline-flex h-8 w-8 items-center justify-center rounded-pill text-text-secondary transition hover:bg-surface-3 hover:text-text-primary"
+                    >
+                      <EyeIcon visible={showConfirmPw} />
+                    </button>
+                  </div>
+
+                  {passwordError ? <ErrorState message={passwordError} /> : null}
+
+                  <Button
+                    width="full-mobile"
+                    onClick={changePassword}
+                    disabled={changingPassword || !currentPassword || !newPassword || !confirmPassword}
+                    className="mt-2"
+                  >
+                    {changingPassword ? t("settings.updating") : t("settings.changePassword")}
+                  </Button>
                 </div>
-              ) : null}
-              <div className="mt-3 flex gap-3">
-                {!telegram.linked ? (
-                  <Button variant="primary" onClick={linkTelegram} disabled={telegramBusy}>
-                    {t("tg.linkButton")}
-                  </Button>
-                ) : (
-                  <Button variant="outline" onClick={unlinkTelegram} disabled={telegramBusy}>
-                    {t("tg.unlinkButton")}
-                  </Button>
-                )}
+              </Card>
               </div>
-              {telegramActionError ? <ErrorState message={telegramActionError} className="mt-2" /> : null}
-            </div>
-          ) : (
-            <p className="mt-4 text-body text-text-secondary">{t("tg.notDeployed")}</p>
-          )}
-        </Card>
 
-        {/* ── Notification settings (full width) ── */}
-        <Card as="section" aria-label={t("settings.notifications")} className="mt-section-gap">
-          <h2 className="font-display text-h2 font-semibold text-text-primary">{t("settings.notifications")}</h2>
+              {/* ── Language card ── */}
+              <div id="section-appearance" className="scroll-mt-24">
+                <Card as="section" aria-label={t("language.label")} className="h-full">
+                  <h2 className="font-display text-h2 font-semibold text-text-primary">{t("language.label")}</h2>
+                  <p className="mt-1 text-body text-text-secondary">{t("settings.languageDesc")}</p>
+                  <div className="mt-4">
+                    <LanguageToggle />
+                  </div>
+                </Card>
+              </div>
 
-          <div className="mt-4">
-            <p className="text-body text-text-secondary">
-              {push.isSupported
-                ? push.isSubscribed
-                  ? t("settings.pushOn")
-                  : t("settings.pushOff")
-                : t("settings.pushUnsupported")}
-            </p>
+              {/* ── Visual Theme Preview Cards ── */}
+              <Card as="section" aria-label={t("theme.label")}>
+                <h2 className="font-display text-h2 font-semibold text-text-primary">{t("theme.label")}</h2>
+                <p className="mt-1 text-body text-text-secondary">{t("theme.desc")}</p>
+                <div
+                  role="radiogroup"
+                  aria-label={t("theme.label")}
+                  className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3"
+                >
+                  {(
+                    [
+                      { id: "light" as ThemeChoice, labelKey: "theme.light" as I18nKey },
+                      { id: "dark" as ThemeChoice, labelKey: "theme.dark" as I18nKey },
+                      { id: "system" as ThemeChoice, labelKey: "theme.system" as I18nKey },
+                    ]
+                  ).map((option) => {
+                    const selected = theme === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() => setTheme(option.id)}
+                        className={cx(
+                          "group relative flex flex-col gap-2.5 rounded-card border p-2.5 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                          selected
+                            ? "border-accent-primary bg-accent-primary/8 ring-2 ring-accent-primary/25"
+                            : "border-border bg-surface-2/50 hover:border-border-strong hover:bg-surface-2"
+                        )}
+                      >
+                        {/* Miniature visual preview */}
+                        {option.id === "light" ? (
+                          <div className="flex h-16 w-full flex-col justify-between rounded-control border border-slate-200 bg-slate-50 p-2" aria-hidden>
+                            <div className="flex items-center gap-1.5">
+                              <span className="h-2 w-2 rounded-full bg-blue-600" />
+                              <span className="h-1.5 w-10 rounded bg-slate-300" />
+                            </div>
+                            <div className="space-y-1">
+                              <span className="block h-1.5 w-full rounded bg-slate-200" />
+                              <span className="block h-1.5 w-2/3 rounded bg-blue-500/70" />
+                            </div>
+                          </div>
+                        ) : option.id === "dark" ? (
+                          <div className="flex h-16 w-full flex-col justify-between rounded-control border border-slate-700 bg-slate-950 p-2" aria-hidden>
+                            <div className="flex items-center gap-1.5">
+                              <span className="h-2 w-2 rounded-full bg-violet-500" />
+                              <span className="h-1.5 w-10 rounded bg-slate-700" />
+                            </div>
+                            <div className="space-y-1">
+                              <span className="block h-1.5 w-full rounded bg-slate-800" />
+                              <span className="block h-1.5 w-2/3 rounded bg-blue-500/80" />
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="grid h-16 w-full grid-cols-2 overflow-hidden rounded-control border border-border" aria-hidden>
+                            <div className="flex flex-col justify-between bg-slate-50 p-2">
+                              <span className="h-2 w-2 rounded-full bg-blue-600" />
+                              <span className="h-1.5 w-full rounded bg-slate-300" />
+                            </div>
+                            <div className="flex flex-col justify-between bg-slate-950 p-2">
+                              <span className="h-2 w-2 rounded-full bg-violet-500" />
+                              <span className="h-1.5 w-full rounded bg-slate-700" />
+                            </div>
+                          </div>
+                        )}
 
-            {push.isSupported && (
-              <Button
-                variant={push.isSubscribed ? "outline" : "primary"}
-                onClick={push.isSubscribed ? push.unsubscribe : push.subscribe}
-                disabled={push.isLoading}
-                className="mt-3"
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-meta font-semibold text-text-primary">
+                            {t(option.labelKey)}
+                          </span>
+                          {selected ? (
+                            <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-accent-primary text-on-accent">
+                              <Icon name="check" size={12} />
+                            </span>
+                          ) : null}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </Card>
+
+              {/* ── Study Comfort Card (full width) ── */}
+              <Card
+                as="section"
+                aria-label={t("settings.comfortTitle")}
+                className="lg:col-span-2"
               >
-                {push.isLoading ? t("settings.pushLoading") : push.isSubscribed ? t("settings.pushDisable") : t("settings.pushEnable")}
-              </Button>
-            )}
+                <h2 className="font-display text-h2 font-semibold text-text-primary">
+                  {t("settings.comfortTitle")}
+                </h2>
+                <p className="mt-1 text-body text-text-secondary">{t("settings.comfortDesc")}</p>
 
-            {push.error ? <ErrorState message={push.error} className="mt-2" /> : null}
-          </div>
+                <div className="mt-4 flex flex-col gap-5">
+                  <div className="flex flex-col gap-2.5">
+                    <span className="text-meta font-medium text-text-primary">
+                      {t("settings.qcmTextSizeLabel")}
+                    </span>
+                    <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={t("settings.qcmTextSizeLabel")}>
+                      {(
+                        [
+                          { id: "sm" as PlayerTextSize, labelKey: "settings.textSizeNormal" as I18nKey },
+                          { id: "md" as PlayerTextSize, labelKey: "settings.textSizeLarge" as I18nKey },
+                          { id: "lg" as PlayerTextSize, labelKey: "settings.textSizeXLarge" as I18nKey },
+                        ]
+                      ).map((opt) => {
+                        const active = qcmTextSize === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => updateQcmTextSize(opt.id)}
+                            className={cx(
+                              "min-h-touch-target rounded-pill border px-4 text-meta font-semibold transition",
+                              active
+                                ? "border-accent-primary bg-accent-primary text-on-accent"
+                                : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                            )}
+                          >
+                            {t(opt.labelKey)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="rounded-control border border-border bg-surface-2/60 p-3.5">
+                      <span className="block text-caption font-semibold uppercase tracking-wide text-text-tertiary">
+                        {t("settings.qcmPreviewLabel")}
+                      </span>
+                      <p className={cx("mt-1.5 text-text-primary transition-all", previewTextClass)}>
+                        {t("settings.qcmPreviewSample")}
+                      </p>
+                    </div>
+                  </div>
 
-          {!preferencesLoaded ? (
-            <div className="mt-4">
-              <LoadingSkeleton className="h-8 w-48" ariaLabel={t("settings.prefsLoading")} />
-            </div>
-          ) : preferencesError ? (
-            <ErrorState message={preferencesError} onRetry={loadPreferences} className="mt-4" />
-          ) : preferences ? (
-            <div className="mt-4">
-              <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
-                <div>
-                  <p className="text-body font-medium text-text-primary">{t("settings.allNotifications")}</p>
-                  <p className="mt-0.5 text-meta text-text-secondary">{t("settings.masterDesc")}</p>
-                </div>
-                <Switch
-                  checked={masterEnabled}
-                  disabled={savingKey === "masterEnabled"}
-                  onChange={(next) => updatePreference("masterEnabled", next)}
-                  label={t("settings.allNotifications")}
-                />
-              </div>
-
-              <ul className="mt-4 flex flex-col gap-4">
-                {PREFERENCE_ROWS.map((row) => (
-                  <li key={row.key} className="flex items-center justify-between gap-4 border-t border-border pt-4">
-                    <div className={!masterEnabled ? "opacity-50" : undefined}>
-                      <p className="text-body font-medium text-text-primary">{t(row.labelKey)}</p>
-                      <p className="mt-0.5 text-meta text-text-secondary">{t(row.descriptionKey)}</p>
+                  <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
+                    <div>
+                      <p className="text-body font-medium text-text-primary">
+                        {t("settings.zenDefaultTitle")}
+                      </p>
+                      <p className="mt-0.5 text-meta text-text-secondary">
+                        {t("settings.zenDefaultDesc")}
+                      </p>
                     </div>
                     <Switch
-                      checked={preferences[row.key]}
-                      disabled={!masterEnabled || savingKey === row.key}
-                      onChange={(next) => updatePreference(row.key, next)}
-                      label={t(row.labelKey)}
+                      checked={zenDefault}
+                      onChange={updateZenDefault}
+                      label={t("settings.zenDefaultTitle")}
                     />
-                  </li>
-                ))}
-              </ul>
+                  </div>
+                </div>
+              </Card>
             </div>
-          ) : null}
-        </Card>
-      </>
-      )}
+
+            {/* ── Telegram relay (hidden completely unless deployed === true) ── */}
+            {telegram?.deployed === true ? (
+              <Card as="section" aria-label={t("tg.title")} className="mt-section-gap">
+                <h2 className="font-display text-h2 font-semibold text-text-primary">{t("tg.title")}</h2>
+                <p className="mt-1 text-body text-text-secondary">{t("tg.desc")}</p>
+
+                <div className="mt-4">
+                  <p className="text-body text-text-secondary">
+                    {telegram.linked ? t("tg.linked") : t("tg.notLinked")}
+                  </p>
+                  {telegramCode ? (
+                    <div className="mt-3 rounded-2xl border border-border bg-surface-2 p-4">
+                      <p className="text-meta font-medium text-text-primary">{t("tg.codeIssued")}</p>
+                      <p className="mt-1 text-body text-text-secondary">{t("tg.linkedCode")}</p>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <code className="min-w-0 flex-1 break-all rounded-lg bg-surface-3 px-3 py-2 font-mono text-meta text-text-primary select-all">
+                          {telegramCode}
+                        </code>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            void copyText(telegramCode, () => {
+                              setTelegramCopied(true);
+                              window.setTimeout(() => setTelegramCopied(false), 2000);
+                            })
+                          }
+                        >
+                          {telegramCopied ? t("settings.copiedShort") : t("settings.copy")}
+                        </Button>
+                      </div>
+                      {telegram.pendingCode ? (
+                        <p className="mt-2 text-meta text-text-secondary">{t("tg.codePending")}</p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <div className="mt-3 flex gap-3">
+                    {!telegram.linked ? (
+                      <Button variant="primary" onClick={linkTelegram} disabled={telegramBusy}>
+                        {t("tg.linkButton")}
+                      </Button>
+                    ) : (
+                      <Button variant="outline" onClick={unlinkTelegram} disabled={telegramBusy}>
+                        {t("tg.unlinkButton")}
+                      </Button>
+                    )}
+                  </div>
+                  {telegramActionError ? <ErrorState message={telegramActionError} className="mt-2" /> : null}
+                </div>
+              </Card>
+            ) : null}
+
+            {/* ── Notification settings (full width) ── */}
+            <div id="section-notifications" className="mt-section-gap scroll-mt-24">
+              <Card as="section" aria-label={t("settings.notifications")}>
+              <h2 className="font-display text-h2 font-semibold text-text-primary">
+                {t("settings.notifications")}
+              </h2>
+
+              <div className="mt-4">
+                <p className="text-body text-text-secondary">
+                  {push.isSupported
+                    ? push.isSubscribed
+                      ? t("settings.pushOn")
+                      : t("settings.pushOff")
+                    : t("settings.pushUnsupported")}
+                </p>
+
+                {push.isSupported && (
+                  <Button
+                    variant={push.isSubscribed ? "outline" : "primary"}
+                    onClick={push.isSubscribed ? push.unsubscribe : push.subscribe}
+                    disabled={push.isLoading}
+                    className="mt-3"
+                  >
+                    {push.isLoading
+                      ? t("settings.pushLoading")
+                      : push.isSubscribed
+                        ? t("settings.pushDisable")
+                        : t("settings.pushEnable")}
+                  </Button>
+                )}
+
+                {push.error ? <ErrorState message={push.error} className="mt-2" /> : null}
+              </div>
+
+              {!preferencesLoaded ? (
+                <div className="mt-4">
+                  <LoadingSkeleton className="h-8 w-48" ariaLabel={t("settings.prefsLoading")} />
+                </div>
+              ) : preferencesError ? (
+                <ErrorState message={preferencesError} onRetry={loadPreferences} className="mt-4" />
+              ) : preferences ? (
+                <div className="mt-4">
+                  <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
+                    <div>
+                      <p className="text-body font-medium text-text-primary">{t("settings.allNotifications")}</p>
+                      <p className="mt-0.5 text-meta text-text-secondary">{t("settings.masterDesc")}</p>
+                    </div>
+                    <Switch
+                      checked={masterEnabled}
+                      disabled={savingKey === "masterEnabled"}
+                      onChange={(next) => updatePreference("masterEnabled", next)}
+                      label={t("settings.allNotifications")}
+                    />
+                  </div>
+
+                  <ul className="mt-4 flex flex-col gap-4">
+                    {PREFERENCE_ROWS.map((row) => (
+                      <li key={row.key} className="flex items-center justify-between gap-4 border-t border-border pt-4">
+                        <div className={!masterEnabled ? "opacity-50" : undefined}>
+                          <p className="text-body font-medium text-text-primary">{t(row.labelKey)}</p>
+                          <p className="mt-0.5 text-meta text-text-secondary">{t(row.descriptionKey)}</p>
+                        </div>
+                        <Switch
+                          checked={preferences[row.key]}
+                          disabled={!masterEnabled || savingKey === row.key}
+                          onChange={(next) => updatePreference(row.key, next)}
+                          label={t(row.labelKey)}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              </Card>
+            </div>
+
+            {/* ── Privacy, Data Export & Account Deletion Card ── */}
+            <div id="section-account" className="mt-section-gap scroll-mt-24">
+              <Card as="section" aria-label={t("settings.privacyTitle")}>
+              <h2 className="font-display text-h2 font-semibold text-text-primary">
+                {t("settings.privacyTitle")}
+              </h2>
+              <p className="mt-1 text-body text-text-secondary">{t("settings.privacyDesc")}</p>
+
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
+                <div className="min-w-0 flex-1">
+                  <p className="text-body font-medium text-text-primary">{t("settings.exportTitle")}</p>
+                  <p className="mt-0.5 text-meta text-text-secondary">{t("settings.exportDesc")}</p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={exportingData}
+                  onClick={() => void handleExportData()}
+                >
+                  {exportingData ? t("settings.exporting") : t("settings.exportBtn")}
+                </Button>
+              </div>
+
+              <div className="mt-4 rounded-card border border-danger/40 bg-danger/5 p-4">
+                <p className="text-meta font-bold uppercase tracking-wide text-danger">
+                  {t("settings.dangerZone")}
+                </p>
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-4">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-body font-medium text-text-primary">{t("settings.deleteTitle")}</p>
+                    <p className="mt-0.5 text-meta text-text-secondary">{t("settings.deleteDesc")}</p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setDeleteConfirmInput("");
+                      setDeleteModalOpen(true);
+                    }}
+                    className="border-danger/60 text-danger hover:bg-danger/10"
+                  >
+                    {t("settings.deleteBtn")}
+                  </Button>
+                </div>
+              </div>
+              </Card>
+            </div>
+
+            {/* ── Sticky Unsaved Profile Changes Bar ── */}
+            {isProfileDirty ? (
+              <div
+                data-settings-dirty-bar=""
+                className="sticky bottom-4 z-30 mt-section-gap flex flex-wrap items-center justify-between gap-3 rounded-card border border-accent-primary/40 bg-surface-1/95 px-4 py-3 shadow-lg backdrop-blur"
+              >
+                <span className="text-meta font-semibold text-text-primary">
+                  {t("settings.unsavedProfile")}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={savingProfile}
+                    onClick={resetProfileDraft}
+                  >
+                    {t("settings.discardChanges")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={savingProfile}
+                    onClick={() => void saveProfile()}
+                  >
+                    {savingProfile ? t("settings.saving") : t("settings.save")}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+
+            {/* ── Delete Account Confirmation Modal ── */}
+            <Modal
+              open={deleteModalOpen}
+              onClose={() => {
+                if (!deletingAccount) setDeleteModalOpen(false);
+              }}
+              title={t("settings.deleteModalTitle")}
+              footer={
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={deletingAccount}
+                    onClick={() => setDeleteModalOpen(false)}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={!deleteReady || deletingAccount}
+                    onClick={() => void handleDeleteAccount()}
+                    className="bg-danger text-white hover:bg-danger/90"
+                  >
+                    {deletingAccount ? t("settings.deleting") : t("settings.deleteConfirmBtn")}
+                  </Button>
+                </>
+              }
+            >
+              <div className="flex flex-col gap-3">
+                <p className="text-body text-text-secondary">{t("settings.deleteModalDesc")}</p>
+                <Input
+                  id="delete-account-confirm"
+                  label={t("settings.deleteTypePrompt", { word: deleteWord })}
+                  value={deleteConfirmInput}
+                  onChange={(e) => setDeleteConfirmInput(e.target.value)}
+                  placeholder={deleteWord}
+                  autoComplete="off"
+                  className="text-[16px] sm:text-body"
+                />
+              </div>
+            </Modal>
+          </>
+        );
+      }}
     </PageShell>
   );
 }

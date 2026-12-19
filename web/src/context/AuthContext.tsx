@@ -33,6 +33,7 @@ export interface AuthUser {
   // stored before that have neither key, so every reader must normalize with ?? null.
   emailVerifiedAt: string | null;
   phoneVerifiedAt: string | null;
+  referralCode?: string | null;
   // Role names from GET /api/users/me. Login/register don't return roles, so after
   // auth we always follow up with /users/me to populate this (and on hydrate when
   // a stored session is missing it, e.g. sessions saved before roles existed).

@@ -72,6 +72,7 @@ function formatRemaining(totalSeconds: number): string {
 // resume source of truth — the backend has no active-session endpoint.
 const ACTIVE_SESSION_KEY = "hamame_active_session";
 const PLAYER_FOCUS_KEY = "hamame_player_focus";
+const PLAYER_ZEN_DEFAULT_KEY = "hamame_qcm_zen_default";
 const PLAYER_TEXT_SIZE_KEY = "hamame_player_text_size";
 const TEXT_SIZE_STEPS: readonly PlayerTextSize[] = ["sm", "md", "lg"];
 
@@ -170,7 +171,9 @@ export default function SessionQuestionPage() {
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     try {
-      if (window.localStorage.getItem(PLAYER_FOCUS_KEY) === "1") setFocusMode(true);
+      const savedFocus = window.localStorage.getItem(PLAYER_FOCUS_KEY);
+      const zenDefault = window.localStorage.getItem(PLAYER_ZEN_DEFAULT_KEY);
+      if (savedFocus === "1" || (savedFocus === null && zenDefault === "1")) setFocusMode(true);
       const savedSize = window.localStorage.getItem(PLAYER_TEXT_SIZE_KEY);
       if (savedSize === "sm" || savedSize === "md" || savedSize === "lg") setTextSize(savedSize);
     } catch {
