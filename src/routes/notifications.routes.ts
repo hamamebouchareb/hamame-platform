@@ -20,6 +20,27 @@ type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number];
 
 export const notificationCategories = NOTIFICATION_CATEGORIES;
 
+export interface UnreadByCategory {
+  social: number;
+  prix: number;
+  systeme: number;
+}
+
+async function getUnreadByCategory(userId: string): Promise<UnreadByCategory> {
+  const grouped = await prisma.notification.groupBy({
+    by: ["category"],
+    where: { userId, readAt: null },
+    _count: { _all: true },
+  });
+  const counts: UnreadByCategory = { social: 0, prix: 0, systeme: 0 };
+  for (const row of grouped) {
+    if (row.category === "social" || row.category === "prix" || row.category === "systeme") {
+      counts[row.category] = row._count._all;
+    }
+  }
+  return counts;
+}
+
 // Shared helper for product-event hooks (friend accept, activation redeem,
 // badge award, …). Best-effort: never throws, so a notification write can
 // never fail the user-facing flow that triggered it.
@@ -56,9 +77,10 @@ async function listNotifications(req: Request, res: Response, next: NextFunction
     if (category) where.category = category;
     if (unreadOnly === "true") where.readAt = null;
 
-    const [total, unreadCount, notifications] = await Promise.all([
+    const [total, unreadCount, unreadByCategory, notifications] = await Promise.all([
       prisma.notification.count({ where }),
       prisma.notification.count({ where: { userId, readAt: null } }),
+      getUnreadByCategory(userId),
       prisma.notification.findMany({
         where,
         orderBy: { createdAt: "desc" },
@@ -79,6 +101,7 @@ async function listNotifications(req: Request, res: Response, next: NextFunction
         createdAt: n.createdAt,
       })),
       unreadCount,
+      unreadByCategory,
       pagination: { page, limit, total },
     });
   } catch (err) {
@@ -88,13 +111,15 @@ async function listNotifications(req: Request, res: Response, next: NextFunction
 
 router.get("/", validateQuery(listNotificationsQuerySchema), listNotifications);
 
-// GET /api/notifications/unread-count — badge count for the header bell.
+// GET /api/notifications/unread-count — badge count + per-category unread breakdown.
 async function unreadCount(req: Request, res: Response, next: NextFunction) {
   try {
-    const unread = await prisma.notification.count({
-      where: { userId: req.auth!.userId, readAt: null },
-    });
-    res.status(200).json({ unreadCount: unread });
+    const userId = req.auth!.userId;
+    const [unread, unreadByCategory] = await Promise.all([
+      prisma.notification.count({ where: { userId, readAt: null } }),
+      getUnreadByCategory(userId),
+    ]);
+    res.status(200).json({ unreadCount: unread, unreadByCategory });
   } catch (err) {
     next(err);
   }
@@ -148,6 +173,42 @@ async function markAllRead(req: Request, res: Response, next: NextFunction) {
 }
 
 router.post("/read-all", markAllRead);
+
+// DELETE /api/notifications/read — clear all read notifications for the current user.
+// Registered BEFORE /:id so "read" is never matched as a UUID parameter.
+async function deleteReadNotifications(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await prisma.notification.deleteMany({
+      where: { userId: req.auth!.userId, readAt: { not: null } },
+    });
+    res.status(200).json({ deleted: result.count });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.delete("/read", deleteReadNotifications);
+
+// DELETE /api/notifications/:id — dismiss a single notification owned by the current user.
+async function deleteNotification(req: Request, res: Response, next: NextFunction) {
+  try {
+    const userId = req.auth!.userId;
+    const { id } = req.params as unknown as z.infer<ReturnType<typeof uuidParam>>;
+    const existing = await prisma.notification.findFirst({
+      where: { id, userId },
+      select: { id: true },
+    });
+    if (!existing) {
+      throw new ApiError(404, "NOTIFICATION_NOT_FOUND", "No notification exists with this id.");
+    }
+    await prisma.notification.delete({ where: { id } });
+    res.status(200).json({ deleted: true });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.delete("/:id", validateParams(uuidParam("id")), deleteNotification);
 
 export default router;
 
