@@ -9,6 +9,9 @@ import { prisma } from "./prisma";
 
 export const MIN_DAILY_GOAL_MINUTES = 5;
 export const MAX_DAILY_GOAL_MINUTES = 300;
+export const MAX_UNTIMED_SESSION_SECONDS = 90 * 60;
+export const IN_PROGRESS_SECONDS_PER_ATTEMPT = 45;
+export const MAX_IN_PROGRESS_SECONDS_PER_DAY = 60 * 60;
 
 // Mirrors the DB default on streaks.daily_goal_minutes (see migration
 // 20260101000011_add_daily_goal_minutes). Used when a user has no Streak row yet, so
@@ -61,9 +64,17 @@ export interface DailyGoalProgress {
   sessionsWithoutTimeLimit: number;
 }
 
+export interface DailyGoalSessionInput {
+  startedAt: Date;
+  completedAt: Date | null;
+  timeLimitSeconds: number | null;
+  answeredCount?: number;
+}
+
 export function computeDailyGoalProgress(
   dailyGoalMinutes: number,
-  sessions: { startedAt: Date; completedAt: Date | null; timeLimitSeconds: number | null }[]
+  sessions: DailyGoalSessionInput[],
+  inProgressAttemptsToday = 0
 ): DailyGoalProgress {
   let totalSeconds = 0;
   let sessionsWithoutTimeLimit = 0;
@@ -79,11 +90,24 @@ export function computeDailyGoalProgress(
 
     if (session.timeLimitSeconds === null) {
       sessionsWithoutTimeLimit += 1;
-      totalSeconds += rawSeconds;
+      const untimedCap =
+        session.answeredCount !== undefined
+          ? Math.min(MAX_UNTIMED_SESSION_SECONDS, Math.max(120, session.answeredCount * 90))
+          : MAX_UNTIMED_SESSION_SECONDS;
+      totalSeconds += Math.min(rawSeconds, untimedCap);
     } else {
       totalSeconds += Math.min(rawSeconds, session.timeLimitSeconds);
     }
   }
+
+  // Count in-progress study today (answers submitted in uncompleted sessions) so
+  // students don't stay stuck at 0 min until clicking "Terminer".
+  const safeInProgressAttempts = Math.max(0, Math.floor(inProgressAttemptsToday));
+  const inProgressSeconds = Math.min(
+    MAX_IN_PROGRESS_SECONDS_PER_DAY,
+    safeInProgressAttempts * IN_PROGRESS_SECONDS_PER_ATTEMPT
+  );
+  totalSeconds += inProgressSeconds;
 
   // Rounded once at the end rather than per session, and goalMet is compared against
   // the same rounded number that gets rendered — otherwise the UI could show "20/20"
@@ -99,17 +123,9 @@ export function computeDailyGoalProgress(
   };
 }
 
-// Sums today's completed sessions, clamping each session's contribution to its own
-// declared time limit.
-//
-// Why clamp: startedAt is stamped at session *creation*, not at first answer, so a
-// session left open in a background tab for three hours and then submitted would
-// otherwise book three hours of "study". Clamping to timeLimitSeconds bounds each
-// session by the limit the student actually agreed to.
-//
-// Sessions with a null timeLimitSeconds (e.g. untimed practice mode) have no bound
-// to clamp to, so they fall back to the raw elapsed duration and remain inflatable
-// by an idle tab. That gap is tracked via sessionsWithoutTimeLimit.
+// Sums today's completed sessions (clamping timed sessions to their declared time limit
+// and capping untimed sessions to prevent idle-tab inflation), plus a conservative
+// estimate for in-progress attempts answered today in uncompleted sessions.
 export async function getDailyGoalProgress(
   userId: string,
   existingStreak?: { dailyGoalMinutes: number } | null
@@ -122,10 +138,40 @@ export async function getDailyGoalProgress(
 
   // Attributed by completedAt, not startedAt: a session counts toward the day it was
   // finished, which is the same day that extends the streak.
-  const sessions = await prisma.studySession.findMany({
-    where: { userId, completedAt: { gte: dayStart, lt: dayEnd } },
-    select: { startedAt: true, completedAt: true, timeLimitSeconds: true },
-  });
+  const [sessions, inProgressAttemptsToday] = await Promise.all([
+    prisma.studySession.findMany({
+      where: { userId, completedAt: { gte: dayStart, lt: dayEnd } },
+      select: {
+        startedAt: true,
+        completedAt: true,
+        timeLimitSeconds: true,
+        _count: {
+          select: {
+            sessionQuestions: {
+              where: { attempts: { some: {} } },
+            },
+          },
+        },
+      },
+    }),
+    prisma.attempt.count({
+      where: {
+        answeredAt: { gte: dayStart, lt: dayEnd },
+        sessionQuestion: {
+          session: { userId, completedAt: null },
+        },
+      },
+    }),
+  ]);
 
-  return computeDailyGoalProgress(dailyGoalMinutes, sessions);
+  return computeDailyGoalProgress(
+    dailyGoalMinutes,
+    sessions.map((s) => ({
+      startedAt: s.startedAt,
+      completedAt: s.completedAt,
+      timeLimitSeconds: s.timeLimitSeconds,
+      answeredCount: s._count.sessionQuestions,
+    })),
+    inProgressAttemptsToday
+  );
 }

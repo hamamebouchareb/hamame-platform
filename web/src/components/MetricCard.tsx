@@ -22,6 +22,8 @@ export interface MetricCardProps {
   value?: ReactNode;
   /** Small text below the label (e.g. time period). */
   subtitle?: ReactNode;
+  /** Optional small accent icon displayed in the top-right corner of the card. */
+  icon?: ReactNode;
   /** Show a skeleton block instead of the value while data loads. */
   loading?: boolean;
   /** When set, renders an inline error with a retry button. */
@@ -44,7 +46,7 @@ const toneText: Record<MetricTone, string> = {
   danger: "text-danger",
 };
 
-export function MetricCard({ label, value, subtitle, loading, error, onRetry, tone = "neutral", className }: MetricCardProps) {
+export function MetricCard({ label, value, subtitle, icon, loading, error, onRetry, tone = "neutral", className }: MetricCardProps) {
   const { t } = useLanguage();
   return (
     <article className={cx("rounded-card border border-border bg-surface-1 p-card-padding shadow-card", className)}>
@@ -65,7 +67,10 @@ export function MetricCard({ label, value, subtitle, loading, error, onRetry, to
         </div>
       ) : (
         <>
-          <p className={cx("font-display text-display font-bold leading-tight", toneText[tone])}>{value}</p>
+          <div className="flex items-start justify-between gap-2">
+            <p className={cx("font-display text-display font-bold leading-tight", toneText[tone])}>{value}</p>
+            {icon ? <span className="shrink-0">{icon}</span> : null}
+          </div>
           <p className="mt-1 text-meta font-medium text-text-secondary">{label}</p>
           {subtitle ? <p className="mt-0.5 text-caption text-text-tertiary">{subtitle}</p> : null}
         </>

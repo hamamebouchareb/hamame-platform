@@ -8,6 +8,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, readinessLabel, type I18nKey, type UiLanguage } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
+import { apiFetch, ApiError } from "@/lib/api";
 import { isAllPacksFree } from "@/lib/pack-free-mode";
 import { cx } from "@/lib/cx";
 import {
@@ -23,6 +24,7 @@ import {
   ResumeBar,
   VerifyEmailBanner,
   WeeklyActivity,
+  useToast,
 } from "@/components";
 import type { IconName } from "@/components/Icon";
 import type {
@@ -105,6 +107,7 @@ const STUDY_ACTIONS: readonly QuickAction[] = [
 // Interrupted-session marker written by /sessions/[id] (see that page's persistence
 // effect). localStorage is deliberate — the backend has no active-session endpoint.
 const ACTIVE_SESSION_KEY = "hamame_active_session";
+const DAILY_GOAL_PRESETS = [15, 20, 30, 45, 60, 90] as const;
 
 interface ActiveSession {
   id: string;
@@ -170,6 +173,7 @@ export default function DashboardPage() {
   const { logout } = useAuth();
   const { user, isHydrated } = useRequireAuth();
   const { lang, t } = useLanguage();
+  const toast = useToast();
   const canFetch = isHydrated && !!user;
 
   const progress = useApiResource<ProgressSummary>(canFetch ? "/progress/me" : null);
@@ -186,6 +190,8 @@ export default function DashboardPage() {
 
   const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
   const [showActivationToggle, setShowActivationToggle] = useState(false);
+  const [editingGoal, setEditingGoal] = useState(false);
+  const [savingGoal, setSavingGoal] = useState(false);
 
   // Sync-with-external-system read: localStorage is unavailable during SSR, so the
   // resume marker can only be picked up once the client hydrates.
@@ -222,6 +228,25 @@ export default function DashboardPage() {
   function handleLogout() {
     logout();
     router.push("/login");
+  }
+
+  async function handleSaveDailyGoal(minutes: number) {
+    if (savingGoal) return;
+    setSavingGoal(true);
+    try {
+      await apiFetch("/streaks/goal", {
+        method: "PUT",
+        body: JSON.stringify({ dailyGoalMinutes: minutes }),
+      });
+      setEditingGoal(false);
+      progress.refetch();
+      toast.success({ title: t("dashboard.dailyGoalSaved", { minutes }) });
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : t("dashboard.dailyGoalSaveError");
+      toast.error({ title: msg });
+    } finally {
+      setSavingGoal(false);
+    }
   }
 
   const isStaff = Boolean(user?.roles.some((role) => role === "admin" || role === "super_admin"));
@@ -411,6 +436,11 @@ export default function DashboardPage() {
                 subtitle={t("suivi.streakRecord", {
                   days: progress.data?.streak.longestStreakDays ?? 0,
                 })}
+                icon={
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-control bg-accent-primary/12 text-accent-primary">
+                    <Icon name="flame" size={16} />
+                  </span>
+                }
                 loading={progress.isLoading}
                 error={progress.error ? t("dashboard.streakError") : null}
                 onRetry={progress.refetch}
@@ -429,6 +459,11 @@ export default function DashboardPage() {
                     : "dashboard.sessionsCompletedMany",
                   { count: totalSessions }
                 )}
+                icon={
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-control bg-accent-suivi/12 text-accent-suivi">
+                    <Icon name="progress" size={16} />
+                  </span>
+                }
                 loading={progress.isLoading}
                 error={progress.error ? t("dashboard.accuracyError") : null}
                 onRetry={progress.refetch}
@@ -458,7 +493,7 @@ export default function DashboardPage() {
                   </div>
                 ) : (
                   <>
-                    <div className="flex items-baseline justify-between gap-2">
+                    <div className="flex items-start justify-between gap-2">
                       <p
                         className={cx(
                           "font-display text-kpi font-bold leading-tight tabular-nums",
@@ -467,24 +502,82 @@ export default function DashboardPage() {
                       >
                         {dailyGoal ? `${dailyGoal.minutesStudiedToday}` : "0"}
                         <span className="ml-1 text-meta font-medium text-text-tertiary">
-                          / {dailyGoal?.dailyGoalMinutes ?? 30} min
+                          / {dailyGoal?.dailyGoalMinutes ?? 20} min
                         </span>
                       </p>
-                      {dailyGoal?.goalMet ? (
-                        <span className="shrink-0 rounded-pill border border-success/50 bg-success/15 px-2 py-0.5 text-[11px] font-bold text-success">
-                          {t("dashboard.dailyGoalReached")}
-                        </span>
-                      ) : null}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {dailyGoal?.goalMet ? (
+                          <span className="rounded-pill border border-success/50 bg-success/15 px-2 py-0.5 text-[11px] font-bold text-success">
+                            {t("dashboard.dailyGoalReached")}
+                          </span>
+                        ) : null}
+                        <button
+                          type="button"
+                          aria-label={t("dashboard.dailyGoalEdit")}
+                          aria-expanded={editingGoal}
+                          onClick={() => setEditingGoal((prev) => !prev)}
+                          title={t("dashboard.dailyGoalEdit")}
+                          className={cx(
+                            "inline-flex h-8 w-8 items-center justify-center rounded-control border transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                            editingGoal
+                              ? "border-accent-primary/50 bg-accent-primary/15 text-accent-primary"
+                              : "border-transparent bg-surface-2 text-text-secondary hover:border-border hover:text-text-primary"
+                          )}
+                        >
+                          <Icon name="edit" size={14} />
+                        </button>
+                      </div>
                     </div>
-                    <p className="mt-1 text-meta font-medium text-text-secondary">
-                      {t("dashboard.dailyGoalLabel")}
-                    </p>
-                    <ProgressBar
-                      className="mt-2"
-                      value={dailyGoalPct}
-                      label={t("dashboard.dailyGoalLabel")}
-                      tone={dailyGoal?.goalMet ? "success" : "primary"}
-                    />
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <span
+                        className={cx(
+                          "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-control",
+                          dailyGoal?.goalMet
+                            ? "bg-success/15 text-success"
+                            : "bg-accent-primary/12 text-accent-primary"
+                        )}
+                      >
+                        <Icon name="target" size={12} />
+                      </span>
+                      <p className="text-meta font-medium text-text-secondary">
+                        {t("dashboard.dailyGoalLabel")}
+                      </p>
+                    </div>
+                    {editingGoal ? (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5" role="group" aria-label={t("dashboard.dailyGoalEdit")}>
+                        {DAILY_GOAL_PRESETS.map((minutes) => {
+                          const isCurrent = (dailyGoal?.dailyGoalMinutes ?? 20) === minutes;
+                          return (
+                            <button
+                              key={minutes}
+                              type="button"
+                              disabled={savingGoal}
+                              onClick={() => void handleSaveDailyGoal(minutes)}
+                              className={cx(
+                                "inline-flex h-7 items-center justify-center rounded-pill border px-2.5 text-caption font-semibold tabular-nums transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60",
+                                isCurrent
+                                  ? "border-accent-primary bg-accent-primary text-on-accent"
+                                  : "border-border bg-surface-2 text-text-secondary hover:border-border-strong hover:text-text-primary"
+                              )}
+                            >
+                              {minutes} min
+                            </button>
+                          );
+                        })}
+                        {savingGoal ? (
+                          <span className="text-caption text-text-tertiary">
+                            {t("dashboard.dailyGoalSaving")}
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <ProgressBar
+                        className="mt-2"
+                        value={dailyGoalPct}
+                        label={t("dashboard.dailyGoalLabel")}
+                        tone={dailyGoal?.goalMet ? "success" : "primary"}
+                      />
+                    )}
                   </>
                 )}
               </article>

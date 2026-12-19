@@ -9,6 +9,7 @@ import type { I18nKey } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
+import { cx } from "@/lib/cx";
 import { emitFriendsChanged } from "@/lib/sync-events";
 import {
   AppHeader,
@@ -338,24 +339,35 @@ export default function ProfilePage() {
     <>
       <AppHeader user={user} onLogout={handleLogout} />
 
-      <main className="mx-auto w-full max-w-4xl flex-1 px-card-padding py-section-gap">
-        {/* Hero card: cover band + overlapping avatar + identity + mastery tier + headline KPIs */}
+      <main className="mx-auto w-full max-w-4xl flex-1 overflow-x-clip px-card-padding py-section-gap pb-24 md:pb-section-gap">
+        {/* Hero card: Digital Medical Student Card */}
         <section
           aria-label={t("profile.aria")}
           className="overflow-hidden rounded-card-lg border border-border bg-surface-1 shadow-card"
         >
           <div
             aria-hidden
-            className="h-28"
+            className="relative h-32 overflow-hidden"
             style={{
               backgroundImage: avatarBannerGradient(user.profilePhotoUrl),
             }}
-          />
+          >
+            {/* Subtle geometric dot overlay */}
+            <div
+              className="absolute inset-0 opacity-60"
+              style={{
+                backgroundImage:
+                  "radial-gradient(rgba(255, 255, 255, 0.28) 1px, transparent 1px)",
+                backgroundSize: "16px 16px",
+              }}
+            />
+            <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/20 to-transparent" />
+          </div>
           <div className="space-y-5 p-card-padding">
             {/* Top row: overlapping avatar + identity + action buttons */}
             <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-end sm:justify-between">
               <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-end">
-                <div className="-mt-16 shrink-0">
+                <div className="relative -mt-16 shrink-0">
                   <UserAvatar
                     name={user.fullName}
                     seed={user.id}
@@ -363,6 +375,15 @@ export default function ProfilePage() {
                     size={88}
                     className="shadow-md ring-4 ring-surface-1"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setAvatarOpen(true)}
+                    aria-label={t("avatar.editButton")}
+                    title={t("avatar.editButton")}
+                    className="absolute -bottom-0.5 -right-0.5 inline-flex h-8 w-8 items-center justify-center rounded-full border-2 border-surface-1 bg-accent-primary text-on-accent shadow-card transition hover:brightness-110 active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  >
+                    <Icon name="camera" size={14} />
+                  </button>
                 </div>
                 <div className="min-w-0 text-center sm:text-left">
                   <h1 className="font-display text-h2 font-bold text-text-primary sm:text-h1">
@@ -396,9 +417,6 @@ export default function ProfilePage() {
               </div>
 
               <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 sm:justify-end">
-                <Button type="button" variant="outline" size="sm" onClick={() => setAvatarOpen(true)}>
-                  {t("avatar.editButton")}
-                </Button>
                 <ButtonLink href="/settings" variant="outline" size="sm">
                   {t("profile.editProfile")}
                 </ButtonLink>
@@ -410,7 +428,7 @@ export default function ProfilePage() {
             </div>
 
             {/* Study Level / Mastery Tier Strip */}
-            <div className="rounded-panel border border-border bg-surface-2/60 px-4 py-3">
+            <div className="rounded-panel border border-border bg-surface-2/60 px-4 py-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="rounded-pill bg-accent-primary px-2.5 py-0.5 text-caption font-bold text-on-accent">
@@ -429,8 +447,55 @@ export default function ProfilePage() {
                     : t("profile.maxTierReached")}
                 </span>
               </div>
+
+              {/* 5-step milestone bar */}
+              <div className="mt-3 flex items-center justify-between gap-1" aria-hidden>
+                {MASTERY_TIERS.map((step, index) => {
+                  const isCompleted = step.level < tier.current.level;
+                  const isActive = step.level === tier.current.level;
+                  return (
+                    <div key={step.level} className="flex flex-1 items-center last:flex-none">
+                      <div className="flex flex-col items-center gap-1">
+                        <span
+                          className={cx(
+                            "inline-flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold transition",
+                            isCompleted
+                              ? "bg-accent-primary text-on-accent"
+                              : isActive
+                                ? "bg-accent-primary text-on-accent ring-4 ring-accent-primary/20"
+                                : "border border-border-strong bg-surface-1 text-text-tertiary"
+                          )}
+                        >
+                          {isCompleted ? <Icon name="check" size={11} strokeWidth={2.5} /> : step.level}
+                        </span>
+                        <span
+                          className={cx(
+                            "whitespace-nowrap text-[11px] leading-none tabular-nums",
+                            isActive
+                              ? "font-semibold text-accent-primary"
+                              : isCompleted
+                                ? "font-medium text-text-secondary"
+                                : "text-text-tertiary"
+                          )}
+                        >
+                          {t("profile.tierLevelShort", { level: step.level })}
+                        </span>
+                      </div>
+                      {index < MASTERY_TIERS.length - 1 ? (
+                        <div
+                          className={cx(
+                            "mx-1.5 mb-4 h-0.5 flex-1 rounded-pill transition-colors",
+                            step.level < tier.current.level ? "bg-accent-primary" : "bg-border"
+                          )}
+                        />
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+
               <ProgressBar
-                className="mt-2"
+                className="mt-2.5"
                 value={tier.pct}
                 label={t("profile.tierProgressAria")}
                 tone={tier.next ? "primary" : "success"}
@@ -533,7 +598,7 @@ export default function ProfilePage() {
                   onChange={(e) => setFriendSearch(e.target.value)}
                   placeholder={t("profile.searchFriendPh")}
                   aria-label={t("profile.searchFriend")}
-                  className="h-10 w-full rounded-control border border-border bg-surface-2 px-3 pr-8 text-body text-text-primary placeholder:text-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  className="h-10 w-full rounded-control border border-border bg-surface-2 px-3 pr-8 text-[16px] text-text-primary placeholder:text-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:text-body"
                 />
                 <svg
                   viewBox="0 0 20 20"
@@ -630,7 +695,7 @@ export default function ProfilePage() {
                 onChange={(e) => setUserQuery(e.target.value)}
                 placeholder={t("profile.findPlaceholder")}
                 aria-label={t("profile.findAria")}
-                className="h-11 min-w-0 flex-1 rounded-control border border-border bg-surface-2 px-3 text-body text-text-primary placeholder:text-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                className="h-11 min-w-0 flex-1 rounded-control border border-border bg-surface-2 px-3 text-[16px] text-text-primary placeholder:text-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:text-body"
               />
               <button
                 type="submit"

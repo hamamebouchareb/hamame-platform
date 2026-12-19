@@ -53,6 +53,7 @@ export async function buildProgressSummary(userId: string) {
     recentSessions,
     recentProgress,
     todaySessions,
+    inProgressAttemptsToday,
   ] = await Promise.all([
     prisma.streak.findUnique({ where: { userId } }),
     prisma.studySession.aggregate({
@@ -85,7 +86,26 @@ export async function buildProgressSummary(userId: string) {
     }),
     prisma.studySession.findMany({
       where: { userId, completedAt: { gte: dayStart, lt: dayEnd } },
-      select: { startedAt: true, completedAt: true, timeLimitSeconds: true },
+      select: {
+        startedAt: true,
+        completedAt: true,
+        timeLimitSeconds: true,
+        _count: {
+          select: {
+            sessionQuestions: {
+              where: { attempts: { some: {} } },
+            },
+          },
+        },
+      },
+    }),
+    prisma.attempt.count({
+      where: {
+        answeredAt: { gte: dayStart, lt: dayEnd },
+        sessionQuestion: {
+          session: { userId, completedAt: null },
+        },
+      },
     }),
   ]);
 
@@ -98,7 +118,13 @@ export async function buildProgressSummary(userId: string) {
 
   const dailyGoal = computeDailyGoalProgress(
     streak?.dailyGoalMinutes ?? DEFAULT_DAILY_GOAL_MINUTES,
-    todaySessions
+    todaySessions.map((s) => ({
+      startedAt: s.startedAt,
+      completedAt: s.completedAt,
+      timeLimitSeconds: s.timeLimitSeconds,
+      answeredCount: s._count.sessionQuestions,
+    })),
+    inProgressAttemptsToday
   );
 
   const averageScore = toNumberOrNull(sessionStats._avg.score);
