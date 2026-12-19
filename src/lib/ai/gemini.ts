@@ -1,45 +1,38 @@
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
 
-// Gemini provider layer — the free-tier-only model gate for the AI Study Assistant.
+// AI provider layer — free-tier-only model gate for the AI Study Assistant.
 //
-// Provider selection decision (approved): study-chat AND the new explain-answer feature
-// run on Google's official @google/genai SDK with GEMINI_API_KEY. The other AI features
-// (contextual hints, mcq-explanation backfill) stay on Anthropic — they are NOT part of
-// this decision and were not touched.
+// Primary provider: Google's official @google/genai SDK (GEMINI_API_KEY) with
+// verified free-tier models (gemini-3.5-flash -> gemini-3.5-flash-lite).
 //
-// FREE-ONLY GUARANTEE, as evidenced 2026-10-24:
-//   - Google pricing docs (ai.google.dev/gemini-api/docs/pricing, Oct 2026): the Free
-//     Tier is "Free of charge" for text models, tied to an ACTIVE PROJECT WITH NO
-//     BILLING ACCOUNT. Free-tier text allowance applies to Flash / Flash-Lite models.
-//   - Live probes on the configured key: models/gemini-3.5-flash and
-//     models/gemini-3.5-flash-lite both accepted generateContent (HTTP 200);
-//     gemini-4-argon returned 429 RESOURCE_EXHAUSTED ("check plan and billing") and
-//     gemini-2.5-* models return 404 (no longer available to new keys).
-// There is NO code path that silently upgrades the model, enables billing, or falls
-// back to a different provider — and the free-only policy is ENFORCED IN CODE (see
-// FREE_TIER_MODELS below), not left to an operational promise. An unset GEMINI_MODEL
-// uses the verified default; a configured value outside the verified free-tier set
-// fails loud at call time as CONFIGURATION before any provider call. No charge can be
-// incurred by architecture: the key holder must never attach a billing account to the
-// key's project (manual step, owned by the operator — see .env.example).
+// Optional zero-dependency (fetch-based) OpenAI-compatible free-tier fallback chain
+// invoked ONLY when all Gemini attempts fail with QUOTA_EXHAUSTED, PROVIDER_UNAVAILABLE,
+// or TIMEOUT (or when Gemini is unconfigured while a fallback provider is configured),
+// and NEVER when the test stub (`injectedJsonGenerator`) is active:
+//   1. Cloudflare Workers AI (CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_AI_API_TOKEN)
+//   2. Groq (GROQ_API_KEY)
 
-// Default chosen from the live probe set above: gemini-3.5-flash responded 200 on the
-// free key while the older 2.5 generation is 404-closed for new keys.
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash";
 export const FAST_FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite";
 
-// FREE-TIER ALLOWLIST — the zero-cost guarantee is enforced HERE, not by an
-// operational promise: only model ids verified live 2026-10-24 to answer
-// generateContent (HTTP 200) on a billing-free API key are accepted, and any other
-// configured value fails loud as CONFIGURATION before any provider call. Adding a
-// model to this set REQUIRES a fresh externally-verifiable probe on a key with no
-// billing account attached (evidence recorded in docs/verification/, 2026-10-24).
 const FREE_TIER_MODELS = new Set(["gemini-3.5-flash", "gemini-3.5-flash-lite"]);
-
-// Defensive second layer: the value also lands in a URL path we build, so anything
-// outside the model-id alphabet is rejected instead of passed through.
 const GEMINI_MODEL_PATTERN = /^[A-Za-z0-9._-]+$/;
+
+export const DEFAULT_CLOUDFLARE_MODEL = "@cf/qwen/qwen3-30b-a3b-fp8";
+const CLOUDFLARE_FREE_TIER_MODELS = new Set([DEFAULT_CLOUDFLARE_MODEL]);
+
+export const GROQ_FREE_TIER_MODELS = [
+  "openai/gpt-oss-120b",
+  "qwen/qwen3.8-27b",
+  "openai/gpt-oss-20b",
+] as const;
+
+const FALLBACK_TRIGGER_KINDS = new Set<GeminiFailureKind>([
+  "TIMEOUT",
+  "PROVIDER_UNAVAILABLE",
+  "QUOTA_EXHAUSTED",
+]);
 
 export function getGeminiModel(): string {
   const raw = process.env.GEMINI_MODEL?.trim();
@@ -48,6 +41,18 @@ export function getGeminiModel(): string {
     throw new GeminiError(
       "CONFIGURATION",
       `GEMINI_MODEL "${model}" is not a verified free-tier model (allowed: ${[...FREE_TIER_MODELS].join(", ")}). Verify it against a billing-free key first, then extend FREE_TIER_MODELS in src/lib/ai/gemini.ts.`
+    );
+  }
+  return model;
+}
+
+function getCloudflareModel(): string {
+  const raw = process.env.CLOUDFLARE_AI_MODEL?.trim();
+  const model = raw && raw.length > 0 ? raw : DEFAULT_CLOUDFLARE_MODEL;
+  if (!CLOUDFLARE_FREE_TIER_MODELS.has(model)) {
+    throw new GeminiError(
+      "CONFIGURATION",
+      `CLOUDFLARE_AI_MODEL "${model}" is not in the verified free-tier allowlist.`
     );
   }
   return model;
@@ -78,6 +83,21 @@ export function isGeminiConfigured(): boolean {
   return typeof key === "string" && key.trim().length > 0;
 }
 
+export function isCloudflareAiConfigured(): boolean {
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+  const token = process.env.CLOUDFLARE_AI_API_TOKEN?.trim();
+  return Boolean(accountId && token);
+}
+
+export function isGroqConfigured(): boolean {
+  const key = process.env.GROQ_API_KEY;
+  return typeof key === "string" && key.trim().length > 0;
+}
+
+export function isAnyAiProviderConfigured(): boolean {
+  return isGeminiConfigured() || isCloudflareAiConfigured() || isGroqConfigured();
+}
+
 export type GeminiFailureKind =
   | "NOT_CONFIGURED"
   | "CONFIGURATION"
@@ -100,18 +120,16 @@ export class GeminiError extends Error {
   }
 }
 
-// Scrubs anything that could be an API key out of provider error text BEFORE the text
-// can reach a log line. Google keys observed in the wild: "AIza…" and "AQ.…".
-const KEY_LIKE_PATTERN = /(AIza[0-9A-Za-z_-]{10,}|AQ\.[0-9A-Za-z_-]{10,})/g;
+// Scrubs API keys (Google AIza/AQ., Groq gsk_, and Bearer tokens) before any log line.
+const KEY_LIKE_PATTERN = /(AIza[0-9A-Za-z_-]{10,}|AQ\.[0-9A-Za-z_-]{10,}|gsk_[0-9A-Za-z_-]{10,})/g;
+const BEARER_TOKEN_PATTERN = /(Bearer\s+)[0-9A-Za-z._~+/-]{10,}=*/gi;
 
 export function redactKeyLike(text: string): string {
-  return text.replace(KEY_LIKE_PATTERN, "[redacted]");
+  return text
+    .replace(KEY_LIKE_PATTERN, "[redacted]")
+    .replace(BEARER_TOKEN_PATTERN, "$1[redacted]");
 }
 
-// Maps a thrown SDK/provider error onto our failure kinds. Order matters: the HTTP
-// status and the resource/quota keywords are checked before generic status-class
-// fallbacks. The message never contains the key — redactKeyLike is applied anyway so
-// a future SDK change cannot leak it into our logs.
 export function classifyGeminiError(err: unknown): GeminiFailureKind {
   const raw = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
   const message = redactKeyLike(raw);
@@ -167,10 +185,7 @@ export interface GeminiJsonResult {
 
 export type GeminiJsonGenerator = (request: GeminiJsonRequest) => Promise<GeminiJsonResult>;
 
-// Test-only injection seam. The stub may NEVER activate silently: it requires
-// HAMAME_AI_TEST_STUB=1 (set by verify scripts / the test runner) and refuses to arm
-// when NODE_ENV is production. Without the seam the real path is taken — there is no
-// silent fallback to a fake, and equally no silent fallback to a paid provider.
+// Test-only injection seam. Requires HAMAME_AI_TEST_STUB=1 and refuses in production.
 let injectedJsonGenerator: GeminiJsonGenerator | null = null;
 
 export function injectGeminiJsonForTests(generator: GeminiJsonGenerator | null): void {
@@ -178,15 +193,13 @@ export function injectGeminiJsonForTests(generator: GeminiJsonGenerator | null):
     throw new Error("Gemini test injection is forbidden when NODE_ENV is production.");
   }
   if (generator !== null && process.env.HAMAME_AI_TEST_STUB !== "1") {
-    throw new Error('Gemini test injection requires HAMAME_AI_TEST_STUB=1.');
+    throw new Error("Gemini test injection requires HAMAME_AI_TEST_STUB=1.");
   }
   injectedJsonGenerator = generator;
 }
 
 let client: GoogleGenAI | null = null;
 
-// Key is read lazily (lint on call, like ./anthropic.ts): boot never crashes when the
-// optional key is absent — every caller first checks isGeminiConfigured().
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
@@ -198,8 +211,9 @@ function getGeminiClient(): GoogleGenAI {
   return client;
 }
 
-// The SDK's response text; typed defensively because usage/candidates reports vary.
-function usageFrom(response: { usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } }): GeminiUsage {
+function usageFrom(response: {
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+}): GeminiUsage {
   const usage = response.usageMetadata ?? {};
   return {
     inputTokens: usage.promptTokenCount ?? 0,
@@ -209,7 +223,8 @@ function usageFrom(response: { usageMetadata?: { promptTokenCount?: number; cand
 
 /**
  * Runs a Gemini call using the configured model, retrying once on `FAST_FALLBACK_GEMINI_MODEL`
- * when `GEMINI_MODEL` is unset and the default model times out.
+ * when `GEMINI_MODEL` is unset and the default model fails with TIMEOUT, PROVIDER_UNAVAILABLE,
+ * or QUOTA_EXHAUSTED.
  */
 export async function withGeminiTimeoutFallback<T>(run: (model: string) => Promise<T>): Promise<T> {
   const model = getGeminiModel();
@@ -217,83 +232,299 @@ export async function withGeminiTimeoutFallback<T>(run: (model: string) => Promi
   try {
     return await run(model);
   } catch (err) {
-    if (canFallback && err instanceof GeminiError && err.kind === "TIMEOUT") {
+    if (canFallback && err instanceof GeminiError && FALLBACK_TRIGGER_KINDS.has(err.kind)) {
       return await run(FAST_FALLBACK_GEMINI_MODEL);
     }
     throw err;
   }
 }
 
-// One plain-text completion (chat turns). Roles map to the SDK's names: our
-// "assistant" history entries become the SDK's "model" role.
+interface OpenAiChatMessage {
+  role: "system" | "user" | "assistant";
+  content: string;
+}
+
+interface OpenAiChatResponse {
+  choices?: Array<{ message?: { content?: string | null } }>;
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
+}
+
+async function callOpenAiCompatible(args: {
+  providerLabel: string;
+  url: string;
+  apiKey: string;
+  model: string;
+  messages: OpenAiChatMessage[];
+  temperature: number;
+  maxTokens: number;
+  timeoutMs: number;
+  jsonMode: boolean;
+}): Promise<{ text: string; usage: GeminiUsage; model: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), args.timeoutMs);
+  try {
+    const body: Record<string, unknown> = {
+      model: args.model,
+      messages: args.messages,
+      temperature: args.temperature,
+      max_tokens: args.maxTokens,
+    };
+    if (args.jsonMode) {
+      body.response_format = { type: "json_object" };
+    }
+
+    const res = await fetch(args.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${args.apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const errText = redactKeyLike((await res.text().catch(() => "")).slice(0, 400));
+      const kind = classifyGeminiError(new Error(`[${res.status}] ${args.providerLabel}: ${errText}`));
+      throw new GeminiError(kind, `[${res.status}] ${args.providerLabel} error`);
+    }
+
+    const payload = (await res.json()) as OpenAiChatResponse;
+    const text = (payload.choices?.[0]?.message?.content ?? "").trim();
+    if (!text) {
+      throw new GeminiError("EMPTY_RESPONSE", `${args.providerLabel} returned an empty response.`);
+    }
+    return {
+      text,
+      usage: {
+        inputTokens: payload.usage?.prompt_tokens ?? 0,
+        outputTokens: payload.usage?.completion_tokens ?? 0,
+      },
+      model: `${args.providerLabel}:${args.model}`,
+    };
+  } catch (err) {
+    if (err instanceof GeminiError) throw err;
+    const kind = classifyGeminiError(err);
+    throw new GeminiError(kind, redactKeyLike(err instanceof Error ? err.message : String(err)));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runOpenAiFallbackChain(args: {
+  messages: OpenAiChatMessage[];
+  temperature: number;
+  maxTokens: number;
+  timeoutMs: number;
+  jsonMode: boolean;
+}): Promise<{ text: string; usage: GeminiUsage; model: string } | null> {
+  let lastError: GeminiError | null = null;
+
+  // 1. Cloudflare Workers AI
+  if (isCloudflareAiConfigured()) {
+    const accountId = process.env.CLOUDFLARE_ACCOUNT_ID!.trim();
+    const token = process.env.CLOUDFLARE_AI_API_TOKEN!.trim();
+    const cfModel = getCloudflareModel();
+    try {
+      return await callOpenAiCompatible({
+        providerLabel: "cloudflare",
+        url: `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1/chat/completions`,
+        apiKey: token,
+        model: cfModel,
+        messages: args.messages,
+        temperature: args.temperature,
+        maxTokens: args.maxTokens,
+        timeoutMs: args.timeoutMs,
+        jsonMode: args.jsonMode,
+      });
+    } catch (err) {
+      lastError = err instanceof GeminiError ? err : new GeminiError("PROVIDER_ERROR", redactKeyLike(String(err)));
+      console.warn(`[ai:fallback] Cloudflare Workers AI failed (${lastError.kind}), trying next provider.`);
+    }
+  }
+
+  // 2. Groq (free-tier allowlist tried in order)
+  if (isGroqConfigured()) {
+    const groqKey = process.env.GROQ_API_KEY!.trim();
+    for (const groqModel of GROQ_FREE_TIER_MODELS) {
+      try {
+        return await callOpenAiCompatible({
+          providerLabel: "groq",
+          url: "https://api.groq.com/openai/v1/chat/completions",
+          apiKey: groqKey,
+          model: groqModel,
+          messages: args.messages,
+          temperature: args.temperature,
+          maxTokens: args.maxTokens,
+          timeoutMs: args.timeoutMs,
+          jsonMode: args.jsonMode,
+        });
+      } catch (err) {
+        lastError = err instanceof GeminiError ? err : new GeminiError("PROVIDER_ERROR", redactKeyLike(String(err)));
+        if (!FALLBACK_TRIGGER_KINDS.has(lastError.kind)) break;
+        console.warn(`[ai:fallback] Groq model ${groqModel} failed (${lastError.kind}), trying next.`);
+      }
+    }
+  }
+
+  if (lastError) throw lastError;
+  return null;
+}
+
+// One plain-text completion (chat turns).
 export async function generateGeminiText(request: GeminiTextRequest): Promise<GeminiTextResult> {
   const timeoutMs = getTimeoutMs();
+  const maxTokens = getMaxOutputTokens();
+  const temperature = request.temperature ?? 0.4;
+  const openAiMessages: OpenAiChatMessage[] = [
+    { role: "system", content: request.system },
+    ...request.messages.map((m) => ({ role: m.role, content: m.content })),
+  ];
+
+  if (!isGeminiConfigured()) {
+    const fallback = await runOpenAiFallbackChain({
+      messages: openAiMessages,
+      temperature,
+      maxTokens,
+      timeoutMs,
+      jsonMode: false,
+    });
+    if (fallback) return { ...fallback, timeoutMs };
+    throw new GeminiError("NOT_CONFIGURED", "No AI provider is configured — see .env.example.");
+  }
+
   const contents = request.messages.map((message) => ({
     role: message.role === "assistant" ? "model" : "user",
     parts: [{ text: message.content }],
   }));
 
-  return withGeminiTimeoutFallback(async (model) => {
-    let response: { text?: string; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } };
-    try {
-      response = await getGeminiClient().models.generateContent({
-        model,
-        contents,
-        config: {
-          systemInstruction: request.system,
-          temperature: request.temperature ?? 0.4,
-          maxOutputTokens: getMaxOutputTokens(),
-          httpOptions: { timeout: timeoutMs },
-        },
-      });
-    } catch (err) {
-      const kind = isGeminiConfigured() ? classifyGeminiError(err) : "NOT_CONFIGURED";
-      throw new GeminiError(kind, redactKeyLike(err instanceof Error ? err.message : String(err)));
-    }
+  try {
+    return await withGeminiTimeoutFallback(async (model) => {
+      let response: {
+        text?: string;
+        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+      };
+      try {
+        response = await getGeminiClient().models.generateContent({
+          model,
+          contents,
+          config: {
+            systemInstruction: request.system,
+            temperature,
+            maxOutputTokens: maxTokens,
+            httpOptions: { timeout: timeoutMs },
+          },
+        });
+      } catch (err) {
+        const kind = isGeminiConfigured() ? classifyGeminiError(err) : "NOT_CONFIGURED";
+        throw new GeminiError(kind, redactKeyLike(err instanceof Error ? err.message : String(err)));
+      }
 
-    const text = (response.text ?? "").trim();
-    if (text.length === 0) {
-      throw new GeminiError("EMPTY_RESPONSE", "Gemini returned an empty response.");
+      const text = (response.text ?? "").trim();
+      if (text.length === 0) {
+        throw new GeminiError("EMPTY_RESPONSE", "Gemini returned an empty response.");
+      }
+      return { text, usage: usageFrom(response), model, timeoutMs };
+    });
+  } catch (err) {
+    if (err instanceof GeminiError && FALLBACK_TRIGGER_KINDS.has(err.kind)) {
+      const fallback = await runOpenAiFallbackChain({
+        messages: openAiMessages,
+        temperature,
+        maxTokens,
+        timeoutMs,
+        jsonMode: false,
+      });
+      if (fallback) return { ...fallback, timeoutMs };
     }
-    return { text, usage: usageFrom(response), model, timeoutMs };
-  });
+    throw err;
+  }
 }
 
-// One structured (responseJsonSchema) completion. The returned `data` is parsed by the
-// SDK, but every caller MUST additionally validate it with its own zod schema — the
-// zod check, not the provider, is the contract.
+// One structured JSON completion.
 export async function generateGeminiJson(request: GeminiJsonRequest): Promise<GeminiJsonResult> {
   if (injectedJsonGenerator !== null) {
     return injectedJsonGenerator(request);
   }
   const timeoutMs = getTimeoutMs();
+  const maxTokens = getMaxOutputTokens();
+  const temperature = request.temperature ?? 0.3;
+  const openAiMessages: OpenAiChatMessage[] = [
+    {
+      role: "system",
+      content: `${request.system}\n\nRespond with a valid JSON object matching this schema:\n${JSON.stringify(request.jsonSchema)}`,
+    },
+    { role: "user", content: request.user },
+  ];
 
-  return withGeminiTimeoutFallback(async (model) => {
-    let response: { parsed?: unknown; text?: string; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } };
-    try {
-      response = await getGeminiClient().models.generateContent({
-        model,
-        contents: [{ role: "user", parts: [{ text: request.user }] }],
-        config: {
-          systemInstruction: request.system,
-          temperature: request.temperature ?? 0.3,
-          maxOutputTokens: getMaxOutputTokens(),
-          responseMimeType: "application/json",
-          responseJsonSchema: request.jsonSchema,
-          httpOptions: { timeout: timeoutMs },
-        },
+  if (!isGeminiConfigured()) {
+    const fallback = await runOpenAiFallbackChain({
+      messages: openAiMessages,
+      temperature,
+      maxTokens,
+      timeoutMs,
+      jsonMode: true,
+    });
+    if (fallback) {
+      const data = extractAndParseJson(fallback.text);
+      if (data === null) {
+        throw new GeminiError("EMPTY_RESPONSE", "Fallback AI provider returned no parsable JSON.");
+      }
+      return { data, usage: fallback.usage, model: fallback.model, timeoutMs };
+    }
+    throw new GeminiError("NOT_CONFIGURED", "No AI provider is configured — see .env.example.");
+  }
+
+  try {
+    return await withGeminiTimeoutFallback(async (model) => {
+      let response: {
+        parsed?: unknown;
+        text?: string;
+        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+      };
+      try {
+        response = await getGeminiClient().models.generateContent({
+          model,
+          contents: [{ role: "user", parts: [{ text: request.user }] }],
+          config: {
+            systemInstruction: request.system,
+            temperature,
+            maxOutputTokens: maxTokens,
+            responseMimeType: "application/json",
+            responseJsonSchema: request.jsonSchema,
+            httpOptions: { timeout: timeoutMs },
+          },
+        });
+      } catch (err) {
+        const kind = isGeminiConfigured() ? classifyGeminiError(err) : "NOT_CONFIGURED";
+        throw new GeminiError(kind, redactKeyLike(err instanceof Error ? err.message : String(err)));
+      }
+
+      const data = response.parsed ?? extractAndParseJson(response.text ?? "");
+      if (data === null) {
+        throw new GeminiError("EMPTY_RESPONSE", "Gemini returned no parsable JSON.");
+      }
+      return { data, usage: usageFrom(response), model, timeoutMs };
+    });
+  } catch (err) {
+    if (err instanceof GeminiError && FALLBACK_TRIGGER_KINDS.has(err.kind)) {
+      const fallback = await runOpenAiFallbackChain({
+        messages: openAiMessages,
+        temperature,
+        maxTokens,
+        timeoutMs,
+        jsonMode: true,
       });
-    } catch (err) {
-      const kind = isGeminiConfigured() ? classifyGeminiError(err) : "NOT_CONFIGURED";
-      throw new GeminiError(kind, redactKeyLike(err instanceof Error ? err.message : String(err)));
+      if (fallback) {
+        const data = extractAndParseJson(fallback.text);
+        if (data === null) {
+          throw new GeminiError("EMPTY_RESPONSE", "Fallback AI provider returned no parsable JSON.");
+        }
+        return { data, usage: fallback.usage, model: fallback.model, timeoutMs };
+      }
     }
-
-    const data = response.parsed ?? safeParseJson(response.text ?? "");
-    if (data === null) {
-      throw new GeminiError("EMPTY_RESPONSE", "Gemini returned no parsable JSON.");
-    }
-    return { data, usage: usageFrom(response), model, timeoutMs };
-  });
+    throw err;
+  }
 }
 
 function safeParseJson(text: string): unknown {
@@ -302,6 +533,25 @@ function safeParseJson(text: string): unknown {
   } catch {
     return null;
   }
+}
+
+function extractAndParseJson(text: string): unknown {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const direct = safeParseJson(trimmed);
+  if (direct !== null) return direct;
+  // Handle ```json ... ``` or prose-wrapped JSON objects from OpenAI-compatible models
+  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+  if (fenceMatch) {
+    const fenced = safeParseJson(fenceMatch[1]!.trim());
+    if (fenced !== null) return fenced;
+  }
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return safeParseJson(trimmed.slice(firstBrace, lastBrace + 1));
+  }
+  return null;
 }
 
 // Shared zod check used by both structured features so their validation cannot drift.

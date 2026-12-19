@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response, Router } from "express";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { requireAuth } from "../middleware/auth";
 import { limitAiCalls } from "../middleware/rateLimit";
@@ -10,9 +11,10 @@ import {
   ensureAiCreditBalance,
   findAiCreditUpgrade,
 } from "../lib/ai/credits";
-import { GeminiError, isGeminiConfigured } from "../lib/ai/gemini";
+import { GeminiError, isAnyAiProviderConfigured } from "../lib/ai/gemini";
 import {
   ExplainAnswerError,
+  explanationResponseSchema,
   generateAnswerExplanation,
   loadExplainQuestion,
   type ExplainAnswerStudentContext,
@@ -112,7 +114,7 @@ async function studyChat(req: Request, res: Response, next: NextFunction) {
       };
     }
 
-    if (!isGeminiConfigured()) {
+    if (!isAnyAiProviderConfigured()) {
       // 503, not 500 — an unconfigured dependency is not a bug. No credit is
       // consumed (the reserve would come after this gate anyway).
       throw new ApiError(
@@ -182,6 +184,7 @@ async function studyChat(req: Request, res: Response, next: NextFunction) {
       reply: result.replyText,
       creditsRemainingToday: reservation.remainingToday,
       dailyAllowance: reservation.dailyAllowance,
+      purchasedCredits: reservation.purchasedCredits,
     });
   } catch (err) {
     next(err);
@@ -218,24 +221,14 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
     const userId = req.auth!.userId;
     const { questionId, sessionId } = req.body as z.infer<typeof explainAnswerBodySchema>;
 
-    if (!isGeminiConfigured()) {
-      throw new ApiError(
-        503,
-        "AI_NOT_CONFIGURED",
-        "AI features are not configured on this server. No credit was used."
-      );
-    }
-
+    // All security gates run BEFORE any cache lookup or credit check so the
+    // endpoint can never act as an oracle for hidden/unanswered/exam questions.
     const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
     const question = await loadExplainQuestion(prisma, questionId, viewerUniversityId);
     if (!question) {
-      // Deliberately 404 for missing/non-approved/hidden-faculty/other-university —
-      // hidden content must be indistinguishable from missing content.
       throw new ApiError(404, "QUESTION_NOT_FOUND", "No accessible question exists with this id.");
     }
 
-    // Answer-evidence + exam gates. One combined lookup keeps this cheap: the row
-    // must exist under a session the requester owns.
     const sessionQuestion = await prisma.sessionQuestion.findFirst({
       where: { sessionId, questionId },
       select: { id: true, session: { select: { userId: true, mode: true, completedAt: true } } },
@@ -267,12 +260,52 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
       );
     }
 
-    // Student context is resolved BEFORE the credit reservation: every query below
-    // only reads rows we already gated, so a transient pooler failure here costs the
-    // student nothing. Refund coverage then begins at the reserve itself.
     const selectedOptionIds = Array.isArray(latestAttempt.selectedOptionIds)
       ? latestAttempt.selectedOptionIds.filter((id): id is string => typeof id === "string")
       : [];
+    const isCacheableChoice =
+      (question.type === "QCS" || question.type === "QCM") && selectedOptionIds.length > 0;
+    const selectionKey = isCacheableChoice ? [...selectedOptionIds].sort().join(",") : "qroc";
+
+    // Cache lookup for QCS/QCM BEFORE reserving an AI credit (0 credits charged on hit).
+    if (isCacheableChoice) {
+      try {
+        const cachedRow = await prisma.aiExplanationCache.findUnique({
+          where: { questionId_selectionKey: { questionId, selectionKey } },
+        });
+        if (cachedRow) {
+          const parsedCached = explanationResponseSchema.safeParse(cachedRow.explanationJson);
+          if (parsedCached.success && parsedCached.data.directExplanation.length > 0) {
+            void prisma.aiExplanationCache
+              .update({
+                where: { id: cachedRow.id },
+                data: { hitCount: { increment: 1 } },
+              })
+              .catch(() => undefined);
+            const balance = await getAiCreditBalance(prisma, userId);
+            res.status(200).json({
+              explanation: parsedCached.data,
+              cached: true,
+              creditsRemainingToday: balance.remainingToday,
+              dailyAllowance: balance.dailyAllowance,
+              purchasedCredits: balance.purchasedCredits,
+            });
+            return;
+          }
+        }
+      } catch (err) {
+        console.warn(`[ai:explain-answer] cache lookup failed for question ${questionId}`, err);
+      }
+    }
+
+    if (!isAnyAiProviderConfigured()) {
+      throw new ApiError(
+        503,
+        "AI_NOT_CONFIGURED",
+        "AI features are not configured on this server. No credit was used."
+      );
+    }
+
     const selectedOptionTexts = question.options
       .filter((option) => selectedOptionIds.includes(option.id))
       .map((option) => option.bodyText);
@@ -300,7 +333,6 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
     try {
       generation = await generateAnswerExplanation(question, studentContext);
     } catch (err) {
-      // A failed generation must not cost the student a credit.
       await refundAiCredit(prisma, userId, reservation);
       console.error(`[ai:explain-answer] generation failed for user ${userId}`, err);
       if (err instanceof ExplainAnswerError) {
@@ -326,13 +358,31 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
     }
 
     if (generation.explanation.directExplanation.length === 0) {
-      // Schema already forbids empty directExplanation; this stays as a second wall
-      // (same double-gate style as the study-chat empty-reply check).
       await refundAiCredit(prisma, userId, reservation);
       throw new ApiError(502, "AI_GENERATION_FAILED", "Explanation generation failed. No credit was used.");
     }
 
-    // Best-effort provenance (same rationale as the hint + study-chat handlers).
+    // Best-effort cache write for QCS/QCM so future students with the same selection pay 0 credits.
+    if (isCacheableChoice) {
+      try {
+        await prisma.aiExplanationCache.upsert({
+          where: { questionId_selectionKey: { questionId, selectionKey } },
+          update: {
+            explanationJson: generation.explanation as unknown as Prisma.InputJsonValue,
+            model: generation.model,
+          },
+          create: {
+            questionId,
+            selectionKey,
+            explanationJson: generation.explanation as unknown as Prisma.InputJsonValue,
+            model: generation.model,
+          },
+        });
+      } catch (err) {
+        console.warn(`[ai:explain-answer] cache upsert failed for question ${questionId}`, err);
+      }
+    }
+
     try {
       await prisma.aiInteraction.create({
         data: {
@@ -350,8 +400,10 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
 
     res.status(200).json({
       explanation: generation.explanation,
+      cached: false,
       creditsRemainingToday: reservation.remainingToday,
       dailyAllowance: reservation.dailyAllowance,
+      purchasedCredits: reservation.purchasedCredits,
     });
   } catch (err) {
     next(err);

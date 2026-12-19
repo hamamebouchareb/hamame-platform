@@ -9,6 +9,7 @@ import {
   generateGeminiJson,
   getGeminiModel,
   injectGeminiJsonForTests,
+  isAnyAiProviderConfigured,
   redactKeyLike,
   validatedJsonResult,
   withGeminiTimeoutFallback,
@@ -57,9 +58,46 @@ describe("classifyGeminiError", () => {
 });
 
 describe("redactKeyLike", () => {
-  it("redacts both observed Google key shapes", () => {
+  it("redacts Google keys, Groq keys, and Bearer tokens", () => {
     assert.equal(redactKeyLike("Bearer AIzaSyVeryLongSecretKey1234567890 done"), "Bearer [redacted] done");
     assert.equal(redactKeyLike("key=AQ.Ab8RVeryLongSecret more"), "key=[redacted] more");
+    assert.equal(redactKeyLike("groq gsk_SecretGroqKey1234567890 end"), "groq [redacted] end");
+    assert.equal(redactKeyLike("Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"), "Authorization: Bearer [redacted]");
+  });
+});
+
+describe("isAnyAiProviderConfigured", () => {
+  const origGemini = process.env.GEMINI_API_KEY;
+  const origCfAccount = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const origCfToken = process.env.CLOUDFLARE_AI_API_TOKEN;
+  const origGroq = process.env.GROQ_API_KEY;
+
+  afterEach(() => {
+    if (origGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = origGemini;
+    if (origCfAccount === undefined) delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    else process.env.CLOUDFLARE_ACCOUNT_ID = origCfAccount;
+    if (origCfToken === undefined) delete process.env.CLOUDFLARE_AI_API_TOKEN;
+    else process.env.CLOUDFLARE_AI_API_TOKEN = origCfToken;
+    if (origGroq === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = origGroq;
+  });
+
+  it("returns true when any of Gemini, Cloudflare AI, or Groq is configured", () => {
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    delete process.env.CLOUDFLARE_AI_API_TOKEN;
+    delete process.env.GROQ_API_KEY;
+    assert.equal(isAnyAiProviderConfigured(), false);
+
+    process.env.GROQ_API_KEY = "gsk_test_placeholder";
+    assert.equal(isAnyAiProviderConfigured(), true);
+    delete process.env.GROQ_API_KEY;
+
+    process.env.CLOUDFLARE_ACCOUNT_ID = "acc123";
+    assert.equal(isAnyAiProviderConfigured(), false);
+    process.env.CLOUDFLARE_AI_API_TOKEN = "tok123";
+    assert.equal(isAnyAiProviderConfigured(), true);
   });
 });
 
@@ -179,31 +217,33 @@ describe("withGeminiTimeoutFallback", () => {
     else process.env.GEMINI_MODEL = originalModel;
   });
 
-  it("retries once on gemini-3.5-flash-lite when GEMINI_MODEL is unset and default times out", async () => {
+  it("retries once on gemini-3.5-flash-lite on TIMEOUT, PROVIDER_UNAVAILABLE, and QUOTA_EXHAUSTED when GEMINI_MODEL is unset", async () => {
     delete process.env.GEMINI_MODEL;
-    const seen: string[] = [];
-    const result = await withGeminiTimeoutFallback(async (model) => {
-      seen.push(model);
-      if (model === DEFAULT_GEMINI_MODEL) {
-        throw new GeminiError("TIMEOUT", "504 DEADLINE_EXCEEDED");
-      }
-      return { model, ok: true };
-    });
-    assert.deepEqual(seen, [DEFAULT_GEMINI_MODEL, FAST_FALLBACK_GEMINI_MODEL]);
-    assert.deepEqual(result, { model: FAST_FALLBACK_GEMINI_MODEL, ok: true });
+    for (const kind of ["TIMEOUT", "PROVIDER_UNAVAILABLE", "QUOTA_EXHAUSTED"] as const) {
+      const seen: string[] = [];
+      const result = await withGeminiTimeoutFallback(async (model) => {
+        seen.push(model);
+        if (model === DEFAULT_GEMINI_MODEL) {
+          throw new GeminiError(kind, `fail ${kind}`);
+        }
+        return { model, ok: true };
+      });
+      assert.deepEqual(seen, [DEFAULT_GEMINI_MODEL, FAST_FALLBACK_GEMINI_MODEL]);
+      assert.deepEqual(result, { model: FAST_FALLBACK_GEMINI_MODEL, ok: true });
+    }
   });
 
-  it("does not fall back on non-TIMEOUT errors or when GEMINI_MODEL is explicitly set", async () => {
+  it("does not fall back on non-retryable errors or when GEMINI_MODEL is explicitly set", async () => {
     delete process.env.GEMINI_MODEL;
-    const seenQuota: string[] = [];
+    const seenInvalid: string[] = [];
     await assert.rejects(
       withGeminiTimeoutFallback(async (model) => {
-        seenQuota.push(model);
-        throw new GeminiError("QUOTA_EXHAUSTED", "429");
+        seenInvalid.push(model);
+        throw new GeminiError("INVALID_REQUEST", "400");
       }),
-      (err: unknown) => err instanceof GeminiError && err.kind === "QUOTA_EXHAUSTED"
+      (err: unknown) => err instanceof GeminiError && err.kind === "INVALID_REQUEST"
     );
-    assert.deepEqual(seenQuota, [DEFAULT_GEMINI_MODEL]);
+    assert.deepEqual(seenInvalid, [DEFAULT_GEMINI_MODEL]);
 
     process.env.GEMINI_MODEL = DEFAULT_GEMINI_MODEL;
     const seenPinned: string[] = [];

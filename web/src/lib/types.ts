@@ -408,8 +408,10 @@ export interface AnswerExplanation {
 
 export interface ExplainAnswerResponse {
   explanation: AnswerExplanation;
+  cached?: boolean;
   creditsRemainingToday: number;
   dailyAllowance: number;
+  purchasedCredits?: number;
 }
 
 /**

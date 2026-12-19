@@ -56,6 +56,7 @@ export function AiExplainPanel({
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [explanation, setExplanation] = useState<ExplainAnswerResponse["explanation"] | null>(null);
+  const [cached, setCached] = useState(false);
   const [creditsRemainingToday, setCreditsRemainingToday] = useState<number | null>(null);
   const [dailyAllowance, setDailyAllowance] = useState<number | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
@@ -74,6 +75,7 @@ export function AiExplainPanel({
         body: JSON.stringify({ questionId, sessionId }),
       });
       setExplanation(data.explanation);
+      setCached(Boolean(data.cached));
       setCreditsRemainingToday(data.creditsRemainingToday);
       setDailyAllowance(data.dailyAllowance);
       setLoaded(true);
@@ -211,14 +213,21 @@ export function AiExplainPanel({
           aria-label={t("aiExplain.badge")}
           className="mt-3 overflow-hidden rounded-panel border border-accent-secondary/40 bg-surface-2/80 shadow-card"
         >
-          {/* Card header with accent badge, Copy, and Add to Notes */}
+          {/* Card header with accent badge, cached indicator, Copy, and Add to Notes */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-surface-1/70 px-3.5 py-2.5">
-            <span className="inline-flex items-center gap-1.5 rounded-pill border border-accent-secondary/45 bg-accent-secondary/15 px-2.5 py-0.5 text-caption font-semibold text-accent-soft">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" />
-              </svg>
-              {t("aiExplain.badge")}
-            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1.5 rounded-pill border border-accent-secondary/45 bg-accent-secondary/15 px-2.5 py-0.5 text-caption font-semibold text-accent-soft">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                  <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" />
+                </svg>
+                {t("aiExplain.badge")}
+              </span>
+              {cached ? (
+                <span className="inline-flex items-center gap-1 rounded-pill border border-success/45 bg-success/12 px-2 py-0.5 text-[11px] font-semibold text-success">
+                  ⚡ {t("aiExplain.cachedBadge")}
+                </span>
+              ) : null}
+            </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -317,7 +326,9 @@ export function AiExplainPanel({
 
             {creditsRemainingToday !== null && dailyAllowance !== null ? (
               <p className="border-t border-border/60 pt-2 text-caption text-text-tertiary">
-                {t("aiExplain.creditNote", { remaining: creditsRemainingToday, allowance: dailyAllowance })}
+                {cached
+                  ? t("aiExplain.creditNoteCached", { remaining: creditsRemainingToday, allowance: dailyAllowance })
+                  : t("aiExplain.creditNote", { remaining: creditsRemainingToday, allowance: dailyAllowance })}
               </p>
             ) : null}
           </div>

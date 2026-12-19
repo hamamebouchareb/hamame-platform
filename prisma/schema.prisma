@@ -1785,3 +1785,21 @@ model PackOrder {
   @@index([referralUserId])
   @@map("pack_orders")
 }
+
+// Deterministic PostgreSQL cache for POST /api/ai/explain-answer (QCS/QCM).
+// Keyed by (questionId, selectionKey) so repeated explanations for the same
+// option selection serve instantly at 0 AI credits, after all BR-2/BR-4 gates pass.
+model AiExplanationCache {
+  id              String   @id @default(uuid()) @db.Uuid
+  questionId      String   @map("question_id") @db.Uuid
+  selectionKey    String   @map("selection_key")
+  explanationJson Json     @map("explanation_json") @db.JsonB
+  model           String
+  hitCount        Int      @default(0) @map("hit_count")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@unique([questionId, selectionKey])
+  @@index([questionId])
+  @@map("ai_explanation_cache")
+}
