@@ -51,7 +51,9 @@ export default function RevisionPage() {
   const { lang, t } = useLanguage();
   const canFetch = isHydrated && !!user;
 
-  const dueItems = useApiResource<{ items: DueReviewItem[] }>(canFetch ? "/reviews/due" : null);
+  const dueItems = useApiResource<{ items: DueReviewItem[]; totalDue?: number }>(
+    canFetch ? "/reviews/due?limit=50" : null
+  );
   const settings = useApiResource<{ settings: ReviewSettings }>(canFetch ? "/reviews/settings" : null);
 
   const [view, setView] = useState<View>("landing");
@@ -60,6 +62,7 @@ export default function RevisionPage() {
   const [error, setError] = useState<string | null>(null);
 
   const queue = dueItems.data?.items ?? [];
+  const totalDue = dueItems.data?.totalDue ?? queue.length;
   const hasItems = queue.length > 0;
   const isLoading = dueItems.isLoading || settings.isLoading;
 
@@ -215,10 +218,15 @@ export default function RevisionPage() {
                 >
                   <div className="flex items-baseline justify-between gap-3">
                     <div>
-                      <p className="font-display text-display font-bold text-text-primary">{queue.length}</p>
+                      <p className="font-display text-display font-bold text-text-primary">{totalDue}</p>
                       <p className="text-meta text-text-secondary">
-                        {t(queue.length > 1 ? "revision.itemsMany" : "revision.itemsOne")}
+                        {t(totalDue > 1 ? "revision.itemsMany" : "revision.itemsOne")}
                       </p>
+                      {totalDue > queue.length && (
+                        <p className="mt-0.5 text-caption text-text-tertiary">
+                          {t("revision.batchHint", { count: queue.length })}
+                        </p>
+                      )}
                     </div>
                     <div className="text-right">
                       <p className="font-display text-h3 font-semibold text-text-primary">

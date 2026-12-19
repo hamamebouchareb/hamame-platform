@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
@@ -8,7 +8,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, readinessLabel, type I18nKey, type UiLanguage } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
-import { isAllPacksFree, isPackSummaryFree } from "@/lib/pack-free-mode";
+import { isAllPacksFree } from "@/lib/pack-free-mode";
 import { cx } from "@/lib/cx";
 import {
   ActivationCodeCard,
@@ -30,7 +30,6 @@ import type {
   ExamReadiness,
   PackAccess,
   PacksCatalogResponse,
-  PackSummary,
   ProgressSummary,
   RecentActivityItem,
   Subscription,
@@ -166,18 +165,6 @@ function formatDateShort(iso: string, lang: UiLanguage): string {
   return new Date(iso).toLocaleDateString(localeFor(lang), { dateStyle: "medium" });
 }
 
-function packDisplayTitle(pack: PackSummary): string {
-  const facultyPart = pack.shortFacultyName ?? pack.facultyName;
-  if (pack.kind === "annales") {
-    return facultyPart ? `Annales — ${facultyPart}` : "Annales Officielles";
-  }
-  if (pack.kind === "residanat") {
-    return facultyPart ? `Résidanat — ${facultyPart}` : "Résidanat National";
-  }
-  const yearPart = pack.yearNumber ? `Externat ${pack.yearNumber}e année` : pack.yearLabel;
-  return facultyPart ? `${yearPart} — ${facultyPart}` : yearPart;
-}
-
 export default function DashboardPage() {
   const router = useRouter();
   const { logout } = useAuth();
@@ -188,8 +175,8 @@ export default function DashboardPage() {
   const progress = useApiResource<ProgressSummary>(canFetch ? "/progress/me" : null);
   const readiness = useApiResource<ExamReadiness>(canFetch ? "/progress/readiness" : null);
   const credits = useApiResource<AiCredits>(canFetch ? "/ai/credits" : null);
-  const dueReviews = useApiResource<{ items: { id: string; dueAt: string }[] }>(
-    canFetch ? "/reviews/due" : null
+  const dueReviews = useApiResource<{ items: { id: string; dueAt: string }[]; totalDue?: number }>(
+    canFetch ? "/reviews/due?summary=1" : null
   );
   const subscription = useApiResource<{
     subscription: Subscription | null;
@@ -239,41 +226,7 @@ export default function DashboardPage() {
 
   const isStaff = Boolean(user?.roles.some((role) => role === "admin" || role === "super_admin"));
   const activePackAccess = subscription.data?.packAccess ?? null;
-  const userFacultyId = user?.facultyId ?? null;
   const allPacksFree = isAllPacksFree(packsRes.data);
-
-  const showcasePacks = useMemo(() => {
-    const raw = (packsRes.data?.packs ?? []).filter((p) => p.accessMode !== "hidden");
-    if (raw.length === 0) return [];
-
-    const isOwned = (p: PackSummary) =>
-      p.access === "unlocked" ||
-      (activePackAccess !== null && activePackAccess.packKey === p.packKey) ||
-      isStaff;
-    const isFree = (p: PackSummary) => isPackSummaryFree(p);
-
-    // Pick a single best recommended locked pack (matches student's faculty first, else Résidanat).
-    const lockedCandidates = raw.filter((p) => !isOwned(p) && !isFree(p));
-    const recommendedPack =
-      lockedCandidates.find((p) => p.facultyId && userFacultyId && p.facultyId === userFacultyId) ??
-      lockedCandidates.find((p) => p.kind === "residanat") ??
-      lockedCandidates[0] ??
-      null;
-    const recommendedKey = recommendedPack?.packKey ?? null;
-
-    const scored = raw.map((pack) => {
-      const owned = isOwned(pack);
-      const free = !owned && isFree(pack);
-      const recommended = !owned && !free && pack.packKey === recommendedKey;
-      const tier = owned ? 0 : free ? 1 : recommended ? 2 : 3;
-      return { pack, owned, free, recommended, tier };
-    });
-
-    scored.sort(
-      (a, b) => a.tier - b.tier || b.pack.totalQuestions - a.pack.totalQuestions
-    );
-    return scored.slice(0, 6);
-  }, [packsRes.data, activePackAccess, isStaff, userFacultyId]);
 
   if (!isHydrated || !user) {
     return (
@@ -315,7 +268,7 @@ export default function DashboardPage() {
   const recentItems = (progress.data?.recentActivity ?? []).slice(0, 3);
   const readinessData = readiness.data && !readiness.data.insufficientData ? readiness.data : null;
   const recommendedNext = readiness.data?.recommendedNextSession ?? null;
-  const dueReviewCount = dueReviews.data?.items?.length ?? 0;
+  const dueReviewCount = dueReviews.data?.totalDue ?? dueReviews.data?.items?.length ?? 0;
 
   const dailyGoal = progress.data?.dailyGoal;
   const dailyGoalPct =
@@ -578,161 +531,6 @@ export default function DashboardPage() {
                   </Link>
                 ))}
               </div>
-            </section>
-
-            {/* 4b. Vos Packs d'étude Showcase */}
-            <section aria-label={t("dashboard.packsTitle")} data-testid="dashboard-packs-showcase">
-              <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-h2 font-semibold text-text-primary">
-                    {t("dashboard.packsTitle")}
-                  </h2>
-                  <p className="mt-0.5 text-caption text-text-secondary sm:text-meta">
-                    {t("dashboard.packsSubtitle")}
-                  </p>
-                </div>
-                <Link
-                  href="/offres"
-                  className="inline-flex min-h-touch-target items-center rounded-pill border border-border bg-surface-2 px-3.5 text-meta font-semibold text-accent-soft transition hover:border-border-strong hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                >
-                  {t("dashboard.packsViewAll")}
-                </Link>
-              </div>
-
-              {packsRes.isLoading && !packsRes.data ? (
-                <div className="flex gap-3 overflow-x-auto pb-2 md:grid md:grid-cols-2 md:overflow-visible md:pb-0 xl:grid-cols-3">
-                  {[0, 1, 2].map((idx) => (
-                    <LoadingSkeleton
-                      key={idx}
-                      className="h-44 w-[260px] shrink-0 rounded-card md:w-auto"
-                      ariaLabel={t("common.loadingMore")}
-                    />
-                  ))}
-                </div>
-              ) : packsRes.error || showcasePacks.length === 0 ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
-                  <div className="min-w-0 flex-1">
-                    <p className="text-body font-semibold text-text-primary">
-                      {packsRes.error ? t("dashboard.packsLoadError") : t("dashboard.packsEmptyTitle")}
-                    </p>
-                    <p className="mt-0.5 text-meta text-text-secondary">
-                      {t("dashboard.packsFallbackDesc")}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {packsRes.error ? (
-                      <button
-                        type="button"
-                        onClick={packsRes.refetch}
-                        className="inline-flex min-h-touch-target items-center justify-center rounded-pill border border-border bg-surface-2 px-4 text-meta font-semibold text-text-primary transition hover:bg-surface-3"
-                      >
-                        {t("common.retry")}
-                      </button>
-                    ) : null}
-                    <Link
-                      href="/offres"
-                      className="inline-flex min-h-touch-target items-center justify-center rounded-pill bg-accent-primary px-4 text-meta font-semibold text-on-accent transition hover:brightness-110"
-                    >
-                      {t("dashboard.packsViewAll")}
-                    </Link>
-                  </div>
-                </div>
-              ) : (
-                <div className="-mx-1 flex snap-x snap-mandatory gap-3 overflow-x-auto px-1 pb-2 md:mx-0 md:grid md:grid-cols-2 md:overflow-visible md:px-0 md:pb-0 xl:grid-cols-3">
-                  {showcasePacks.map(({ pack, owned, free, recommended }) => {
-                    const priceDzd = pack.pricing?.startingPriceDzd ?? null;
-                    const openDirect = allPacksFree || owned || free;
-                    const packHref = pack.packKey
-                      ? openDirect
-                        ? `/qcm?pack=${encodeURIComponent(pack.packKey)}`
-                        : `/qcm/packs/${encodeURIComponent(pack.packKey)}/acheter`
-                      : "/offres";
-                    const progressPct =
-                      pack.totalQuestions > 0
-                        ? Math.min(100, Math.round((pack.progress.resolved / pack.totalQuestions) * 100))
-                        : 0;
-
-                    return (
-                      <article
-                        key={pack.packKey}
-                        className={cx(
-                          "flex w-[260px] shrink-0 snap-start flex-col justify-between gap-3 rounded-card border bg-surface-1 p-4 shadow-card transition hover:border-border-strong md:w-auto md:shrink",
-                          owned
-                            ? "border-success/45 bg-success/[0.03]"
-                            : recommended
-                              ? "border-accent-primary/50 bg-accent-primary/[0.04]"
-                              : "border-border"
-                        )}
-                      >
-                        <div className="flex flex-col gap-2">
-                          <div className="flex flex-wrap items-center justify-between gap-1.5">
-                            {owned ? (
-                              <span className="inline-flex items-center rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-[11px] font-bold text-success">
-                                {t("dashboard.packActive")}
-                              </span>
-                            ) : free ? (
-                              <span className="inline-flex items-center rounded-pill border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                                {t("dashboard.packFree")}
-                              </span>
-                            ) : recommended ? (
-                              <span className="inline-flex items-center rounded-pill border border-accent-primary/40 bg-accent-primary/15 px-2.5 py-0.5 text-[11px] font-bold text-accent-soft">
-                                ✦ {t("dashboard.packRecommended")}
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-text-secondary">
-                                {pack.kind}
-                              </span>
-                            )}
-
-                            {!allPacksFree && !owned && !free && priceDzd !== null && priceDzd > 0 ? (
-                              <span className="rounded-pill bg-surface-2 px-2 py-0.5 text-caption font-bold tabular-nums text-text-primary">
-                                {priceDzd.toLocaleString(localeFor(lang))} DA
-                              </span>
-                            ) : null}
-                          </div>
-
-                          <h3 className="line-clamp-2 font-display text-body font-bold text-text-primary">
-                            {packDisplayTitle(pack)}
-                          </h3>
-
-                          <p className="text-caption tabular-nums text-text-secondary">
-                            {pack.totalQuestions.toLocaleString(localeFor(lang))} QCM
-                            {pack.moduleCount > 0 ? ` · ${t("dashboard.packModulesCount", { count: pack.moduleCount })}` : ""}
-                          </p>
-
-                          {pack.progress.resolved > 0 ? (
-                            <ProgressBar
-                              value={progressPct}
-                              label={packDisplayTitle(pack)}
-                              tone={owned ? "success" : "primary"}
-                            />
-                          ) : null}
-                        </div>
-
-                        <Link
-                          href={packHref}
-                          className={cx(
-                            "inline-flex min-h-touch-target w-full items-center justify-center rounded-pill px-4 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                            allPacksFree || owned
-                              ? "bg-accent-primary text-on-accent hover:brightness-110"
-                              : free
-                                ? "border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                                : recommended
-                                  ? "bg-accent-primary text-on-accent hover:brightness-110"
-                                  : "border border-border bg-surface-2 text-text-primary hover:bg-surface-3"
-                          )}
-                        >
-                          {allPacksFree || owned
-                            ? t("dashboard.packLaunchQcm")
-                            : free
-                              ? t("dashboard.packOpen")
-                              : t("dashboard.packUnlock")}
-                        </Link>
-                      </article>
-                    );
-                  })}
-                </div>
-              )}
             </section>
 
             {/* 5. Recent activity */}
@@ -1021,23 +819,6 @@ export default function DashboardPage() {
                 ) : null}
               </>
             )}
-
-            {/* Points quick card */}
-            <article className="rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-meta font-medium uppercase tracking-wide text-text-secondary">
-                  {t("dashboard.pointsCard")}
-                </p>
-                <Icon name="points" size={18} className="text-warning" />
-              </div>
-              <p className="mt-1 text-meta text-text-secondary">{t("dashboard.pointsCardDesc")}</p>
-              <Link
-                href="/points"
-                className="mt-3 inline-flex min-h-touch-target items-center justify-center rounded-pill border border-border bg-surface-2 px-4 text-meta font-semibold text-text-primary transition hover:border-border-strong hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-              >
-                {t("dashboard.pointsCard")}
-              </Link>
-            </article>
           </aside>
         </div>
       </main>

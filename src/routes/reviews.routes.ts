@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { NextFunction, Request, Response, Router } from "express";
 import { Prisma, PrismaClient, ReviewQueueItem } from "@prisma/client";
 import { z } from "zod";
-import { validateBody, validateParams } from "../middleware/validate";
+import { validateBody, validateParams, validateQuery } from "../middleware/validate";
 import { uuidParam } from "../lib/common-schemas";
 import { requireAuth } from "../middleware/auth";
 import { ApiError } from "../lib/errors";
@@ -272,41 +272,61 @@ router.post("/enqueue", validateBody(enqueueSchema), enqueueReview);
 // GET /api/reviews/due — items due now or earlier, oldest-due first, with basic target
 // info (title for lessons, type/source for questions — same shape as the authored-
 // content export in users.routes.ts).
+// Supports `?summary=1` (fast count-only path returning `{ items: [], totalDue }`)
+// and `?limit=1..100` (default 50) so large queues never time out over the pooler.
+const dueReviewsQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).optional().default(50),
+  summary: z.enum(["0", "1", "true", "false"]).optional(),
+});
+
 async function getDueReviews(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
-    const [userEnt, rawItems] = await Promise.all([
-      getUserEntitlements(prisma, userId),
-      prisma.reviewQueueItem.findMany({
-        where: { userId, dueAt: { lte: new Date() } },
-        orderBy: { dueAt: "asc" },
-        include: {
-          lesson: { select: { id: true, title: true } },
-          question: {
-            select: {
-              id: true,
-              type: true,
-              source: true,
-              bodyRichtext: true,
-              explanationRichtext: true,
-              category: true,
-              sittingLabel: true,
-              unit: {
-                select: {
-                  moduleId: true,
-                  module: { select: { yearId: true, year: { select: { label: true, facultyId: true } } } },
-                },
-              },
-              options: {
-                orderBy: { orderIndex: "asc" },
-                select: { id: true, bodyText: true, isCorrect: true, orderIndex: true },
+    const { limit, summary } = req.query as unknown as z.infer<typeof dueReviewsQuerySchema>;
+    const where = { userId, dueAt: { lte: new Date() } };
+
+    // Sequential awaits (avoid parallel queries over Supabase Transaction Pooler).
+    const totalDue = await prisma.reviewQueueItem.count({ where });
+
+    if (summary === "1" || summary === "true") {
+      return res.status(200).json({ items: [], totalDue });
+    }
+
+    if (totalDue === 0) {
+      return res.status(200).json({ items: [], totalDue: 0 });
+    }
+
+    const userEnt = await getUserEntitlements(prisma, userId);
+    const rawItems = await prisma.reviewQueueItem.findMany({
+      where,
+      orderBy: { dueAt: "asc" },
+      take: limit,
+      include: {
+        lesson: { select: { id: true, title: true } },
+        question: {
+          select: {
+            id: true,
+            type: true,
+            source: true,
+            bodyRichtext: true,
+            explanationRichtext: true,
+            category: true,
+            sittingLabel: true,
+            unit: {
+              select: {
+                moduleId: true,
+                module: { select: { yearId: true, year: { select: { label: true, facultyId: true } } } },
               },
             },
+            options: {
+              orderBy: { orderIndex: "asc" },
+              select: { id: true, bodyText: true, isCorrect: true, orderIndex: true },
+            },
           },
-          flashcard: { select: { id: true, front: true, back: true } },
         },
-      }),
-    ]);
+        flashcard: { select: { id: true, front: true, back: true } },
+      },
+    });
 
     const items = rawItems.map((item) => {
       if (!item.question) return item;
@@ -328,13 +348,13 @@ async function getDueReviews(req: Request, res: Response, next: NextFunction) {
       };
     });
 
-    res.status(200).json({ items });
+    res.status(200).json({ items, totalDue });
   } catch (err) {
     next(err);
   }
 }
 
-router.get("/due", getDueReviews);
+router.get("/due", validateQuery(dueReviewsQuerySchema), getDueReviews);
 
 // POST /api/reviews/:id/complete — SM-2 quality rating (0-5). Ownership check returns
 // 404 (not 403) so a caller can't probe whether other users' queue items exist.
