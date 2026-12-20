@@ -2014,10 +2014,18 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
     }) => {
       const stored = configByKey.get(opts.configKey);
       const defaultMode = defaultAccessModeForPackKey(opts.configKey);
+      const parentKey =
+        opts.configKey.startsWith("annales-fac-")
+          ? "annales-national"
+          : opts.configKey.startsWith("externat-") && opts.configKey.includes(":")
+            ? opts.configKey.slice(0, opts.configKey.indexOf(":"))
+            : null;
+      const parentStored = parentKey ? configByKey.get(parentKey) : undefined;
+      const parseMode = (raw: string | undefined): PackAccessMode | null =>
+        raw === "free" || raw === "premium" || raw === "hidden" ? raw : null;
       const effectiveMode: PackAccessMode =
-        stored?.accessMode === "free" || stored?.accessMode === "premium" || stored?.accessMode === "hidden"
-          ? stored.accessMode
-          : defaultMode;
+        parseMode(stored?.accessMode) ?? parseMode(parentStored?.accessMode) ?? defaultMode;
+      const inheritedFrom = !stored && parentKey ? parentKey : null;
       const defaults = defaultPricesForPackSlug(opts.configKey);
       return {
         configKey: opts.configKey,
@@ -2029,9 +2037,10 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
         isFacultyOverride: Boolean(opts.isFacultyOverride),
         defaultAccessMode: defaultMode,
         accessMode: effectiveMode,
-        price1MonthDzd: stored?.price1MonthDzd ?? null,
-        price3MonthsDzd: stored?.price3MonthsDzd ?? null,
-        price1YearDzd: stored?.price1YearDzd ?? null,
+        inheritedFrom,
+        price1MonthDzd: stored?.price1MonthDzd ?? parentStored?.price1MonthDzd ?? null,
+        price3MonthsDzd: stored?.price3MonthsDzd ?? parentStored?.price3MonthsDzd ?? null,
+        price1YearDzd: stored?.price1YearDzd ?? parentStored?.price1YearDzd ?? null,
         defaultPrice1MonthDzd: defaults["1m"],
         defaultPrice3MonthsDzd: defaults["3m"],
         defaultPrice1YearDzd: defaults["1y"],

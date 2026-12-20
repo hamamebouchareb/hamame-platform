@@ -17,6 +17,7 @@ import { resolvePremiumScope } from "../lib/entitlements";
 import {
   buildPackAccess,
   facultyShortName,
+  getExcludedFreeAnnalesFacultySlugs,
   loadPackConfigsMap,
   normalizeYearScope,
   resolvePackConfig,
@@ -279,7 +280,8 @@ const listPacksQuerySchema = z.object({
 
 async function loadPacksCatalogBase(
   viewerUniversityId: string | null,
-  facultySlugParam: string | null
+  facultySlugParam: string | null,
+  excludedAnnalesFacSlugs: readonly string[] = []
 ): Promise<ListCatalogPayload> {
   const univClause = viewerUniversityId
     ? Prisma.sql`(q.university_id IS NULL OR q.university_id = ${viewerUniversityId}::uuid)`
@@ -305,7 +307,9 @@ async function loadPacksCatalogBase(
 
   const annalesFacultyWhere = selectedFac
     ? Prisma.sql`q.faculty_id = ${selectedFac.id}`
-    : Prisma.sql`TRUE`;
+    : excludedAnnalesFacSlugs.length > 0
+      ? Prisma.sql`q.faculty_slug <> ALL(${[...excludedAnnalesFacSlugs]}::text[])`
+      : Prisma.sql`TRUE`;
 
   const excludedCategories = [...EXCLUDED_RESIDANAT_EXTERNAT_MODULES];
   const facIds = visibleFaculties.map((f) => f.id);
@@ -654,7 +658,13 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
     const userId = req.auth?.userId;
     const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
     const facultySlug = query.faculty && query.faculty !== "national" ? query.faculty : null;
-    const cacheKey = `${viewerUniversityId ?? "__global__"}::${facultySlug ?? "national"}`;
+    // Sequential awaits for Supabase pooler safety.
+    const premiumScope = userId ? await resolvePremiumScope(prisma, userId) : null;
+    const configsMap = await loadPackConfigsMap(prisma);
+    const isUnrestricted = Boolean(premiumScope?.unrestricted);
+    const excludedAnnalesFacSlugs =
+      !isUnrestricted && !facultySlug ? getExcludedFreeAnnalesFacultySlugs(configsMap) : [];
+    const cacheKey = `${viewerUniversityId ?? "__global__"}::${facultySlug ?? "national"}::${excludedAnnalesFacSlugs.join(",")}`;
 
     let catalog: ListCatalogPayload;
     const cached = listCatalogCache.get(cacheKey);
@@ -662,11 +672,11 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
       catalog = cached.value;
       if (cached.isStale) {
         listCatalogCache.refreshInBackground(cacheKey, () =>
-          loadPacksCatalogBase(viewerUniversityId, facultySlug)
+          loadPacksCatalogBase(viewerUniversityId, facultySlug, excludedAnnalesFacSlugs)
         );
       }
     } else {
-      catalog = await loadPacksCatalogBase(viewerUniversityId, facultySlug);
+      catalog = await loadPacksCatalogBase(viewerUniversityId, facultySlug, excludedAnnalesFacSlugs);
       listCatalogCache.set(cacheKey, catalog);
     }
 
@@ -801,13 +811,8 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
       }
     }
 
-    const premiumScope = userId ? await resolvePremiumScope(prisma, userId) : null;
-    const configsMap = await loadPackConfigsMap(prisma);
     const pricingSettings = await loadPricingSettings(prisma);
     const packAccesses = premiumScope?.packAccesses ?? [];
-    // Only admin/super_admin (`premiumScope.unrestricted`) bypass pack locking —
-    // NEVER `dailyPolicy.isUnlimited`, which is unrelated to pack entitlements.
-    const isUnrestricted = Boolean(premiumScope?.unrestricted);
     const selectedFacObj = catalog.selectedFaculty
       ? catalog.faculties.find((f) => f.slug === catalog.selectedFaculty) ?? null
       : null;
@@ -830,6 +835,15 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
           access = "free";
         } else if (isUnrestricted) {
           access = "unlocked";
+        } else if (base.kind === "annales") {
+          if (
+            premiumScope?.allResidanatFaculties ||
+            packAccesses.some(
+              (pa) => pa.kind === "residanat" && base.facultyId !== null && base.facultyId === pa.facultyId
+            )
+          ) {
+            access = "unlocked";
+          }
         } else if (base.kind === "residanat") {
           if (
             premiumScope?.allResidanatFaculties ||
@@ -1092,7 +1106,8 @@ function buildSittingFacSql(sittingFaculties: string[] | undefined, colPrefix = 
 function buildScopeBaseClauses(
   scope: PackScopeResolved,
   tab: "annales" | "externat_program",
-  viewerUniversityId: string | null
+  viewerUniversityId: string | null,
+  excludedAnnalesFacSlugs: readonly string[] = []
 ): Prisma.Sql[] {
   const baseClauses: Prisma.Sql[] = [
     Prisma.sql`q.status = 'approved'`,
@@ -1119,6 +1134,8 @@ function buildScopeBaseClauses(
     baseClauses.push(Prisma.sql`q.exam_year IS NOT NULL`);
     if (scope.facultyId) {
       baseClauses.push(Prisma.sql`f.id = ${scope.facultyId}::uuid`);
+    } else if (excludedAnnalesFacSlugs.length > 0) {
+      baseClauses.push(Prisma.sql`f.slug <> ALL(${[...excludedAnnalesFacSlugs]}::text[])`);
     }
   }
 
@@ -1129,10 +1146,11 @@ async function loadPackDetailBase(
   scope: PackScopeResolved,
   query: z.infer<typeof packDetailQuerySchema>,
   viewerUniversityId: string | null,
-  effectiveSittingFaculties: string[] | undefined
+  effectiveSittingFaculties: string[] | undefined,
+  excludedAnnalesFacSlugs: readonly string[] = []
 ): Promise<PackDetailCatalogBase> {
   const effectiveTab = scope.kind === "residanat" ? query.tab : "annales";
-  const baseClauses = buildScopeBaseClauses(scope, effectiveTab, viewerUniversityId);
+  const baseClauses = buildScopeBaseClauses(scope, effectiveTab, viewerUniversityId, excludedAnnalesFacSlugs);
 
   const useSittingFacFacet =
     scope.kind === "externat" ||
@@ -1318,6 +1336,16 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
     let effectiveSittingFaculties = resolveEffectiveSittingFaculties(scope, effectiveTab, query);
     let isFree = resolvedCfg.accessMode === "free";
 
+    const ownedForRequestedFac =
+      scope.kind === "externat" && requestedSittingSlug
+        ? packAccesses.find(
+            (pa) =>
+              pa.kind === "externat" &&
+              pa.yearNumber === scope.yearNumber &&
+              pa.facultySlug === requestedSittingSlug
+          ) ?? null
+        : null;
+
     if (isFree) {
       access = "free";
       lockedToSittingFaculty = null;
@@ -1329,20 +1357,37 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
       packAccess?.kind === "externat" &&
       scope.yearNumber === packAccess.yearNumber
     ) {
-      const ownedCfg = resolvePackConfig(configsMap, scope.packKey, packAccess.facultySlug);
-      if (ownedCfg.accessMode === "hidden") {
-        throw new ApiError(404, "PACK_NOT_FOUND", "No pack exists with this key.");
-      }
-      if (ownedCfg.accessMode === "free") {
-        isFree = true;
-        access = "free";
+      // If the student explicitly requested a different faculty than what they own,
+      // keep it locked (so they can buy that faculty separately) instead of silently rewriting.
+      if (requestedSittingSlug && !ownedForRequestedFac) {
+        access = "locked";
         lockedToSittingFaculty = null;
       } else {
-        access = "unlocked";
-        lockedToSittingFaculty = packAccess.sittingFaculty;
-        // Strictly lock module/question counts to the student's subscribed college.
-        effectiveSittingFaculties = [packAccess.sittingFaculty];
+        const activeOwned = ownedForRequestedFac ?? packAccess;
+        const ownedCfg = resolvePackConfig(configsMap, scope.packKey, activeOwned.facultySlug);
+        if (ownedCfg.accessMode === "hidden") {
+          throw new ApiError(404, "PACK_NOT_FOUND", "No pack exists with this key.");
+        }
+        if (ownedCfg.accessMode === "free") {
+          isFree = true;
+          access = "free";
+          lockedToSittingFaculty = null;
+        } else {
+          access = "unlocked";
+          lockedToSittingFaculty = activeOwned.sittingFaculty;
+          // Strictly lock module/question counts to the student's subscribed college.
+          effectiveSittingFaculties = [activeOwned.sittingFaculty];
+        }
       }
+    } else if (
+      scope.kind === "annales" &&
+      (premiumScope?.allResidanatFaculties ||
+        (packAccess?.kind === "residanat" &&
+          scope.facultyId !== null &&
+          scope.facultyId === packAccess.facultyId))
+    ) {
+      access = "unlocked";
+      lockedToSittingFaculty = premiumScope?.allResidanatFaculties ? null : (packAccess?.sittingFaculty ?? null);
     } else if (
       scope.kind === "residanat" &&
       (premiumScope?.allResidanatFaculties ||
@@ -1362,6 +1407,11 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
       }
     }
 
+    const excludedAnnalesFacSlugs =
+      !isUnrestricted && scope.packKey === "annales-national" && isFree
+        ? getExcludedFreeAnnalesFacultySlugs(configsMap)
+        : [];
+
     const cacheKey = JSON.stringify([
       scope.packKey,
       effectiveTab,
@@ -1370,6 +1420,7 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
       effectiveSittingFaculties ? [...effectiveSittingFaculties].sort() : null,
       query.examYears ? [...query.examYears].sort((a, b) => a - b) : null,
       query.periods ? [...query.periods].sort() : null,
+      excludedAnnalesFacSlugs,
     ]);
 
     let detailBase: PackDetailCatalogBase;
@@ -1378,11 +1429,23 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
       detailBase = cached.value;
       if (cached.isStale) {
         packDetailCache.refreshInBackground(cacheKey, () =>
-          loadPackDetailBase(scope, query, viewerUniversityId, effectiveSittingFaculties)
+          loadPackDetailBase(
+            scope,
+            query,
+            viewerUniversityId,
+            effectiveSittingFaculties,
+            excludedAnnalesFacSlugs
+          )
         );
       }
     } else {
-      detailBase = await loadPackDetailBase(scope, query, viewerUniversityId, effectiveSittingFaculties);
+      detailBase = await loadPackDetailBase(
+        scope,
+        query,
+        viewerUniversityId,
+        effectiveSittingFaculties,
+        excludedAnnalesFacSlugs
+      );
       packDetailCache.set(cacheKey, detailBase);
     }
 
@@ -1517,6 +1580,10 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
 
     const pricing = buildPackPricing(scope.packKey, resolvedCfg);
     const pricingSettings = await loadPricingSettings(prisma);
+    const unlockedFacultyName =
+      access === "locked" && scope.kind === "externat" && packAccess?.kind === "externat"
+        ? packAccess.facultyName
+        : null;
 
     res.status(200).json({
       pack: {
@@ -1525,6 +1592,7 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
         accessMode: resolvedCfg.accessMode,
         access,
         lockedToSittingFaculty,
+        unlockedFacultyName,
         pricing,
         tab: effectiveTab,
         totalQuestions: detailBase.totalQuestions,
@@ -1652,12 +1720,22 @@ async function quotePack(req: Request, res: Response, next: NextFunction) {
     const body = req.body as z.infer<typeof packQuoteBodySchema>;
 
     const configsMap = await loadPackConfigsMap(prisma);
-    const facSlugForCfg = scope.kind === "externat" ? body.facultySlug ?? null : null;
-    const cfg = resolvePackConfig(configsMap, scope.packKey, facSlugForCfg);
+    const validBodyFac =
+      body.facultySlug && body.facultySlug.startsWith("fac-") && body.facultySlug !== "medicine"
+        ? body.facultySlug
+        : null;
+    const effectivePackKey =
+      scope.packKey === "residanat-national" && validBodyFac
+        ? `residanat-${validBodyFac}`
+        : scope.packKey === "annales-national" && validBodyFac
+          ? `annales-${validBodyFac}`
+          : scope.packKey;
+    const facSlugForCfg = scope.kind === "externat" ? validBodyFac : null;
+    const cfg = resolvePackConfig(configsMap, effectivePackKey, facSlugForCfg);
 
     const quote = await computePackQuote(prisma, {
       buyerUserId: userId,
-      packSlug: scope.packKey,
+      packSlug: effectivePackKey,
       cfg,
       duration: body.duration as PackDuration,
       promoCode: body.promoCode,
@@ -1689,8 +1767,18 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
     const body = req.body as z.infer<typeof createPackOrderBodySchema>;
 
     const configsMap = await loadPackConfigsMap(prisma);
-    const facSlugForCfg = scope.kind === "externat" ? body.facultySlug ?? null : scope.facultySlug;
-    const cfg = resolvePackConfig(configsMap, scope.packKey, facSlugForCfg);
+    const validBodyFac =
+      body.facultySlug && body.facultySlug.startsWith("fac-") && body.facultySlug !== "medicine"
+        ? body.facultySlug
+        : null;
+    const effectivePackKey =
+      scope.packKey === "residanat-national" && validBodyFac
+        ? `residanat-${validBodyFac}`
+        : scope.packKey === "annales-national" && validBodyFac
+          ? `annales-${validBodyFac}`
+          : scope.packKey;
+    const facSlugForCfg = scope.kind === "externat" ? validBodyFac : scope.facultySlug;
+    const cfg = resolvePackConfig(configsMap, effectivePackKey, scope.kind === "externat" ? validBodyFac : null);
 
     if (cfg.accessMode === "free") {
       throw new ApiError(400, "PACK_ALREADY_FREE", "Ce pack est déjà gratuit et débloqué.");
@@ -1816,7 +1904,7 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
     // Server-side quote recomputation (never trust client prices)
     const quote = await computePackQuote(prisma, {
       buyerUserId: userId,
-      packSlug: scope.packKey,
+      packSlug: effectivePackKey,
       cfg,
       duration: body.duration as PackDuration,
       promoCode: body.promoCode,
@@ -1824,7 +1912,7 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
     });
 
     // Resolve strict (facultyId, yearId) target for the pack
-    const target = await resolvePackTarget(prisma, scope.packKey, facSlugForCfg);
+    const target = await resolvePackTarget(prisma, effectivePackKey, facSlugForCfg);
 
     const groupMemberIds = quote.group ? quote.group.members.map((m) => m.userId) : undefined;
     const groupMemberEmails = quote.group

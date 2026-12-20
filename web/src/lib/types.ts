@@ -613,6 +613,7 @@ export interface Entitlements {
     yearId: string | null;
     year: string | null;
     packAccess?: PackAccess | null;
+    packAccesses?: PackAccess[];
     unrestricted?: boolean;
     allResidanatFaculties?: boolean;
   } | null;

@@ -16,11 +16,14 @@ import {
 import {
   areAllVisiblePacksFree,
   buildPackAccess,
+  getExcludedFreeAnnalesFacultySlugs,
+  getFreeAnnalesFacultySlugs,
   isAnyAnnalesFree,
   isPackKeyFree,
   isQuestionAllowedForUser,
   type PackConfigRow,
 } from "./pack-scope";
+import { resolvePackTarget } from "./pack-pricing";
 import { requireAuth } from "../middleware/auth";
 import questionsRouter from "../routes/questions.routes";
 
@@ -511,5 +514,236 @@ describe("Unified PackConfig + entitlements (Gratuit / Premium / Hidden)", () =>
     const onePremium = new Map(allFreeConfigs);
     onePremium.set(...makeConfig("externat-y6", "premium"));
     assert.equal(areAllVisiblePacksFree(onePremium, ["fac-alger", "fac-oran"]), false);
+  });
+
+  const resSetifAnnaleQ = {
+    yearId: "res-setif",
+    yearLabel: "Résidanat",
+    moduleId: "mod-res-setif",
+    facultyId: "fac-setif-uuid",
+    facultySlug: "fac-setif",
+    examYear: 2024,
+    sittingLabel: "Sétif 2024",
+    category: "Cardiologie",
+  };
+
+  const extY1AlgerQ = {
+    yearId: "y1-med",
+    yearLabel: "Year 1",
+    moduleId: "mod-anat",
+    facultyId: "med-fac",
+    facultySlug: "medicine",
+    examYear: null,
+    sittingLabel: "Alger 2024",
+    category: "Anatomie",
+  };
+
+  const extY1SetifQ = { ...extY1AlgerQ, sittingLabel: "Sétif 2024" };
+  const extY2SetifQ = { ...extY1SetifQ, yearId: "y2-med", yearLabel: "Year 2" };
+  const extY3SetifQ = { ...extY1SetifQ, yearId: "y3-med", yearLabel: "Year 3" };
+
+  it("1. annales-national=free + annales-fac-setif=premium excludes Sétif for free users, keeps Alger free, unlocks for Sétif buyer", () => {
+    const configs = new Map<string, PackConfigRow>([
+      makeConfig("annales-national", "free"),
+      makeConfig("annales-fac-setif", "premium"),
+    ]);
+
+    assert.deepEqual(getExcludedFreeAnnalesFacultySlugs(configs), ["fac-setif"]);
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: resSetifAnnaleQ }),
+      false
+    );
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: resAlgerAnnaleQ }),
+      true
+    );
+
+    const setifResPack = buildPackAccess({
+      facultyId: "fac-setif-uuid",
+      facultySlug: "fac-setif",
+      facultyName: "Faculté de Médecine de Sétif",
+      yearLabel: "Résidanat",
+    })!;
+    const setifBuyerScope: PremiumScope = {
+      subscriptionId: "sub-res-setif",
+      planName: "Résidanat Sétif",
+      facultyId: "fac-setif-uuid",
+      yearId: "res-setif",
+      currentPeriodEnd: new Date("2027-01-01T00:00:00.000Z"),
+      packAccess: setifResPack,
+      packs: [],
+      packAccesses: [setifResPack],
+    };
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: setifBuyerScope, configsMap: configs, q: resSetifAnnaleQ }),
+      true
+    );
+  });
+
+  it("2. annales-national=free + residanat-fac-setif=hidden blocks Sétif completely with no leak", () => {
+    const configs = new Map<string, PackConfigRow>([
+      makeConfig("annales-national", "free"),
+      makeConfig("residanat-fac-setif", "hidden"),
+    ]);
+
+    assert.deepEqual(getExcludedFreeAnnalesFacultySlugs(configs), ["fac-setif"]);
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: resSetifAnnaleQ }),
+      false
+    );
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: resAlgerAnnaleQ }),
+      true
+    );
+  });
+
+  it("3. annales-national=premium + annales-fac-alger=free allows Alger Annales and blocks Sétif Annales", () => {
+    const configs = new Map<string, PackConfigRow>([
+      makeConfig("annales-national", "premium"),
+      makeConfig("annales-fac-alger", "free"),
+    ]);
+
+    assert.deepEqual(getFreeAnnalesFacultySlugs(configs), ["fac-alger"]);
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: resAlgerAnnaleQ }),
+      true
+    );
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: resSetifAnnaleQ }),
+      false
+    );
+  });
+
+  it("4. externat-y1=free + externat-y1:fac-setif=premium allows Alger Y1 and blocks Sétif Y1 until purchased", () => {
+    const configs = new Map<string, PackConfigRow>([
+      makeConfig("externat-y1", "free"),
+      makeConfig("externat-y1:fac-setif", "premium"),
+    ]);
+
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: extY1AlgerQ }),
+      true
+    );
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: extY1SetifQ }),
+      false
+    );
+
+    const setifY1Pack = buildPackAccess({
+      facultyId: "fac-setif-uuid",
+      facultySlug: "fac-setif",
+      facultyName: "Faculté de Médecine de Sétif",
+      yearLabel: "Year 1",
+    })!;
+    const setifY1Scope: PremiumScope = {
+      subscriptionId: "sub-y1-setif",
+      planName: "Externat Y1 Sétif",
+      facultyId: "fac-setif-uuid",
+      yearId: "y1-med",
+      currentPeriodEnd: new Date("2027-01-01T00:00:00.000Z"),
+      packAccess: setifY1Pack,
+      packs: [],
+      packAccesses: [setifY1Pack],
+    };
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: setifY1Scope, configsMap: configs, q: extY1SetifQ }),
+      true
+    );
+  });
+
+  it("5. externat-y1=premium + externat-y1:fac-setif=free allows Sétif Y1 and blocks Alger Y1", () => {
+    const configs = new Map<string, PackConfigRow>([
+      makeConfig("externat-y1", "premium"),
+      makeConfig("externat-y1:fac-setif", "free"),
+    ]);
+
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: extY1SetifQ }),
+      true
+    );
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: extY1AlgerQ }),
+      false
+    );
+  });
+
+  it("6. Multi-pack ownership: owning externat-y1 + externat-y2 (Sétif) unlocks both while externat-y3 stays locked", () => {
+    const configs = new Map<string, PackConfigRow>();
+    const y1Setif = buildPackAccess({
+      facultyId: "fac-setif-uuid",
+      facultySlug: "fac-setif",
+      facultyName: "Faculté de Médecine de Sétif",
+      yearLabel: "Year 1",
+    })!;
+    const y2Setif = buildPackAccess({
+      facultyId: "fac-setif-uuid",
+      facultySlug: "fac-setif",
+      facultyName: "Faculté de Médecine de Sétif",
+      yearLabel: "Year 2",
+    })!;
+    const multiScope: PremiumScope = {
+      subscriptionId: "sub-y2-setif",
+      planName: "Externat Y2 Sétif",
+      facultyId: "fac-setif-uuid",
+      yearId: "y2-med",
+      currentPeriodEnd: new Date("2027-01-01T00:00:00.000Z"),
+      packAccess: y2Setif,
+      packs: [],
+      packAccesses: [y1Setif, y2Setif],
+    };
+
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: multiScope, configsMap: configs, q: extY1SetifQ }),
+      true
+    );
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: multiScope, configsMap: configs, q: extY2SetifQ }),
+      true
+    );
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: multiScope, configsMap: configs, q: extY3SetifQ }),
+      false
+    );
+  });
+
+  it("7. resolvePackTarget supports annales-fac-setif, residanat-national + fac-setif, annales-national + fac-setif, and rejects national without faculty", async () => {
+    const fakeClient = {
+      faculty: {
+        findFirst: async ({ where }: { where: { slug: string } }) =>
+          where.slug === "fac-setif"
+            ? { id: "fac-setif-uuid", slug: "fac-setif", name: "Faculté de Médecine de Sétif" }
+            : null,
+      },
+      year: {
+        findMany: async () => [
+          { id: "res-setif-uuid", label: "Résidanat" },
+          { id: "y1-setif-uuid", label: "1ère année" },
+        ],
+      },
+    } as unknown as PrismaClient;
+
+    const annalesSetif = await resolvePackTarget(fakeClient, "annales-fac-setif");
+    assert.equal(annalesSetif.packSlug, "annales-fac-setif");
+    assert.equal(annalesSetif.facultySlug, "fac-setif");
+    assert.equal(annalesSetif.yearId, "res-setif-uuid");
+
+    const resNatSetif = await resolvePackTarget(fakeClient, "residanat-national", "fac-setif");
+    assert.equal(resNatSetif.packSlug, "residanat-fac-setif");
+    assert.equal(resNatSetif.facultyId, "fac-setif-uuid");
+    assert.equal(resNatSetif.yearId, "res-setif-uuid");
+
+    const annalesNatSetif = await resolvePackTarget(fakeClient, "annales-national", "fac-setif");
+    assert.equal(annalesNatSetif.packSlug, "annales-fac-setif");
+    assert.equal(annalesNatSetif.facultyId, "fac-setif-uuid");
+    assert.equal(annalesNatSetif.yearId, "res-setif-uuid");
+
+    await assert.rejects(
+      () => resolvePackTarget(fakeClient, "residanat-national", null),
+      (err: unknown) => (err as { code?: string }).code === "FACULTY_REQUIRED"
+    );
+    await assert.rejects(
+      () => resolvePackTarget(fakeClient, "annales-national", undefined),
+      (err: unknown) => (err as { code?: string }).code === "FACULTY_REQUIRED"
+    );
   });
 });

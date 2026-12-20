@@ -215,8 +215,26 @@ export async function resolvePackTarget(
   packSlug: string,
   facultySlug?: string | null
 ): Promise<ResolvedPackTarget> {
-  if (packSlug.startsWith("residanat-fac-")) {
-    const slug = packSlug.slice("residanat-".length);
+  const validFacSlug =
+    facultySlug && facultySlug.startsWith("fac-") && facultySlug !== "medicine" ? facultySlug : null;
+
+  if (packSlug === "residanat-national" || packSlug === "annales-national") {
+    if (!validFacSlug) {
+      throw new ApiError(
+        400,
+        "FACULTY_REQUIRED",
+        "Veuillez sélectionner votre faculté pour acheter ce pack."
+      );
+    }
+    const effectiveSlug =
+      packSlug === "residanat-national" ? `residanat-${validFacSlug}` : `annales-${validFacSlug}`;
+    return resolvePackTarget(client, effectiveSlug, validFacSlug);
+  }
+
+  if (packSlug.startsWith("residanat-fac-") || packSlug.startsWith("annales-fac-")) {
+    const slug = packSlug.startsWith("residanat-fac-")
+      ? packSlug.slice("residanat-".length)
+      : packSlug.slice("annales-".length);
     const fac = await client.faculty.findFirst({
       where: { slug, rolloutStatus: { in: ["beta", "live"] } },
       select: { id: true, slug: true, name: true },
@@ -243,9 +261,7 @@ export async function resolvePackTarget(
   const extMatch = /^externat-y([1-6])$/.exec(packSlug);
   if (extMatch) {
     const yearNumber = Number(extMatch[1]);
-    const validSlug =
-      facultySlug && facultySlug.startsWith("fac-") && facultySlug !== "medicine" ? facultySlug : null;
-    if (!validSlug) {
+    if (!validFacSlug) {
       throw new ApiError(
         400,
         "FACULTY_REQUIRED",
@@ -253,7 +269,7 @@ export async function resolvePackTarget(
       );
     }
     const fac = await client.faculty.findFirst({
-      where: { slug: validSlug, rolloutStatus: { in: ["beta", "live"] } },
+      where: { slug: validFacSlug, rolloutStatus: { in: ["beta", "live"] } },
       select: { id: true, slug: true, name: true },
     });
     if (!fac) throw new ApiError(404, "FACULTY_NOT_FOUND", "Faculté sélectionnée introuvable.");

@@ -153,6 +153,12 @@ function OffersPageContent() {
     entitlementsRes.data,
   ]);
 
+  const ownedPackAccesses = useMemo(() => {
+    const list = entitlementsRes.data?.premium?.packAccesses;
+    if (list && list.length > 0) return list;
+    return activePackAccess ? [activePackAccess] : [];
+  }, [entitlementsRes.data?.premium?.packAccesses, activePackAccess]);
+
   const activePackHref = useMemo(() => {
     if (!activePackAccess) return isStaff ? "/qcm" : null;
     if (activePackAccess.kind === "externat") {
@@ -521,10 +527,13 @@ function OffersPageContent() {
                       <p className="mt-1 text-meta text-text-secondary">{t("packs.externatSectionSub")}</p>
                       <div className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
                         {externatPacks.map((pack) => {
-                          const isMatch = activePackAccess
-                            ? activePackAccess.kind === "externat" && pack.yearNumber === activePackAccess.yearNumber
-                            : (userYearLabel !== null && userYearLabel === pack.yearLabel) ||
-                              (userYearNumber !== null && pack.yearNumber === userYearNumber);
+                          const isMatch =
+                            ownedPackAccesses.some(
+                              (pa) => pa.kind === "externat" && pack.yearNumber === pa.yearNumber
+                            ) ||
+                            (ownedPackAccesses.length === 0 &&
+                              ((userYearLabel !== null && userYearLabel === pack.yearLabel) ||
+                                (userYearNumber !== null && pack.yearNumber === userYearNumber)));
                           return (
                             <PackCard
                               key={pack.packKey}
@@ -550,12 +559,16 @@ function OffersPageContent() {
                       <p className="mt-1 text-meta text-text-secondary">{t("packs.residanatSectionSub")}</p>
                       <div className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
                         {residanatPacks.map((pack) => {
-                          const isMatch = activePackAccess
-                            ? activePackAccess.kind === "residanat" &&
-                              pack.facultyId !== null &&
-                              pack.facultyId === activePackAccess.facultyId
-                            : (pack.facultyId !== null && pack.facultyId === userFacultyId) ||
-                              (pack.packKey === "residanat-national" && userYearLabel === "Résidanat");
+                          const isMatch =
+                            ownedPackAccesses.some(
+                              (pa) =>
+                                pa.kind === "residanat" &&
+                                pack.facultyId !== null &&
+                                pack.facultyId === pa.facultyId
+                            ) ||
+                            (ownedPackAccesses.length === 0 &&
+                              ((pack.facultyId !== null && pack.facultyId === userFacultyId) ||
+                                (pack.packKey === "residanat-national" && userYearLabel === "Résidanat")));
                           return (
                             <PackCard
                               key={pack.packKey}

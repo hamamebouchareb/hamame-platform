@@ -58,6 +58,11 @@ function QcmPageContent() {
   );
 
   const activePackAccess = entitlementsRes.data?.premium?.packAccess ?? null;
+  const ownedPackAccesses = useMemo(() => {
+    const list = entitlementsRes.data?.premium?.packAccesses;
+    if (list && list.length > 0) return list;
+    return activePackAccess ? [activePackAccess] : [];
+  }, [entitlementsRes.data?.premium?.packAccesses, activePackAccess]);
   const allPacksFree = isAllPacksFree(packsRes.data);
 
   const userYearLabel = useMemo(() => {
@@ -66,9 +71,10 @@ function QcmPageContent() {
   }, [userYearId, profileYearsRes.data]);
   const userYearNumber = useMemo(() => extractYearNumber(userYearLabel), [userYearLabel]);
 
-  const { availablePacks, hasLockedPacks } = useMemo(() => {
+  const { visiblePacks, accessiblePacks, accessibleKeySet, hasLockedPacks } = useMemo(() => {
     const visible = (packsRes.data?.packs ?? []).filter((p) => p.accessMode !== "hidden");
     const unlocked: PackSummary[] = [];
+    const unlockedKeys = new Set<string>();
     let lockedCount = 0;
 
     for (const pack of visible) {
@@ -77,55 +83,74 @@ function QcmPageContent() {
         isStaff ||
         isPackSummaryFree(pack) ||
         pack.access === "unlocked" ||
-        (activePackAccess !== null && activePackAccess.packKey === pack.packKey);
+        ownedPackAccesses.some(
+          (pa) =>
+            pa.packKey === pack.packKey ||
+            (pack.kind === "annales" && pa.kind === "residanat" && pack.facultyId !== null && pack.facultyId === pa.facultyId)
+        );
       if (accessible) {
         unlocked.push(pack);
+        unlockedKeys.add(pack.packKey);
       } else {
         lockedCount += 1;
       }
     }
 
     return {
-      availablePacks: unlocked,
+      visiblePacks: visible,
+      accessiblePacks: unlocked,
+      accessibleKeySet: unlockedKeys,
       hasLockedPacks: !allPacksFree && !isStaff && lockedCount > 0,
     };
-  }, [packsRes.data, allPacksFree, isStaff, activePackAccess]);
+  }, [packsRes.data, allPacksFree, isStaff, ownedPackAccesses]);
 
   const defaultPackKey = useMemo(() => {
-    if (availablePacks.length === 0) return "annales-national";
-    // 1. Active paid pack from entitlements
-    if (activePackAccess) {
-      const match = availablePacks.find((p) => p.packKey === activePackAccess.packKey);
+    const preferredPool = accessiblePacks.length > 0 ? accessiblePacks : visiblePacks;
+    if (preferredPool.length === 0) return "annales-national";
+    // 1. Any active paid pack from entitlements
+    for (const owned of ownedPackAccesses) {
+      const match = preferredPool.find((p) => p.packKey === owned.packKey);
       if (match) return match.packKey;
     }
     // 2. Pack matching student's profile faculty / year
     if (userYearNumber !== null) {
-      const yrMatch = availablePacks.find(
+      const yrMatch = preferredPool.find(
         (p) => p.kind === "externat" && p.yearNumber === userYearNumber
       );
       if (yrMatch) return yrMatch.packKey;
     }
     if (userFacultyId) {
-      const facMatch = availablePacks.find((p) => p.facultyId === userFacultyId);
+      const facMatch = preferredPool.find((p) => p.facultyId === userFacultyId);
       if (facMatch) return facMatch.packKey;
     }
     // 3. First available / free pack (preferring annales-national)
-    const annales = availablePacks.find((p) => p.packKey === "annales-national");
-    return annales?.packKey ?? availablePacks[0]!.packKey;
-  }, [availablePacks, activePackAccess, userYearNumber, userFacultyId]);
+    const annales = preferredPool.find((p) => p.packKey === "annales-national");
+    return annales?.packKey ?? preferredPool[0]!.packKey;
+  }, [accessiblePacks, visiblePacks, ownedPackAccesses, userYearNumber, userFacultyId]);
 
   const effectivePackKey =
-    pickedPackKey && availablePacks.some((p) => p.packKey === pickedPackKey)
+    pickedPackKey && visiblePacks.some((p) => p.packKey === pickedPackKey)
       ? pickedPackKey
       : defaultPackKey;
 
   const selectedPackObj = useMemo(
-    () => availablePacks.find((p) => p.packKey === effectivePackKey) ?? null,
-    [availablePacks, effectivePackKey]
+    () => visiblePacks.find((p) => p.packKey === effectivePackKey) ?? null,
+    [visiblePacks, effectivePackKey]
+  );
+
+  const ownedExternatForSelectedYear = useMemo(
+    () =>
+      selectedPackObj?.kind === "externat" && selectedPackObj.yearNumber
+        ? ownedPackAccesses.filter(
+            (pa) => pa.kind === "externat" && pa.yearNumber === selectedPackObj.yearNumber
+          )
+        : [],
+    [selectedPackObj, ownedPackAccesses]
   );
 
   const faculties = packsRes.data?.faculties ?? [];
   const defaultFacultySlug =
+    ownedExternatForSelectedYear[0]?.facultySlug ??
     activePackAccess?.facultySlug ??
     (userFacultyId ? (faculties.find((f) => f.facultyId === userFacultyId)?.slug ?? null) : null);
 
@@ -153,7 +178,7 @@ function QcmPageContent() {
   }
 
   function selectPackInUrl(nextPackKey: string, nextFacultySlug?: string | null) {
-    const nextPack = availablePacks.find((p) => p.packKey === nextPackKey);
+    const nextPack = visiblePacks.find((p) => p.packKey === nextPackKey);
     const facForUrl =
       nextPack?.kind === "externat"
         ? (nextFacultySlug === undefined
@@ -235,9 +260,10 @@ function QcmPageContent() {
                 aria-label={t("qcm.packSwitcherAria")}
                 className="-mx-1 flex w-full min-w-0 gap-2 overflow-x-auto px-1 pb-1 sm:order-1 sm:flex-1"
               >
-                {availablePacks.map((pack) => {
+                {visiblePacks.map((pack) => {
                   const active = pack.packKey === effectivePackKey;
                   const isFree = isPackSummaryFree(pack);
+                  const isLocked = !accessibleKeySet.has(pack.packKey);
                   return (
                     <button
                       key={pack.packKey}
@@ -249,9 +275,12 @@ function QcmPageContent() {
                         "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-3.5 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                         active
                           ? "border-accent-qcm bg-accent-qcm text-on-accent shadow-glow-qcm"
-                          : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                          : isLocked
+                            ? "border-border bg-surface-1 text-text-secondary hover:bg-surface-2 hover:text-text-primary"
+                            : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
                       )}
                     >
+                      {isLocked ? <span aria-hidden>🔒</span> : null}
                       <span>{packPillLabel(pack)}</span>
                       {isFree && !allPacksFree ? (
                         <span
@@ -269,9 +298,9 @@ function QcmPageContent() {
               </div>
             </div>
 
-            {/* Subtle Faculty Selector when viewing an Externat pack */}
+            {/* Subtle Faculty Selector when viewing an Externat pack (only locked when student owns 1 specific faculty for THIS year) */}
             {selectedPackObj?.kind === "externat" &&
-            !activePackAccess?.facultySlug &&
+            ownedExternatForSelectedYear.length !== 1 &&
             faculties.length > 0 ? (
               <div
                 aria-label={t("packs.facultySwitcherAria")}

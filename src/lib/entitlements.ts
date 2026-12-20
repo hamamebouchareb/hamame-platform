@@ -4,6 +4,8 @@ import { UNSPECIFIED_SITTING_FACULTY } from "./question-filters";
 import {
   buildPackAccess,
   EXTERNAT_YEAR_LABELS,
+  getExcludedFreeAnnalesFacultySlugs,
+  getFreeAnnalesFacultySlugs,
   isQuestionAllowedForUser,
   isQuestionPackHidden,
   normalizeYearScope,
@@ -1180,6 +1182,42 @@ export function buildEntitledQuestionPrismaFilter(
     opts?.facultySlug ?? (sittingFac ? SITTING_FACULTY_TO_SLUG[sittingFac] ?? null : null);
 
   if (opts && isAnnalesFreeScope({ ...opts, facultySlug: facSlug }, configsMap)) {
+    if (configsMap) {
+      if (opts.packKey && opts.packKey.startsWith("annales-fac-")) {
+        const slug = opts.packKey.slice("annales-".length);
+        return {
+          examYear: { not: null },
+          unit: { module: { year: { label: "Résidanat", faculty: { slug } } } },
+        };
+      }
+      if (resolvePackConfig(configsMap, "annales-national").accessMode === "free") {
+        const excluded = getExcludedFreeAnnalesFacultySlugs(configsMap);
+        return {
+          examYear: { not: null },
+          unit: {
+            module: {
+              year: {
+                label: "Résidanat",
+                ...(excluded.length > 0 ? { faculty: { slug: { notIn: excluded } } } : {}),
+              },
+            },
+          },
+        };
+      }
+      if (facSlug) {
+        return {
+          examYear: { not: null },
+          unit: { module: { year: { label: "Résidanat", faculty: { slug: facSlug } } } },
+        };
+      }
+      const freeSlugs = getFreeAnnalesFacultySlugs(configsMap);
+      return freeSlugs.length > 0
+        ? {
+            examYear: { not: null },
+            unit: { module: { year: { label: "Résidanat", faculty: { slug: { in: freeSlugs } } } } },
+          }
+        : { id: { in: [] } };
+    }
     return {
       examYear: { not: null },
       unit: { module: { year: { label: "Résidanat" } } },
@@ -1265,19 +1303,25 @@ export function buildEntitledQuestionPrismaFilter(
 
   if (configsMap) {
     if (resolvePackConfig(configsMap, "annales-national").accessMode === "free") {
+      const excluded = getExcludedFreeAnnalesFacultySlugs(configsMap);
       orClauses.push({
         examYear: { not: null },
-        unit: { module: { year: { label: "Résidanat" } } },
+        unit: {
+          module: {
+            year: {
+              label: "Résidanat",
+              ...(excluded.length > 0 ? { faculty: { slug: { notIn: excluded } } } : {}),
+            },
+          },
+        },
       });
     } else {
-      for (const [key, row] of configsMap.entries()) {
-        if (key.startsWith("annales-fac-") && row.accessMode === "free") {
-          const slug = key.slice("annales-".length);
-          orClauses.push({
-            examYear: { not: null },
-            unit: { module: { year: { label: "Résidanat", faculty: { slug } } } },
-          });
-        }
+      const freeSlugs = getFreeAnnalesFacultySlugs(configsMap);
+      if (freeSlugs.length > 0) {
+        orClauses.push({
+          examYear: { not: null },
+          unit: { module: { year: { label: "Résidanat", faculty: { slug: { in: freeSlugs } } } } },
+        });
       }
     }
 
@@ -1360,6 +1404,25 @@ export function buildEntitledCountsSqlClause(
     opts.facultySlug ?? (sittingFac ? SITTING_FACULTY_TO_SLUG[sittingFac] ?? null : null);
 
   if (isAnnalesFreeScope({ ...opts, facultySlug: facSlug }, configsMap)) {
+    if (configsMap) {
+      if (opts.packKey && opts.packKey.startsWith("annales-fac-")) {
+        const slug = opts.packKey.slice("annales-".length);
+        return Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat' AND f.slug = ${slug})`;
+      }
+      if (resolvePackConfig(configsMap, "annales-national").accessMode === "free") {
+        const excluded = getExcludedFreeAnnalesFacultySlugs(configsMap);
+        return excluded.length > 0
+          ? Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat' AND f.slug <> ALL(${excluded}::text[]))`
+          : Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat')`;
+      }
+      if (facSlug) {
+        return Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat' AND f.slug = ${facSlug})`;
+      }
+      const freeSlugs = getFreeAnnalesFacultySlugs(configsMap);
+      return freeSlugs.length > 0
+        ? Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat' AND f.slug = ANY(${freeSlugs}::text[]))`
+        : Prisma.sql`FALSE`;
+    }
     return Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat')`;
   }
 
@@ -1411,13 +1474,18 @@ export function buildEntitledCountsSqlClause(
 
   if (configsMap) {
     if (resolvePackConfig(configsMap, "annales-national").accessMode === "free") {
-      orClauses.push(Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat')`);
+      const excluded = getExcludedFreeAnnalesFacultySlugs(configsMap);
+      orClauses.push(
+        excluded.length > 0
+          ? Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat' AND f.slug <> ALL(${excluded}::text[]))`
+          : Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat')`
+      );
     } else {
-      for (const [key, row] of configsMap.entries()) {
-        if (key.startsWith("annales-fac-") && row.accessMode === "free") {
-          const slug = key.slice("annales-".length);
-          orClauses.push(Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat' AND f.slug = ${slug})`);
-        }
+      const freeSlugs = getFreeAnnalesFacultySlugs(configsMap);
+      if (freeSlugs.length > 0) {
+        orClauses.push(
+          Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat' AND f.slug = ANY(${freeSlugs}::text[]))`
+        );
       }
     }
 

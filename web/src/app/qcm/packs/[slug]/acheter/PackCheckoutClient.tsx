@@ -19,6 +19,7 @@ import {
   Select,
 } from "@/components";
 import type {
+  Entitlements,
   PackDetail,
   PackDuration,
   PackOrderSummary,
@@ -82,6 +83,9 @@ export default function PackCheckoutClient({
     canFetch ? `/packs/${encodeURIComponent(packSlug)}` : null
   );
   const catalogRes = useApiResource<PacksCatalogResponse>(canFetch ? "/packs" : null);
+  const entitlementsRes = useApiResource<Entitlements>(
+    canFetch ? "/subscriptions/me/entitlements" : null
+  );
 
   const [step, setStep] = useState<CheckoutStep>(1);
   const [selectedFacultySlug, setSelectedFacultySlug] = useState<string>(initialFacultySlug ?? "");
@@ -140,14 +144,21 @@ export default function PackCheckoutClient({
       : null;
   const faculties = useMemo(() => catalogRes.data?.faculties ?? [], [catalogRes.data]);
 
-  // Default Externat faculty to user's profile faculty if not specified in URL
+  const needsFacultySelection = Boolean(
+    pack &&
+      (pack.kind === "externat" ||
+        packSlug === "residanat-national" ||
+        packSlug === "annales-national")
+  );
+
+  // Default faculty to user's profile faculty when a faculty pick is required and not specified in URL
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    if (!pack || pack.kind !== "externat" || selectedFacultySlug) return;
+    if (!needsFacultySelection || selectedFacultySlug) return;
     if (!user?.facultyId || faculties.length === 0) return;
     const match = faculties.find((f) => f.facultyId === user.facultyId);
     if (match) setSelectedFacultySlug(match.slug);
-  }, [pack, selectedFacultySlug, user?.facultyId, faculties]);
+  }, [needsFacultySelection, selectedFacultySlug, user?.facultyId, faculties]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // Handle return from Chargily hosted checkout (?orderId=...)
@@ -191,8 +202,63 @@ export default function PackCheckoutClient({
     proceedToStep2();
   }
 
-  const effectiveFacultySlug =
-    pack?.kind === "externat" ? selectedFacultySlug || null : pack?.facultySlug ?? null;
+  const effectiveFacultySlug = needsFacultySelection
+    ? selectedFacultySlug || null
+    : pack?.facultySlug ?? null;
+
+  const isPackCurrentlyFree = Boolean(
+    pack && (pack.isFree || pack.accessMode === "free" || pack.access === "free")
+  );
+
+  // Automatically re-fetch live server quote whenever faculty or duration changes so
+  // per-faculty prices and Free-mode overrides update immediately.
+  useEffect(() => {
+    if (!canFetch || !pack || isPackCurrentlyFree || step === 3) return;
+    if (needsFacultySelection && !effectiveFacultySlug) return;
+    let cancelled = false;
+    const payload: Record<string, unknown> = { duration };
+    if (effectiveFacultySlug) payload.facultySlug = effectiveFacultySlug;
+    if (appliedPromoCode) payload.promoCode = appliedPromoCode;
+    if (validatedGroupEmails && validatedGroupEmails.length > 0) {
+      payload.groupMemberEmails = validatedGroupEmails;
+    }
+    void (async () => {
+      setQuoteBusy(true);
+      setQuoteError(null);
+      try {
+        const res = await apiFetch<{ quote: PackQuote }>(
+          `/packs/${encodeURIComponent(packSlug)}/quote`,
+          {
+            method: "POST",
+            body: JSON.stringify(payload),
+          }
+        );
+        if (!cancelled) setQuote(res.quote);
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setQuote(null);
+          setQuoteError(err instanceof ApiError ? err.message : t("auth.genericError"));
+        }
+      } finally {
+        if (!cancelled) setQuoteBusy(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    canFetch,
+    pack,
+    packSlug,
+    isPackCurrentlyFree,
+    step,
+    needsFacultySelection,
+    effectiveFacultySlug,
+    duration,
+    appliedPromoCode,
+    validatedGroupEmails,
+    t,
+  ]);
 
   async function fetchQuote(opts?: {
     nextDuration?: PackDuration;
@@ -231,9 +297,6 @@ export default function PackCheckoutClient({
 
   function handleSelectDuration(nextDur: PackDuration) {
     setDuration(nextDur);
-    if (canFetch && pack && pack.accessMode !== "free" && (appliedPromoCode || validatedGroupEmails)) {
-      void fetchQuote({ nextDuration: nextDur });
-    }
   }
 
   async function handleApplyPromo() {
@@ -314,7 +377,7 @@ export default function PackCheckoutClient({
 
   function proceedToStep2() {
     setSubmitError(null);
-    if (pack?.kind === "externat" && !effectiveFacultySlug) {
+    if (needsFacultySelection && !effectiveFacultySlug) {
       setQuoteError(t("checkout.selectFacultyHint"));
       return;
     }
@@ -396,12 +459,41 @@ export default function PackCheckoutClient({
       ? `/qcm/packs/${encodeURIComponent(packSlug)}?faculty=${encodeURIComponent(effectiveFacultySlug)}`
       : `/qcm/packs/${encodeURIComponent(packSlug)}`;
 
-  const isPackCurrentlyFree = Boolean(
-    pack && (pack.isFree || pack.accessMode === "free" || pack.access === "free")
-  );
-  const directStudyHref = `/qcm?pack=${encodeURIComponent(packSlug)}${
-    effectiveFacultySlug ? `&faculty=${encodeURIComponent(effectiveFacultySlug)}` : ""
-  }`;
+  const directStudyHref = `/qcm?pack=${encodeURIComponent(
+    packSlug === "residanat-national" && effectiveFacultySlug
+      ? `residanat-${effectiveFacultySlug}`
+      : packSlug === "annales-national" && effectiveFacultySlug
+        ? `annales-${effectiveFacultySlug}`
+        : packSlug
+  )}${pack?.kind === "externat" && effectiveFacultySlug ? `&faculty=${encodeURIComponent(effectiveFacultySlug)}` : ""}`;
+
+  const ownedPackAccesses = useMemo(() => {
+    const prem = entitlementsRes.data?.premium;
+    if (!prem) return [];
+    if (prem.packAccesses && prem.packAccesses.length > 0) return prem.packAccesses;
+    return prem.packAccess ? [prem.packAccess] : [];
+  }, [entitlementsRes.data?.premium]);
+
+  const alreadyOwnsSelectedPack = useMemo(() => {
+    if (!pack || ownedPackAccesses.length === 0) return false;
+    if (pack.kind === "externat") {
+      if (!effectiveFacultySlug) return false;
+      return ownedPackAccesses.some(
+        (pa) =>
+          pa.kind === "externat" &&
+          pa.yearNumber === pack.yearNumber &&
+          pa.facultySlug === effectiveFacultySlug
+      );
+    }
+    if (entitlementsRes.data?.premium?.allResidanatFaculties) return true;
+    const targetFacSlug = effectiveFacultySlug ?? pack.facultySlug;
+    if (!targetFacSlug) return false;
+    return ownedPackAccesses.some(
+      (pa) => pa.kind === "residanat" && pa.facultySlug === targetFacSlug
+    );
+  }, [pack, ownedPackAccesses, effectiveFacultySlug, entitlementsRes.data?.premium?.allResidanatFaculties]);
+
+  const isSelectedFacultyFree = Boolean(quote?.isFree);
 
   if (isPackCurrentlyFree && step !== 3) {
     return (
@@ -547,7 +639,7 @@ export default function PackCheckoutClient({
 
       {/* STEP 1: DÉTAILS */}
       {pack && !(pack.accessMode === "free" || pack.isFree) && step === 1 ? (
-        <div className="mt-section-gap flex flex-col gap-section-gap" data-checkout-step="1">
+        <div className="mt-section-gap flex flex-col gap-section-gap overflow-x-clip pb-24" data-checkout-step="1">
           {/* Pack Summary Card */}
           <Card className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -563,13 +655,17 @@ export default function PackCheckoutClient({
               </Link>
             </div>
 
-            {pack.kind === "externat" ? (
+            {needsFacultySelection ? (
               <div className="border-t border-border pt-3">
                 <Select
                   id="checkout-faculty"
                   label={t("checkout.selectFaculty")}
                   value={selectedFacultySlug}
-                  onChange={(e) => setSelectedFacultySlug(e.target.value)}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setSelectedFacultySlug(next);
+                    if (!next) setQuote(null);
+                  }}
                 >
                   <option value="">—</option>
                   {faculties.map((f) => (
@@ -581,10 +677,36 @@ export default function PackCheckoutClient({
                 <p className="mt-1 text-caption text-text-tertiary">{t("checkout.selectFacultyHint")}</p>
               </div>
             ) : null}
+
+            {alreadyOwnsSelectedPack && !isSelectedFacultyFree ? (
+              <div
+                role="status"
+                className="rounded-input border border-accent-primary/40 bg-surface-2 px-3.5 py-2.5 text-meta font-medium text-text-primary"
+              >
+                {t("checkout.alreadyOwnedBanner")}
+              </div>
+            ) : null}
           </Card>
 
+          {isSelectedFacultyFree ? (
+            <Card className="flex flex-col gap-4 border-success/45 bg-success/[0.08]" data-checkout-faculty-free>
+              <span className="w-fit rounded-pill border border-success/40 bg-success/15 px-3 py-1 text-caption font-bold text-success">
+                {t("freeMode.badge")}
+              </span>
+              <h2 className="font-display text-h3 font-bold text-text-primary">
+                {t("checkout.packFreeForFacultyTitle")}
+              </h2>
+              <p className="text-body text-text-secondary">{t("checkout.packFreeNoticeDesc")}</p>
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+                <ButtonLink href={directStudyHref} variant="primary" className="w-full sm:w-auto">
+                  {t("packs.accessPack")} →
+                </ButtonLink>
+              </div>
+            </Card>
+          ) : null}
+
           {/* Duration Selector Cards (1 an / 3 mois / 1 mois) */}
-          {pricing ? (
+          {pricing && !isSelectedFacultyFree ? (
             <section aria-labelledby="duration-heading">
               <h2 id="duration-heading" className="font-display text-h3 font-bold text-text-primary">
                 {t("checkout.chooseDuration")}
@@ -641,8 +763,10 @@ export default function PackCheckoutClient({
             </section>
           ) : null}
 
-          {/* Promo or Referral Code Box */}
-          <Card className="flex flex-col gap-3">
+          {!isSelectedFacultyFree ? (
+            <>
+              {/* Promo or Referral Code Box */}
+              <Card className="flex flex-col gap-3">
             <h3 className="font-display text-body font-semibold text-text-primary">
               {t("checkout.promoTitle")}
             </h3>
@@ -813,17 +937,20 @@ export default function PackCheckoutClient({
                 data-proceed-step2-btn
                 onClick={proceedToStep2}
                 disabled={quoteBusy}
+                className="w-full sm:w-auto"
               >
                 {t("checkout.ctaBuy")}
               </Button>
             </div>
           </Card>
+            </>
+          ) : null}
         </div>
       ) : null}
 
       {/* STEP 2: PAIEMENT */}
       {pack && step === 2 ? (
-        <div className="mt-section-gap flex flex-col gap-section-gap" data-checkout-step="2">
+        <div className="mt-section-gap flex flex-col gap-section-gap overflow-x-clip pb-24" data-checkout-step="2">
           <Card className="border-accent-primary/40 bg-accent-primary/5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>

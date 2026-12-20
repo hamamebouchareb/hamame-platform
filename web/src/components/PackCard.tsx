@@ -71,8 +71,7 @@ export function PackCard({
   const isFree =
     pack.access === "free" ||
     pack.accessMode === "free" ||
-    pack.isFree ||
-    (pack.pricing?.startingPriceDzd ?? null) === 0;
+    pack.isFree;
   const isUnlocked = isFree || pack.access === "unlocked";
   const pct =
     pack.totalQuestions > 0

@@ -313,9 +313,40 @@ export function areAllVisiblePacksFree(
   return visibleModes.length > 0 && visibleModes.every((mode) => mode === "free");
 }
 
+export function getExcludedFreeAnnalesFacultySlugs(
+  configsMap: Map<string, PackConfigRow>
+): string[] {
+  if (resolvePackConfig(configsMap, "annales-national").accessMode !== "free") {
+    return [];
+  }
+  const excluded = new Set<string>();
+  for (const [key, row] of configsMap.entries()) {
+    if (key.startsWith("annales-fac-") && row.accessMode !== "free") {
+      excluded.add(key.slice("annales-".length));
+    } else if (key.startsWith("residanat-fac-") && row.accessMode === "hidden") {
+      excluded.add(key.slice("residanat-".length));
+    }
+  }
+  return [...excluded].sort();
+}
+
+export function getFreeAnnalesFacultySlugs(
+  configsMap: Map<string, PackConfigRow>
+): string[] {
+  const free = new Set<string>();
+  for (const [key, row] of configsMap.entries()) {
+    if (!key.startsWith("annales-fac-") || row.accessMode !== "free") continue;
+    const slug = key.slice("annales-".length);
+    if (resolvePackConfig(configsMap, `residanat-${slug}`).accessMode !== "hidden") {
+      free.add(slug);
+    }
+  }
+  return [...free].sort();
+}
+
 /**
  * Returns true if the question's governing pack is explicitly configured as "hidden"
- * in PackConfig (and not explicitly surfaced via a faculty-specific "free" Annales pack).
+ * in PackConfig.
  */
 export function isQuestionPackHidden(
   q: {
@@ -337,12 +368,10 @@ export function isQuestionPackHidden(
 
   if (q.yearLabel === "Résidanat") {
     if (facSlug) {
-      const resFacMode = resolvePackConfig(configsMap, `residanat-${facSlug}`).accessMode;
-      if (resFacMode === "hidden") {
-        const facAnnalesCfg = configsMap.get(`annales-${facSlug}`);
-        if (q.examYear !== null && facAnnalesCfg?.accessMode === "free") {
-          return false;
-        }
+      if (resolvePackConfig(configsMap, `residanat-${facSlug}`).accessMode === "hidden") {
+        return true;
+      }
+      if (q.examYear !== null && configsMap.get(`annales-${facSlug}`)?.accessMode === "hidden") {
         return true;
       }
     } else {
@@ -396,20 +425,20 @@ export function isQuestionAllowedForUser(
   }
 
   // 2. Check Résidanat + Annales pack configs consistently.
-  //    - If residanat-<facSlug> is "hidden", do NOT leak its questions from annales-national;
-  //      only allow if annales-<facSlug> is explicitly configured as "free" and q.examYear !== null.
-  //    - Otherwise, if q.examYear !== null and annales-<facSlug> (falling back to annales-national)
-  //      is "free", allow; if Annales is "hidden" or "premium", fall through to Résidanat checks
-  //      so a free or owned Résidanat pack still grants access.
   if (q.yearLabel === "Résidanat") {
     const resFacMode = facSlug ? resolvePackConfig(configsMap, `residanat-${facSlug}`).accessMode : null;
     const resNatMode = resolvePackConfig(configsMap, "residanat-national").accessMode;
 
+    // 2a. Hidden faculty (either residanat-<fac> hidden OR annales-<fac> hidden for exam questions)
+    //     never leaks through annales-national or residanat-national.
     if (resFacMode === "hidden") {
-      const facAnnalesCfg = facSlug ? configsMap.get(`annales-${facSlug}`) : undefined;
-      return q.examYear !== null && facAnnalesCfg?.accessMode === "free";
+      return false;
+    }
+    if (facSlug && q.examYear !== null && configsMap.get(`annales-${facSlug}`)?.accessMode === "hidden") {
+      return false;
     }
 
+    // 2b. Official exam questions (examYear !== null): faculty override beats annales-national.
     if (q.examYear !== null) {
       const facAnnalesCfg = facSlug ? configsMap.get(`annales-${facSlug}`) : undefined;
       const natAnnalesCfg = configsMap.get("annales-national");
@@ -419,10 +448,8 @@ export function isQuestionAllowedForUser(
       }
     }
 
-    if (resFacMode === "free") {
-      return true;
-    }
-    if (resNatMode === "free") {
+    // 2c. Free Résidanat pack.
+    if (resFacMode === "free" || resNatMode === "free") {
       return true;
     }
     if (!facSlug && resNatMode === "hidden") {

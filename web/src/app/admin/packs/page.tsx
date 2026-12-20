@@ -34,6 +34,7 @@ interface AdminPackRow {
   isFacultyOverride: boolean;
   defaultAccessMode: "free" | "premium";
   accessMode: PackAccessMode;
+  inheritedFrom?: string | null;
   price1MonthDzd: number | null;
   price3MonthsDzd: number | null;
   price1YearDzd: number | null;
@@ -794,9 +795,16 @@ export default function AdminPacksPage() {
 
               {grouped.map((group) => (
                 <section key={group.key} className="flex flex-col gap-3">
-                  <h2 className="font-display text-h3 font-semibold text-text-primary">
-                    {group.title} ({group.rows.length})
-                  </h2>
+                  <div>
+                    <h2 className="font-display text-h3 font-semibold text-text-primary">
+                      {group.title} ({group.rows.length})
+                    </h2>
+                    {group.key === "annales" ? (
+                      <p className="mt-1 text-meta text-text-secondary">
+                        {t("adminPacks.annalesExclusionNote")}
+                      </p>
+                    ) : null}
+                  </div>
 
                   {/* Desktop Table (lg+) */}
                   <Card className="hidden overflow-x-auto p-0 lg:block">
@@ -836,6 +844,10 @@ export default function AdminPacksPage() {
                                     {row.isCustomized ? (
                                       <span className="rounded-pill border border-accent-primary/40 bg-accent-primary/10 px-2 py-0.5 font-semibold text-accent-soft">
                                         {t("adminPacks.customizedBadge")}
+                                      </span>
+                                    ) : row.inheritedFrom ? (
+                                      <span className="rounded-pill border border-border bg-surface-2 px-2 py-0.5 font-medium text-text-secondary">
+                                        {t("adminPacks.inheritedBadge")}
                                       </span>
                                     ) : null}
                                     {dirty ? (
@@ -987,6 +999,10 @@ export default function AdminPacksPage() {
                               {row.isCustomized ? (
                                 <span className="rounded-pill border border-accent-primary/40 bg-accent-primary/10 px-2 py-0.5 font-semibold text-accent-soft">
                                   {t("adminPacks.customizedBadge")}
+                                </span>
+                              ) : row.inheritedFrom ? (
+                                <span className="rounded-pill border border-border bg-surface-2 px-2 py-0.5 font-medium text-text-secondary">
+                                  {t("adminPacks.inheritedBadge")}
                                 </span>
                               ) : null}
                               {dirty ? (
