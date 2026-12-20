@@ -347,7 +347,7 @@ export default function ProfilePage() {
               className="absolute inset-0 opacity-60"
               style={{
                 backgroundImage:
-                  "radial-gradient(rgba(255, 255, 255, 0.28) 1px, transparent 1px)",
+                  "radial-gradient(color-mix(in srgb, var(--color-on-accent) 28%, transparent) 1px, transparent 1px)",
                 backgroundSize: "16px 16px",
               }}
             />
@@ -514,7 +514,7 @@ export default function ProfilePage() {
                   n: progress.data?.streak.longestStreakDays ?? 0,
                 })}
                 icon={
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-control bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-control bg-accent-primary/12 text-accent-soft">
                     <Icon name="flame" size={16} />
                   </span>
                 }
@@ -526,7 +526,7 @@ export default function ProfilePage() {
                 value={overallAccuracy !== null ? `${overallAccuracy}%` : "—"}
                 subtitle={t("suivi.accuracySubtitle")}
                 icon={
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-control bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-control bg-success/12 text-success">
                     <Icon name="target" size={16} />
                   </span>
                 }
@@ -803,10 +803,10 @@ export default function ProfilePage() {
                 </p>
                 {gradedCount > 0 ? (
                   <div className="flex flex-wrap items-center gap-2 text-caption font-semibold tabular-nums">
-                    <span className="inline-flex items-center gap-1 rounded-pill border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-0.5 text-emerald-700 dark:text-emerald-300">
+                    <span className="inline-flex items-center gap-1 rounded-pill border border-success/35 bg-success/12 px-2.5 py-0.5 text-success">
                       ✓ {t("suivi.qcmCorrectCount", { count: qcmCorrect, pct: overallAccuracy ?? 0 })}
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-pill border border-rose-500/35 bg-rose-500/12 px-2.5 py-0.5 text-rose-700 dark:text-rose-300">
+                    <span className="inline-flex items-center gap-1 rounded-pill border border-danger/35 bg-danger/12 px-2.5 py-0.5 text-danger">
                       ✕{" "}
                       {t("suivi.qcmIncorrectCount", {
                         count: qcmIncorrect,

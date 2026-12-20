@@ -863,8 +863,8 @@ export default function DashboardPage() {
 
             {/* Subscription / Free-Mode status card */}
             {allPacksFree ? (
-              <article className="rounded-card border border-emerald-500/45 bg-emerald-500/[0.08] p-card-padding shadow-card">
-                <span className="inline-flex items-center rounded-pill border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+              <article className="rounded-card border border-success/45 bg-success/[0.08] p-card-padding shadow-card">
+                <span className="inline-flex items-center rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-[11px] font-bold text-success">
                   {t("freeMode.badge")}
                 </span>
                 <p className="mt-2 font-display text-h3 font-semibold text-text-primary">

@@ -99,21 +99,21 @@ const PREFERENCE_ROWS: {
     labelKey: "settings.prefDaily",
     descriptionKey: "settings.prefDailyDesc",
     icon: "target",
-    iconTone: "bg-accent-primary/15 text-accent-primary",
+    iconTone: "bg-accent-primary/12 text-accent-soft",
   },
   {
     key: "streakAtRisk",
     labelKey: "settings.prefStreak",
     descriptionKey: "settings.prefStreakDesc",
     icon: "flame",
-    iconTone: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+    iconTone: "bg-warning/12 text-warning",
   },
   {
     key: "badgeEarned",
     labelKey: "settings.prefBadge",
     descriptionKey: "settings.prefBadgeDesc",
     icon: "trophy",
-    iconTone: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+    iconTone: "bg-success/12 text-success",
   },
 ];
 
@@ -1427,31 +1427,31 @@ export default function SettingsPage() {
                     </h2>
                   </div>
 
-                  <span
-                    className={cx(
-                      "inline-flex items-center gap-1.5 rounded-pill border px-3 py-1 text-caption font-semibold",
-                      !push.isSupported
-                        ? "border-border bg-surface-2 text-text-tertiary"
-                        : notificationPermission === "denied"
-                          ? "border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300"
-                          : push.isSubscribed
-                            ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                            : "border-border bg-surface-2 text-text-secondary"
-                    )}
-                  >
                     <span
                       className={cx(
-                        "h-2 w-2 rounded-full",
+                        "inline-flex items-center gap-1.5 rounded-pill border px-3 py-1 text-caption font-semibold",
                         !push.isSupported
-                          ? "bg-text-tertiary"
+                          ? "border-border bg-surface-2 text-text-tertiary"
                           : notificationPermission === "denied"
-                            ? "bg-amber-500"
+                            ? "border-warning/40 bg-warning/12 text-warning"
                             : push.isSubscribed
-                              ? "bg-emerald-500"
-                              : "bg-text-tertiary"
+                              ? "border-success/40 bg-success/12 text-success"
+                              : "border-border bg-surface-2 text-text-secondary"
                       )}
-                      aria-hidden
-                    />
+                    >
+                      <span
+                        className={cx(
+                          "h-2 w-2 rounded-full",
+                          !push.isSupported
+                            ? "bg-text-tertiary"
+                            : notificationPermission === "denied"
+                              ? "bg-warning"
+                              : push.isSubscribed
+                                ? "bg-success"
+                                : "bg-text-tertiary"
+                        )}
+                        aria-hidden
+                      />
                     <span>
                       {!push.isSupported
                         ? t("settings.pushBadgeUnsupported")

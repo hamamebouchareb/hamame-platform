@@ -24,24 +24,17 @@ function formatDateShort(iso: string, lang: UiLanguage): string {
 }
 
 function badgeAccent(type?: string): { border: string; medallion: string; glow: string } {
-  if (type === "streak") {
-    return {
-      border: "border-amber-500/40",
-      medallion: "bg-amber-500/15 text-amber-600 ring-1 ring-amber-500/30 dark:text-amber-400",
-      glow: "from-amber-500/10 via-surface-1 to-surface-1",
-    };
-  }
   if (type === "accuracy") {
     return {
-      border: "border-emerald-500/40",
-      medallion: "bg-emerald-500/15 text-emerald-600 ring-1 ring-emerald-500/30 dark:text-emerald-400",
-      glow: "from-emerald-500/10 via-surface-1 to-surface-1",
+      border: "border-success/35",
+      medallion: "bg-success/12 text-success ring-1 ring-success/25",
+      glow: "from-success/10 via-surface-1 to-surface-1",
     };
   }
   return {
-    border: "border-indigo-500/40",
-    medallion: "bg-indigo-500/15 text-indigo-600 ring-1 ring-indigo-500/30 dark:text-indigo-400",
-    glow: "from-indigo-500/10 via-surface-1 to-surface-1",
+    border: "border-accent-primary/35",
+    medallion: "bg-accent-primary/12 text-accent-soft ring-1 ring-accent-primary/25",
+    glow: "from-accent-primary/10 via-surface-1 to-surface-1",
   };
 }
 
@@ -161,7 +154,7 @@ export function BadgeShelf({
             {t("badges.title")}
           </h2>
           {!loading && badges.length > 0 ? (
-            <span className="inline-flex items-center rounded-pill border border-accent-primary/35 bg-accent-primary/10 px-2.5 py-0.5 text-caption font-semibold tabular-nums text-accent-primary">
+            <span className="inline-flex items-center rounded-pill border border-accent-primary/35 bg-accent-primary/10 px-2.5 py-0.5 text-caption font-semibold tabular-nums text-accent-soft">
               {t("badges.unlockedCount", { earned: earnedCount, total: badges.length })}
             </span>
           ) : null}
