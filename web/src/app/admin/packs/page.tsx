@@ -21,8 +21,17 @@ import {
 import type { PackQuoteMember, PricingSettings } from "@/lib/types";
 
 type PackAccessMode = "free" | "premium" | "hidden";
+type PackStatusFilter = "all" | PackAccessMode | "mixed";
 type PackGroup = "annales" | "externat" | "residanat";
 type AdminTab = "packs" | "settings" | "promos" | "orders";
+
+interface ParentGroupSummary {
+  state: PackAccessMode | "mixed";
+  freeCount: number;
+  premiumCount: number;
+  hiddenCount: number;
+  totalCount: number;
+}
 
 interface AdminPackRow {
   configKey: string;
@@ -32,6 +41,9 @@ interface AdminPackRow {
   facultyName: string | null;
   yearNumber: number | null;
   isFacultyOverride: boolean;
+  parentKey?: string | null;
+  isParent?: boolean;
+  groupSummary?: ParentGroupSummary | null;
   defaultAccessMode: "free" | "premium";
   accessMode: PackAccessMode;
   inheritedFrom?: string | null;
@@ -44,6 +56,30 @@ interface AdminPackRow {
   isCustomized: boolean;
   questionCount: number;
   updatedAt: string | null;
+}
+
+function normalizeSearchText(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+function summarizeModes(modes: readonly PackAccessMode[]): ParentGroupSummary {
+  let freeCount = 0;
+  let premiumCount = 0;
+  let hiddenCount = 0;
+  for (const m of modes) {
+    if (m === "free") freeCount += 1;
+    else if (m === "hidden") hiddenCount += 1;
+    else premiumCount += 1;
+  }
+  const totalCount = modes.length;
+  let state: PackAccessMode | "mixed" = "mixed";
+  if (totalCount === 0 || premiumCount === totalCount) state = "premium";
+  else if (freeCount === totalCount) state = "free";
+  else if (hiddenCount === totalCount) state = "hidden";
+  return { state, freeCount, premiumCount, hiddenCount, totalCount };
 }
 
 interface AdminPacksResponse {
@@ -199,7 +235,10 @@ export default function AdminPacksPage() {
   );
   const [search, setSearch] = useState("");
   const [groupFilter, setGroupFilter] = useState<"all" | PackGroup>("all");
-  const [showExternatFaculties, setShowExternatFaculties] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<PackStatusFilter>("all");
+  const [facultyFilter, setFacultyFilter] = useState<string>("all");
+  const [hideEmptyPacks, setHideEmptyPacks] = useState(false);
+  const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>({});
   const [drafts, setDrafts] = useState<Record<string, DraftRow>>({});
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [savingAll, setSavingAll] = useState(false);
@@ -278,18 +317,62 @@ export default function AdminPacksPage() {
     [data, drafts]
   );
 
+  const childrenByParentKey = useMemo(() => {
+    const map = new Map<string, AdminPackRow[]>();
+    for (const row of data?.packs ?? []) {
+      const pKey = row.parentKey ?? null;
+      if (!pKey) continue;
+      const list = map.get(pKey) ?? [];
+      list.push(row);
+      map.set(pKey, list);
+    }
+    return map;
+  }, [data]);
+
+  const liveGroupSummaryByParent = useMemo(() => {
+    const map = new Map<string, ParentGroupSummary>();
+    for (const [parentKey, children] of childrenByParentKey.entries()) {
+      const modes = children.map((c) => drafts[c.configKey]?.accessMode ?? c.accessMode);
+      map.set(parentKey, summarizeModes(modes));
+    }
+    return map;
+  }, [childrenByParentKey, drafts]);
+
+  const facultyOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const row of data?.packs ?? []) {
+      if (row.facultySlug && row.facultyName && !map.has(row.facultySlug)) {
+        const short = row.facultyName.replace(/^Facult[ée] de M[ée]decine\s*(—\s*|d'|de\s+)/i, "").trim();
+        map.set(row.facultySlug, short || row.facultyName);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([slug, name]) => ({ slug, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, "fr"));
+  }, [data]);
+
   const packKpis = useMemo(() => {
     let free = 0;
     let premium = 0;
     let hidden = 0;
+    let mixed = 0;
     for (const row of data?.packs ?? []) {
+      if (row.isParent || !row.parentKey) {
+        const sum = liveGroupSummaryByParent.get(row.configKey);
+        if (sum?.state === "mixed") mixed += 1;
+        continue;
+      }
       const mode = drafts[row.configKey]?.accessMode ?? row.accessMode;
       if (mode === "free") free += 1;
       else if (mode === "hidden") hidden += 1;
       else premium += 1;
     }
-    return { free, premium, hidden };
-  }, [data, drafts]);
+    return { free, premium, hidden, mixed };
+  }, [data, drafts, liveGroupSummaryByParent]);
+
+  function toggleParentExpanded(parentKey: string) {
+    setExpandedParents((prev) => ({ ...prev, [parentKey]: !prev[parentKey] }));
+  }
 
   function discardAllDrafts() {
     if (!data) return;
@@ -302,6 +385,7 @@ export default function AdminPacksPage() {
   }
 
   function updateDraft(configKey: string, patch: Partial<DraftRow>) {
+    const children = patch.accessMode ? childrenByParentKey.get(configKey) : undefined;
     setDrafts((prev) => {
       const current = prev[configKey] ?? {
         accessMode: "premium" as PackAccessMode,
@@ -309,13 +393,35 @@ export default function AdminPacksPage() {
         p3m: "",
         p1y: "",
       };
-      return { ...prev, [configKey]: { ...current, ...patch } };
+      const next: Record<string, DraftRow> = {
+        ...prev,
+        [configKey]: { ...current, ...patch },
+      };
+      // Master switch: changing accessMode on a Parent row cascades immediately to all its child drafts.
+      if (children && patch.accessMode) {
+        for (const child of children) {
+          const childCur = next[child.configKey] ?? rowToDraft(child);
+          next[child.configKey] = { ...childCur, accessMode: patch.accessMode };
+        }
+      }
+      return next;
     });
     setSavedKeys((prev) => {
-      if (!prev[configKey]) return prev;
       const copy = { ...prev };
-      delete copy[configKey];
-      return copy;
+      let changed = false;
+      if (copy[configKey]) {
+        delete copy[configKey];
+        changed = true;
+      }
+      if (children && patch.accessMode) {
+        for (const child of children) {
+          if (copy[child.configKey]) {
+            delete copy[child.configKey];
+            changed = true;
+          }
+        }
+      }
+      return changed ? copy : prev;
     });
   }
 
@@ -329,6 +435,14 @@ export default function AdminPacksPage() {
       return;
     }
 
+    const isParentRow = Boolean(row.isParent || !row.parentKey);
+    const parentChildren = isParentRow ? (childrenByParentKey.get(row.configKey) ?? []) : [];
+    const cascadeToChildren =
+      isParentRow &&
+      parentChildren.every(
+        (c) => (drafts[c.configKey]?.accessMode ?? c.accessMode) === draft.accessMode
+      );
+
     setSavingKey(row.configKey);
     try {
       await apiFetch("/admin/packs", {
@@ -339,10 +453,14 @@ export default function AdminPacksPage() {
           price1MonthDzd: p1m,
           price3MonthsDzd: p3m,
           price1YearDzd: p1y,
+          ...(cascadeToChildren ? { cascadeToChildren: true } : {}),
         }),
       });
       toast.success({ title: t("adminPacks.saved", { key: row.configKey }) });
       forceSyncKeysRef.current.add(row.configKey);
+      if (cascadeToChildren) {
+        for (const c of parentChildren) forceSyncKeysRef.current.add(c.configKey);
+      }
       setSavedKeys((prev) => ({ ...prev, [row.configKey]: true }));
       invalidateApiResourceCache("/admin/packs");
       invalidateApiResourceCache("/packs");
@@ -560,41 +678,107 @@ export default function AdminPacksPage() {
     }
   }
 
-  const filteredPacks = useMemo(() => {
+  const grouped = useMemo(() => {
     const list = data?.packs ?? [];
-    const needle = search.trim().toLowerCase();
-    return list.filter((row) => {
-      if (groupFilter !== "all" && row.group !== groupFilter) return false;
-      if (
-        row.group === "externat" &&
-        row.isFacultyOverride &&
-        !showExternatFaculties &&
-        !row.isCustomized &&
-        !needle
-      ) {
-        return false;
-      }
+    const needle = normalizeSearchText(search.trim());
+    const hasChildTargetingFilter =
+      Boolean(needle) ||
+      statusFilter !== "all" ||
+      (facultyFilter !== "all" && facultyFilter !== "national");
+
+    const matchesSearch = (row: AdminPackRow) => {
       if (!needle) return true;
       return (
-        row.configKey.toLowerCase().includes(needle) ||
-        row.label.toLowerCase().includes(needle) ||
-        (row.facultyName ?? "").toLowerCase().includes(needle)
+        normalizeSearchText(row.configKey).includes(needle) ||
+        normalizeSearchText(row.label).includes(needle) ||
+        normalizeSearchText(row.facultyName ?? "").includes(needle)
       );
-    });
-  }, [data, search, groupFilter, showExternatFaculties]);
+    };
 
-  const grouped = useMemo(() => {
-    const groups: { key: PackGroup; title: string; rows: AdminPackRow[] }[] = [
+    const matchesChild = (child: AdminPackRow) => {
+      if (hideEmptyPacks && child.questionCount === 0) return false;
+      if (facultyFilter === "national") return false;
+      if (facultyFilter !== "all" && child.facultySlug !== facultyFilter) return false;
+      const mode = drafts[child.configKey]?.accessMode ?? child.accessMode;
+      if (statusFilter === "mixed") return false;
+      if (statusFilter !== "all" && mode !== statusFilter) return false;
+      return matchesSearch(child);
+    };
+
+    const groups: {
+      key: PackGroup;
+      title: string;
+      rows: Array<{ row: AdminPackRow; isChild: boolean; childCount: number; expanded: boolean }>;
+    }[] = [
       { key: "annales", title: t("adminPacks.groupAnnales"), rows: [] },
       { key: "externat", title: t("adminPacks.groupExternat"), rows: [] },
       { key: "residanat", title: t("adminPacks.groupResidanat"), rows: [] },
     ];
-    for (const row of filteredPacks) {
-      const target = groups.find((g) => g.key === row.group);
-      if (target) target.rows.push(row);
+
+    const parentRows = list.filter((r) => r.isParent || !r.parentKey);
+    for (const parent of parentRows) {
+      if (groupFilter !== "all" && parent.group !== groupFilter) continue;
+      const allChildren = childrenByParentKey.get(parent.configKey) ?? [];
+      const matchingChildren = allChildren.filter(matchesChild);
+      const summary = liveGroupSummaryByParent.get(parent.configKey);
+      const parentMode = summary?.state ?? (drafts[parent.configKey]?.accessMode ?? parent.accessMode);
+
+      const parentMatchesDirectly =
+        (!hideEmptyPacks || parent.questionCount > 0) &&
+        (facultyFilter === "all" || facultyFilter === "national") &&
+        (statusFilter === "all" || parentMode === statusFilter) &&
+        matchesSearch(parent);
+
+      if (!parentMatchesDirectly && matchingChildren.length === 0) continue;
+
+      const autoExpand = hasChildTargetingFilter && matchingChildren.length > 0;
+      const isExpanded =
+        facultyFilter === "national"
+          ? false
+          : expandedParents[parent.configKey] !== undefined
+            ? expandedParents[parent.configKey]
+            : autoExpand;
+
+      const target = groups.find((g) => g.key === parent.group);
+      if (!target) continue;
+
+      target.rows.push({
+        row: parent,
+        isChild: false,
+        childCount: allChildren.length,
+        expanded: isExpanded,
+      });
+
+      if (isExpanded) {
+        const childrenToShow =
+          hasChildTargetingFilter && matchingChildren.length > 0
+            ? matchingChildren
+            : allChildren.filter((c) => !hideEmptyPacks || c.questionCount > 0);
+        for (const child of childrenToShow) {
+          target.rows.push({
+            row: child,
+            isChild: true,
+            childCount: 0,
+            expanded: false,
+          });
+        }
+      }
     }
+
     return groups.filter((g) => g.rows.length > 0);
-  }, [filteredPacks, t]);
+  }, [
+    data,
+    search,
+    groupFilter,
+    statusFilter,
+    facultyFilter,
+    hideEmptyPacks,
+    expandedParents,
+    childrenByParentKey,
+    liveGroupSummaryByParent,
+    drafts,
+    t,
+  ]);
 
   const defaults = data?.defaultPrices;
 
@@ -616,7 +800,7 @@ export default function AdminPacksPage() {
           action={{ label: t("classement.backToDashboard"), href: "/dashboard" }}
         />
       ) : (
-        <div className="mt-section-gap flex flex-col gap-section-gap" data-admin-packs>
+        <div className="mt-section-gap flex flex-col gap-section-gap overflow-x-clip pb-24" data-admin-packs>
           {/* Top 4-Tab Bar */}
           <div role="tablist" className="flex flex-wrap gap-2">
             {(
@@ -663,39 +847,41 @@ export default function AdminPacksPage() {
           {/* TAB 1: PACKS & TARIFS (DA) */}
           {tab === "packs" ? (
             <>
-              {/* Live 4-Stat Summary KPI Strip */}
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-admin-packs-kpis>
-                <Card className="flex flex-col gap-1 p-3.5">
-                  <span className="text-caption font-medium text-text-secondary">
-                    {t("adminPacks.kpiFree")}
-                  </span>
-                  <span className="font-display text-h2 font-bold tabular-nums text-success">
-                    {packKpis.free}
-                  </span>
-                </Card>
-                <Card className="flex flex-col gap-1 p-3.5">
-                  <span className="text-caption font-medium text-text-secondary">
-                    {t("adminPacks.kpiPremium")}
-                  </span>
-                  <span className="font-display text-h2 font-bold tabular-nums text-accent-primary">
-                    {packKpis.premium}
-                  </span>
-                </Card>
-                <Card className="flex flex-col gap-1 p-3.5">
-                  <span className="text-caption font-medium text-text-secondary">
-                    {t("adminPacks.kpiHidden")}
-                  </span>
-                  <span className="font-display text-h2 font-bold tabular-nums text-danger">
-                    {packKpis.hidden}
-                  </span>
-                </Card>
+              {/* Live 5-Stat Clickable KPI Strip */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" data-admin-packs-kpis>
+                {(
+                  [
+                    { key: "free", label: t("adminPacks.kpiFree"), value: packKpis.free, tone: "text-success", activeBorder: "border-success/60 bg-success/5" },
+                    { key: "premium", label: t("adminPacks.kpiPremium"), value: packKpis.premium, tone: "text-accent-primary", activeBorder: "border-accent-primary/60 bg-accent-primary/5" },
+                    { key: "hidden", label: t("adminPacks.kpiHidden"), value: packKpis.hidden, tone: "text-danger", activeBorder: "border-danger/60 bg-danger/5" },
+                    { key: "mixed", label: t("adminPacks.kpiMixed"), value: packKpis.mixed, tone: "text-warning", activeBorder: "border-warning/60 bg-warning/5" },
+                  ] as const
+                ).map((kpi) => {
+                  const active = statusFilter === kpi.key;
+                  return (
+                    <button
+                      key={kpi.key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setStatusFilter((prev) => (prev === kpi.key ? "all" : kpi.key))}
+                      className="text-left transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                    >
+                      <Card className={cx("flex h-full flex-col gap-1 p-3.5", active ? kpi.activeBorder : "")}>
+                        <span className="text-caption font-medium text-text-secondary">{kpi.label}</span>
+                        <span className={cx("font-display text-h2 font-bold tabular-nums", kpi.tone)}>
+                          {kpi.value}
+                        </span>
+                      </Card>
+                    </button>
+                  );
+                })}
                 <button
                   type="button"
                   onClick={() => {
                     setOrderStatusFilter("pending");
                     setTab("orders");
                   }}
-                  className="text-left transition hover:opacity-90"
+                  className="col-span-2 text-left transition hover:opacity-90 sm:col-span-1"
                 >
                   <Card
                     className={cx(
@@ -727,7 +913,24 @@ export default function AdminPacksPage() {
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                   />
-                  <div className="flex flex-col justify-end gap-2">
+                  <Select
+                    id="admin-packs-faculty-filter"
+                    label={t("adminPacks.facultyFilterLabel")}
+                    value={facultyFilter}
+                    onChange={(e) => setFacultyFilter(e.target.value)}
+                  >
+                    <option value="all">{t("adminPacks.facultyFilterAll")}</option>
+                    <option value="national">{t("adminPacks.facultyFilterNational")}</option>
+                    {facultyOptions.map((f) => (
+                      <option key={f.slug} value={f.slug}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div className="flex flex-col gap-1.5">
                     <span className="text-meta font-medium text-text-secondary">
                       {t("adminPacks.groupLabel")}
                     </span>
@@ -751,7 +954,50 @@ export default function AdminPacksPage() {
                             className={cx(
                               "min-h-touch-target rounded-pill border px-3.5 text-meta font-semibold transition",
                               active
-                                ? "border-accent-primary bg-accent-primary text-white"
+                                ? "border-accent-primary bg-accent-primary text-on-accent"
+                                : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                            )}
+                          >
+                            {t(labelKey)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-meta font-medium text-text-secondary">
+                      {t("adminPacks.statusLabel")}
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {(["all", "free", "premium", "hidden", "mixed"] as const).map((st) => {
+                        const active = statusFilter === st;
+                        const labelKey =
+                          st === "all"
+                            ? "adminPacks.filterAll"
+                            : st === "free"
+                              ? "adminPacks.modeFree"
+                              : st === "premium"
+                                ? "adminPacks.modePremium"
+                                : st === "hidden"
+                                  ? "adminPacks.modeHidden"
+                                  : "adminPacks.statusMixed";
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setStatusFilter(st)}
+                            className={cx(
+                              "min-h-touch-target rounded-pill border px-3.5 text-meta font-semibold transition",
+                              active
+                                ? st === "free"
+                                  ? "border-success bg-success text-on-accent"
+                                  : st === "hidden"
+                                    ? "border-danger bg-danger text-on-accent"
+                                    : st === "mixed"
+                                      ? "border-warning bg-warning text-on-accent"
+                                      : "border-accent-primary bg-accent-primary text-on-accent"
                                 : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
                             )}
                           >
@@ -764,14 +1010,14 @@ export default function AdminPacksPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3 text-meta text-text-secondary">
-                  <label className="inline-flex cursor-pointer items-center gap-2">
+                  <label className="inline-flex min-h-touch-target cursor-pointer items-center gap-2">
                     <input
                       type="checkbox"
-                      checked={showExternatFaculties}
-                      onChange={(e) => setShowExternatFaculties(e.target.checked)}
+                      checked={hideEmptyPacks}
+                      onChange={(e) => setHideEmptyPacks(e.target.checked)}
                       className="size-4 accent-accent-primary"
                     />
-                    <span>{t("adminPacks.showExternatFaculties")}</span>
+                    <span>{t("adminPacks.hideEmptyPacks")}</span>
                   </label>
                   {defaults ? (
                     <span className="text-caption tabular-nums text-text-tertiary">
@@ -820,27 +1066,68 @@ export default function AdminPacksPage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border">
-                        {group.rows.map((row) => {
+                        {group.rows.map(({ row, isChild, childCount, expanded }) => {
                           const draft = drafts[row.configKey] ?? rowToDraft(row);
                           const dirty = isRowDirty(row, draft);
                           const isBusy = savingAll || savingKey === row.configKey;
                           const isSaved = Boolean(savedKeys[row.configKey]) && !dirty;
                           const preview1m = Number(draft.p1m) || row.defaultPrice1MonthDzd;
+                          const parentSummary = !isChild ? liveGroupSummaryByParent.get(row.configKey) : undefined;
+                          const isMixedParent = parentSummary?.state === "mixed";
+                          const effectiveSelectedMode: PackAccessMode | null =
+                            parentSummary === undefined
+                              ? draft.accessMode
+                              : parentSummary.state === "mixed"
+                                ? null
+                                : parentSummary.state;
 
                           return (
                             <tr
                               key={row.configKey}
                               data-pack-row={row.configKey}
-                              className={cx("align-middle transition-colors", dirty ? "bg-accent-primary/5" : "")}
+                              className={cx(
+                                "align-middle transition-colors",
+                                isChild ? "bg-surface-2/30" : "",
+                                dirty ? "bg-accent-primary/5" : ""
+                              )}
                             >
-                              <td className="px-4 py-3">
+                              <td className={cx("py-3 pr-4", isChild ? "pl-10" : "pl-4")}>
                                 <div className="flex flex-col gap-0.5">
-                                  <span className="font-semibold text-text-primary">{row.label}</span>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className={cx("text-text-primary", isChild ? "font-medium" : "font-semibold")}>
+                                      {row.label}
+                                    </span>
+                                    {!isChild && childCount > 0 ? (
+                                      <button
+                                        type="button"
+                                        aria-expanded={expanded}
+                                        onClick={() => toggleParentExpanded(row.configKey)}
+                                        className="inline-flex min-h-[2rem] items-center gap-1 rounded-pill border border-border bg-surface-2 px-2.5 text-caption font-semibold text-text-secondary transition hover:bg-surface-3 hover:text-text-primary"
+                                      >
+                                        <span>{t("adminPacks.facultiesToggle", { count: childCount })}</span>
+                                        <span aria-hidden>{expanded ? "▲" : "▼"}</span>
+                                      </button>
+                                    ) : null}
+                                  </div>
                                   <div className="flex flex-wrap items-center gap-2 text-caption text-text-tertiary">
                                     <code className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-text-secondary">
                                       {row.configKey}
                                     </code>
                                     <span className="tabular-nums">{row.questionCount.toLocaleString()} QCM</span>
+                                    {isMixedParent && parentSummary ? (
+                                      <span className="rounded-pill border border-warning/40 bg-warning/15 px-2 py-0.5 font-semibold text-warning">
+                                        {parentSummary.hiddenCount > 0
+                                          ? t("adminPacks.mixedSummaryWithHidden", {
+                                              free: parentSummary.freeCount,
+                                              premium: parentSummary.premiumCount,
+                                              hidden: parentSummary.hiddenCount,
+                                            })
+                                          : t("adminPacks.mixedSummary", {
+                                              free: parentSummary.freeCount,
+                                              premium: parentSummary.premiumCount,
+                                            })}
+                                      </span>
+                                    ) : null}
                                     {row.isCustomized ? (
                                       <span className="rounded-pill border border-accent-primary/40 bg-accent-primary/10 px-2 py-0.5 font-semibold text-accent-soft">
                                         {t("adminPacks.customizedBadge")}
@@ -856,7 +1143,7 @@ export default function AdminPacksPage() {
                                       </span>
                                     ) : null}
                                   </div>
-                                  {draft.accessMode === "free" ? (
+                                  {effectiveSelectedMode === "free" ? (
                                     <span className="mt-1 text-caption font-medium text-success">
                                       {t("adminPacks.freePreviewLabel", { price: preview1m })}
                                     </span>
@@ -866,7 +1153,7 @@ export default function AdminPacksPage() {
                               <td className="px-4 py-3">
                                 <div className="inline-flex rounded-pill border border-border bg-surface-2 p-0.5">
                                   {(["free", "premium", "hidden"] as const).map((mode) => {
-                                    const selected = draft.accessMode === mode;
+                                    const selected = effectiveSelectedMode === mode;
                                     const modeLabel =
                                       mode === "free"
                                         ? t("adminPacks.modeFree")
@@ -884,10 +1171,10 @@ export default function AdminPacksPage() {
                                           "rounded-pill px-2.5 py-1 text-caption font-semibold transition",
                                           selected
                                             ? mode === "free"
-                                              ? "bg-success text-white"
+                                              ? "bg-success text-on-accent"
                                               : mode === "hidden"
-                                                ? "bg-danger text-white"
-                                                : "bg-accent-primary text-white"
+                                                ? "bg-danger text-on-accent"
+                                                : "bg-accent-primary text-on-accent"
                                             : "text-text-secondary hover:text-text-primary"
                                         )}
                                       >
@@ -973,12 +1260,20 @@ export default function AdminPacksPage() {
 
                   {/* Mobile / Tablet Stacked Cards (< lg) */}
                   <div className="flex flex-col gap-3 lg:hidden">
-                    {group.rows.map((row) => {
+                    {group.rows.map(({ row, isChild, childCount, expanded }) => {
                       const draft = drafts[row.configKey] ?? rowToDraft(row);
                       const dirty = isRowDirty(row, draft);
                       const isBusy = savingAll || savingKey === row.configKey;
                       const isSaved = Boolean(savedKeys[row.configKey]) && !dirty;
                       const preview1m = Number(draft.p1m) || row.defaultPrice1MonthDzd;
+                      const parentSummary = !isChild ? liveGroupSummaryByParent.get(row.configKey) : undefined;
+                      const isMixedParent = parentSummary?.state === "mixed";
+                      const effectiveSelectedMode: PackAccessMode | null =
+                        parentSummary === undefined
+                          ? draft.accessMode
+                          : parentSummary.state === "mixed"
+                            ? null
+                            : parentSummary.state;
 
                       return (
                         <Card
@@ -986,16 +1281,46 @@ export default function AdminPacksPage() {
                           data-pack-card={row.configKey}
                           className={cx(
                             "flex flex-col gap-3.5 p-4",
+                            isChild ? "ml-3 border-l-2 border-l-border-strong bg-surface-2/30" : "",
                             dirty ? "border-accent-primary/60 bg-accent-primary/5" : ""
                           )}
                         >
                           <div className="flex flex-col gap-1">
-                            <span className="font-semibold text-text-primary">{row.label}</span>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className={cx("text-text-primary", isChild ? "font-medium" : "font-semibold")}>
+                                {row.label}
+                              </span>
+                              {!isChild && childCount > 0 ? (
+                                <button
+                                  type="button"
+                                  aria-expanded={expanded}
+                                  onClick={() => toggleParentExpanded(row.configKey)}
+                                  className="inline-flex min-h-touch-target items-center gap-1 rounded-pill border border-border bg-surface-2 px-3 text-caption font-semibold text-text-secondary transition hover:bg-surface-3 hover:text-text-primary"
+                                >
+                                  <span>{t("adminPacks.facultiesToggle", { count: childCount })}</span>
+                                  <span aria-hidden>{expanded ? "▲" : "▼"}</span>
+                                </button>
+                              ) : null}
+                            </div>
                             <div className="flex flex-wrap items-center gap-2 text-caption text-text-tertiary">
                               <code className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-text-secondary">
                                 {row.configKey}
                               </code>
                               <span className="tabular-nums">{row.questionCount.toLocaleString()} QCM</span>
+                              {isMixedParent && parentSummary ? (
+                                <span className="rounded-pill border border-warning/40 bg-warning/15 px-2 py-0.5 font-semibold text-warning">
+                                  {parentSummary.hiddenCount > 0
+                                    ? t("adminPacks.mixedSummaryWithHidden", {
+                                        free: parentSummary.freeCount,
+                                        premium: parentSummary.premiumCount,
+                                        hidden: parentSummary.hiddenCount,
+                                      })
+                                    : t("adminPacks.mixedSummary", {
+                                        free: parentSummary.freeCount,
+                                        premium: parentSummary.premiumCount,
+                                      })}
+                                </span>
+                              ) : null}
                               {row.isCustomized ? (
                                 <span className="rounded-pill border border-accent-primary/40 bg-accent-primary/10 px-2 py-0.5 font-semibold text-accent-soft">
                                   {t("adminPacks.customizedBadge")}
@@ -1011,7 +1336,7 @@ export default function AdminPacksPage() {
                                 </span>
                               ) : null}
                             </div>
-                            {draft.accessMode === "free" ? (
+                            {effectiveSelectedMode === "free" ? (
                               <span className="mt-0.5 text-caption font-medium text-success">
                                 {t("adminPacks.freePreviewLabel", { price: preview1m })}
                               </span>
@@ -1024,7 +1349,7 @@ export default function AdminPacksPage() {
                             </span>
                             <div className="grid grid-cols-3 gap-1 rounded-pill border border-border bg-surface-2 p-1">
                               {(["free", "premium", "hidden"] as const).map((mode) => {
-                                const selected = draft.accessMode === mode;
+                                const selected = effectiveSelectedMode === mode;
                                 const modeLabel =
                                   mode === "free"
                                     ? t("adminPacks.modeFree")
@@ -1042,10 +1367,10 @@ export default function AdminPacksPage() {
                                       "min-h-touch-target rounded-pill px-2 py-1.5 text-meta font-semibold transition",
                                       selected
                                         ? mode === "free"
-                                          ? "bg-success text-white"
+                                          ? "bg-success text-on-accent"
                                           : mode === "hidden"
-                                            ? "bg-danger text-white"
-                                            : "bg-accent-primary text-white"
+                                            ? "bg-danger text-on-accent"
+                                            : "bg-accent-primary text-on-accent"
                                         : "text-text-secondary hover:text-text-primary"
                                     )}
                                   >

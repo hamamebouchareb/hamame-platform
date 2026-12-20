@@ -203,6 +203,9 @@ export interface PackSummary {
   packKey: string;
   kind: "annales" | "externat" | "residanat";
   isFree: boolean;
+  isPartialFree?: boolean;
+  freeFacultyCount?: number;
+  totalFacultyCount?: number;
   accessMode?: "free" | "premium" | "hidden";
   access?: "free" | "unlocked" | "locked";
   unlockedFacultyName?: string | null;
@@ -259,9 +262,13 @@ export interface PackDetail {
   packKey: string;
   kind: "annales" | "externat" | "residanat";
   isFree: boolean;
+  isPartialFree?: boolean;
+  freeFacultyCount?: number;
+  totalFacultyCount?: number;
   accessMode?: "free" | "premium" | "hidden";
   access?: "free" | "unlocked" | "locked";
   lockedToSittingFaculty?: string | null;
+  unlockedFacultyName?: string | null;
   pricing?: PackPricingPayload;
   tab?: "annales" | "externat_program";
   yearLabel: string;

@@ -15,14 +15,19 @@ import {
 import { resolveViewerUniversityId } from "../lib/university-scope";
 import { resolvePremiumScope } from "../lib/entitlements";
 import {
+  areAllVisiblePacksFree,
   buildPackAccess,
   facultyShortName,
   getExcludedFreeAnnalesFacultySlugs,
+  getExcludedFreeResidanatFacultySlugs,
   loadPackConfigsMap,
   normalizeYearScope,
   resolvePackConfig,
+  resolveResidanatFacultyConfig,
   SITTING_FACULTY_TO_SLUG,
   SLUG_TO_SITTING_FACULTY,
+  summarizeParentGroupModes,
+  type ParentGroupSummary,
 } from "../lib/pack-scope";
 import {
   buildPackPricing,
@@ -816,18 +821,53 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
     const selectedFacObj = catalog.selectedFaculty
       ? catalog.faculties.find((f) => f.slug === catalog.selectedFaculty) ?? null
       : null;
+    const activeFacSlugs = catalog.faculties.map((f) => f.slug);
 
     const now = new Date();
     const packs = catalog.packs
       .map((base) => {
         const facSlugForCfg = base.kind === "externat" ? selectedFacObj?.slug ?? null : null;
         const cfg = resolvePackConfig(configsMap, base.packKey, facSlugForCfg);
-        if (cfg.accessMode === "hidden" && !isUnrestricted) {
+
+        let groupSummary: ParentGroupSummary | null = null;
+        if (activeFacSlugs.length > 0) {
+          if (base.packKey === "annales-national") {
+            groupSummary = summarizeParentGroupModes(
+              activeFacSlugs.map((slug) => resolvePackConfig(configsMap, `annales-${slug}`).accessMode)
+            );
+          } else if (base.kind === "externat" && !selectedFacObj) {
+            groupSummary = summarizeParentGroupModes(
+              activeFacSlugs.map((slug) => resolvePackConfig(configsMap, base.packKey, slug).accessMode)
+            );
+          } else if (base.packKey === "residanat-national") {
+            groupSummary = summarizeParentGroupModes(
+              activeFacSlugs.map((slug) => resolveResidanatFacultyConfig(configsMap, slug).accessMode)
+            );
+          }
+        }
+
+        const effectiveAccessMode =
+          groupSummary?.state === "hidden"
+            ? "hidden"
+            : groupSummary?.state === "premium"
+              ? "premium"
+              : groupSummary?.state === "free"
+                ? "free"
+                : groupSummary?.state === "mixed"
+                  ? groupSummary.freeCount > 0
+                    ? "free"
+                    : "premium"
+                  : cfg.accessMode;
+
+        if (effectiveAccessMode === "hidden" && !isUnrestricted) {
           return null;
         }
 
         const p = progressByKey.get(base.packKey);
-        const isFree = cfg.accessMode === "free";
+        const isPartialFree = Boolean(
+          groupSummary && groupSummary.state === "mixed" && groupSummary.freeCount > 0
+        );
+        const isFree = effectiveAccessMode === "free";
         let access: "free" | "unlocked" | "locked" = "locked";
         let unlockedFacultyName: string | null = null;
 
@@ -866,12 +906,19 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
           }
         }
 
-        const pricing = buildPackPricing(base.packKey, cfg, now);
+        const pricing = buildPackPricing(base.packKey, { ...cfg, accessMode: effectiveAccessMode }, now);
 
         return {
           ...base,
           isFree,
-          accessMode: cfg.accessMode,
+          isPartialFree,
+          ...(groupSummary
+            ? {
+                freeFacultyCount: groupSummary.freeCount,
+                totalFacultyCount: groupSummary.totalCount,
+              }
+            : {}),
+          accessMode: effectiveAccessMode,
           access,
           unlockedFacultyName,
           pricing,
@@ -880,9 +927,7 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
 
-    const visiblePacks = packs.filter((p) => p.accessMode !== "hidden");
-    const allPacksFree =
-      visiblePacks.length > 0 && visiblePacks.every((p) => p.accessMode === "free");
+    const allPacksFree = areAllVisiblePacksFree(configsMap, activeFacSlugs);
 
     res.status(200).json({
       faculties: catalog.faculties,
@@ -1127,7 +1172,11 @@ function buildScopeBaseClauses(
       );
     } else {
       baseClauses.push(Prisma.sql`y.label = 'Résidanat'`);
-      if (scope.facultyId) baseClauses.push(Prisma.sql`f.id = ${scope.facultyId}::uuid`);
+      if (scope.facultyId) {
+        baseClauses.push(Prisma.sql`f.id = ${scope.facultyId}::uuid`);
+      } else if (excludedAnnalesFacSlugs.length > 0) {
+        baseClauses.push(Prisma.sql`f.slug <> ALL(${[...excludedAnnalesFacSlugs]}::text[])`);
+      }
     }
   } else if (scope.kind === "annales") {
     baseClauses.push(Prisma.sql`y.label = 'Résidanat'`);
@@ -1327,14 +1376,68 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
         ? pickOwned(packAccesses.filter((pa) => pa.kind === "externat" && pa.yearNumber === scope.yearNumber))
         : pickOwned(packAccesses.filter((pa) => pa.kind === "residanat"));
     const resolvedCfg = resolvePackConfig(configsMap, scope.packKey, requestedSittingSlug);
-    if (resolvedCfg.accessMode === "hidden" && !isUnrestricted) {
+
+    let detailGroupSummary: ParentGroupSummary | null = null;
+    let activeFacSlugsForDetail: string[] = [];
+    if (
+      scope.packKey === "annales-national" ||
+      scope.packKey === "residanat-national" ||
+      (scope.kind === "externat" && !requestedSittingSlug)
+    ) {
+      const facRows = await prisma.faculty.findMany({
+        where: { rolloutStatus: { in: ["beta", "live"] }, slug: { startsWith: "fac-" } },
+        select: { slug: true },
+      });
+      activeFacSlugsForDetail = facRows.map((f) => f.slug);
+      if (activeFacSlugsForDetail.length > 0) {
+        if (scope.packKey === "annales-national") {
+          detailGroupSummary = summarizeParentGroupModes(
+            activeFacSlugsForDetail.map(
+              (slug) => resolvePackConfig(configsMap, `annales-${slug}`).accessMode
+            )
+          );
+        } else if (scope.packKey === "residanat-national") {
+          detailGroupSummary = summarizeParentGroupModes(
+            activeFacSlugsForDetail.map(
+              (slug) => resolveResidanatFacultyConfig(configsMap, slug).accessMode
+            )
+          );
+        } else {
+          detailGroupSummary = summarizeParentGroupModes(
+            activeFacSlugsForDetail.map(
+              (slug) => resolvePackConfig(configsMap, scope.packKey, slug).accessMode
+            )
+          );
+        }
+      }
+    }
+
+    const effectiveAccessMode =
+      detailGroupSummary?.state === "hidden"
+        ? "hidden"
+        : detailGroupSummary?.state === "premium"
+          ? "premium"
+          : detailGroupSummary?.state === "free"
+            ? "free"
+            : detailGroupSummary?.state === "mixed"
+              ? detailGroupSummary.freeCount > 0
+                ? "free"
+                : "premium"
+              : resolvedCfg.accessMode;
+
+    if (effectiveAccessMode === "hidden" && !isUnrestricted) {
       throw new ApiError(404, "PACK_NOT_FOUND", "No pack exists with this key.");
     }
 
     let access: "free" | "unlocked" | "locked" = "locked";
     let lockedToSittingFaculty: string | null = null;
     let effectiveSittingFaculties = resolveEffectiveSittingFaculties(scope, effectiveTab, query);
-    let isFree = resolvedCfg.accessMode === "free";
+    const isPartialFree = Boolean(
+      detailGroupSummary &&
+        detailGroupSummary.state === "mixed" &&
+        detailGroupSummary.freeCount > 0
+    );
+    let isFree = effectiveAccessMode === "free";
 
     const ownedForRequestedFac =
       scope.kind === "externat" && requestedSittingSlug
@@ -1407,10 +1510,12 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
       }
     }
 
-    const excludedAnnalesFacSlugs =
+    const excludedFacSlugsForDetail =
       !isUnrestricted && scope.packKey === "annales-national" && isFree
         ? getExcludedFreeAnnalesFacultySlugs(configsMap)
-        : [];
+        : !isUnrestricted && scope.packKey === "residanat-national" && isFree
+          ? getExcludedFreeResidanatFacultySlugs(configsMap, activeFacSlugsForDetail)
+          : [];
 
     const cacheKey = JSON.stringify([
       scope.packKey,
@@ -1420,7 +1525,7 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
       effectiveSittingFaculties ? [...effectiveSittingFaculties].sort() : null,
       query.examYears ? [...query.examYears].sort((a, b) => a - b) : null,
       query.periods ? [...query.periods].sort() : null,
-      excludedAnnalesFacSlugs,
+      excludedFacSlugsForDetail,
     ]);
 
     let detailBase: PackDetailCatalogBase;
@@ -1434,7 +1539,7 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
             query,
             viewerUniversityId,
             effectiveSittingFaculties,
-            excludedAnnalesFacSlugs
+            excludedFacSlugsForDetail
           )
         );
       }
@@ -1444,7 +1549,7 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
         query,
         viewerUniversityId,
         effectiveSittingFaculties,
-        excludedAnnalesFacSlugs
+        excludedFacSlugsForDetail
       );
       packDetailCache.set(cacheKey, detailBase);
     }
@@ -1578,7 +1683,7 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
             .filter((p) => p.total > 0)
         : undefined;
 
-    const pricing = buildPackPricing(scope.packKey, resolvedCfg);
+    const pricing = buildPackPricing(scope.packKey, { ...resolvedCfg, accessMode: effectiveAccessMode });
     const pricingSettings = await loadPricingSettings(prisma);
     const unlockedFacultyName =
       access === "locked" && scope.kind === "externat" && packAccess?.kind === "externat"
@@ -1589,7 +1694,14 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
       pack: {
         ...scope,
         isFree,
-        accessMode: resolvedCfg.accessMode,
+        isPartialFree,
+        ...(detailGroupSummary
+          ? {
+              freeFacultyCount: detailGroupSummary.freeCount,
+              totalFacultyCount: detailGroupSummary.totalCount,
+            }
+          : {}),
+        accessMode: effectiveAccessMode,
         access,
         lockedToSittingFaculty,
         unlockedFacultyName,

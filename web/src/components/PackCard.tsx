@@ -68,10 +68,12 @@ export function PackCard({
   }`;
   const buyHref = `/qcm/packs/${encodeURIComponent(pack.packKey)}/acheter${facultyQuery}`;
 
+  const isPartialFree = Boolean(pack.isPartialFree);
   const isFree =
     pack.access === "free" ||
     pack.accessMode === "free" ||
     pack.isFree;
+  const isFullFree = isFree && !isPartialFree;
   const isUnlocked = isFree || pack.access === "unlocked";
   const pct =
     pack.totalQuestions > 0
@@ -131,7 +133,17 @@ export function PackCard({
             {t("packs.totalQcm", { count: pack.totalQuestions.toLocaleString() })}
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
-            {isFree ? (
+            {isPartialFree ? (
+              <span
+                data-partial-free-badge
+                className="shrink-0 rounded-pill border border-warning/40 bg-warning/15 px-2.5 py-0.5 text-caption font-semibold text-warning"
+              >
+                {t("packs.partialFreeBadge", {
+                  free: pack.freeFacultyCount ?? 0,
+                  total: pack.totalFacultyCount ?? 0,
+                })}
+              </span>
+            ) : isFullFree ? (
               <span
                 data-free-discount-badge
                 className="shrink-0 rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success"

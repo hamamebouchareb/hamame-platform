@@ -22,9 +22,13 @@ import {
   extractSittingFacultyFromLabel,
   facultyShortName,
   invalidatePackConfigCache,
+  resolvePackConfig,
   SITTING_FACULTY_TO_SLUG,
   SLUG_TO_SITTING_FACULTY,
+  summarizeParentGroupModes,
   type PackAccessMode,
+  type PackConfigRow,
+  type ParentGroupSummary,
 } from "../lib/pack-scope";
 import {
   DEFAULT_PACK_PRICES_DZD,
@@ -1869,7 +1873,15 @@ const upsertPackConfigSchema = z.object({
   price1MonthDzd: z.number().int().min(0).max(500_000).nullable().optional(),
   price3MonthsDzd: z.number().int().min(0).max(500_000).nullable().optional(),
   price1YearDzd: z.number().int().min(0).max(500_000).nullable().optional(),
+  cascadeToChildren: z.boolean().optional(),
 });
+
+function childKeyPrefixForParent(configKey: string): string | null {
+  if (configKey === "annales-national") return "annales-fac-";
+  if (configKey === "residanat-national") return "residanat-fac-";
+  if (/^externat-y[1-6]$/.test(configKey)) return `${configKey}:fac-`;
+  return null;
+}
 
 const upsertPackConfigBodySchema = upsertPackConfigSchema.extend({
   configKey: packConfigKeyParamSchema.shape.configKey,
@@ -2003,6 +2015,21 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
       }
     }
 
+    const configsMap = new Map<string, PackConfigRow>();
+    for (const c of configRows) {
+      const mode: PackAccessMode =
+        c.accessMode === "free" || c.accessMode === "premium" || c.accessMode === "hidden"
+          ? c.accessMode
+          : defaultAccessModeForPackKey(c.configKey);
+      configsMap.set(c.configKey, {
+        configKey: c.configKey,
+        accessMode: mode,
+        price1MonthDzd: c.price1MonthDzd ?? null,
+        price3MonthsDzd: c.price3MonthsDzd ?? null,
+        price1YearDzd: c.price1YearDzd ?? null,
+      });
+    }
+
     const buildRow = (opts: {
       configKey: string;
       group: "annales" | "externat" | "residanat";
@@ -2011,20 +2038,22 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
       facultyName?: string | null;
       yearNumber?: number | null;
       isFacultyOverride?: boolean;
+      parentKey?: string | null;
+      groupSummary?: ParentGroupSummary | null;
     }) => {
       const stored = configByKey.get(opts.configKey);
       const defaultMode = defaultAccessModeForPackKey(opts.configKey);
       const parentKey =
-        opts.configKey.startsWith("annales-fac-")
-          ? "annales-national"
-          : opts.configKey.startsWith("externat-") && opts.configKey.includes(":")
-            ? opts.configKey.slice(0, opts.configKey.indexOf(":"))
-            : null;
-      const parentStored = parentKey ? configByKey.get(parentKey) : undefined;
-      const parseMode = (raw: string | undefined): PackAccessMode | null =>
-        raw === "free" || raw === "premium" || raw === "hidden" ? raw : null;
-      const effectiveMode: PackAccessMode =
-        parseMode(stored?.accessMode) ?? parseMode(parentStored?.accessMode) ?? defaultMode;
+        opts.parentKey !== undefined
+          ? opts.parentKey
+          : opts.configKey.startsWith("annales-fac-")
+            ? "annales-national"
+            : opts.configKey.startsWith("residanat-fac-")
+              ? "residanat-national"
+              : opts.configKey.startsWith("externat-") && opts.configKey.includes(":")
+                ? opts.configKey.slice(0, opts.configKey.indexOf(":"))
+                : null;
+      const resolved = resolvePackConfig(configsMap, opts.configKey);
       const inheritedFrom = !stored && parentKey ? parentKey : null;
       const defaults = defaultPricesForPackSlug(opts.configKey);
       return {
@@ -2035,12 +2064,15 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
         facultyName: opts.facultyName ?? null,
         yearNumber: opts.yearNumber ?? null,
         isFacultyOverride: Boolean(opts.isFacultyOverride),
+        parentKey,
+        isParent: parentKey === null,
+        groupSummary: opts.groupSummary ?? null,
         defaultAccessMode: defaultMode,
-        accessMode: effectiveMode,
+        accessMode: resolved.accessMode,
         inheritedFrom,
-        price1MonthDzd: stored?.price1MonthDzd ?? parentStored?.price1MonthDzd ?? null,
-        price3MonthsDzd: stored?.price3MonthsDzd ?? parentStored?.price3MonthsDzd ?? null,
-        price1YearDzd: stored?.price1YearDzd ?? parentStored?.price1YearDzd ?? null,
+        price1MonthDzd: resolved.price1MonthDzd,
+        price3MonthsDzd: resolved.price3MonthsDzd,
+        price1YearDzd: resolved.price1YearDzd,
         defaultPrice1MonthDzd: defaults["1m"],
         defaultPrice3MonthsDzd: defaults["3m"],
         defaultPrice1YearDzd: defaults["1y"],
@@ -2052,12 +2084,17 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
 
     const packs = [];
 
-    // 1. Annales Officielles (National + per faculty)
+    // 1. Annales Officielles (National parent + per faculty children)
+    const annalesChildModes = faculties.map(
+      (f) => resolvePackConfig(configsMap, `annales-${f.slug}`).accessMode
+    );
     packs.push(
       buildRow({
         configKey: "annales-national",
         group: "annales",
         label: "Annales Officielles — National",
+        parentKey: null,
+        groupSummary: summarizeParentGroupModes(annalesChildModes),
       })
     );
     for (const fac of faculties) {
@@ -2068,41 +2105,54 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
           label: `Annales Officielles — ${facultyShortName(fac.name)}`,
           facultySlug: fac.slug,
           facultyName: fac.name,
+          parentKey: "annales-national",
         })
       );
     }
 
-    // 2. Externat Y1–Y6 (Global + per-faculty overrides)
+    // 2. Externat Y1–Y6 (Year parent + per-faculty children)
     for (const yr of ADMIN_EXTERNAT_YEARS) {
+      const parentKey = `externat-y${yr.yearNumber}`;
+      const extChildModes = faculties.map(
+        (f) => resolvePackConfig(configsMap, parentKey, f.slug).accessMode
+      );
       packs.push(
         buildRow({
-          configKey: `externat-y${yr.yearNumber}`,
+          configKey: parentKey,
           group: "externat",
           label: `Externat ${yr.frLabel} (Toutes facultés)`,
           yearNumber: yr.yearNumber,
+          parentKey: null,
+          groupSummary: summarizeParentGroupModes(extChildModes),
         })
       );
       for (const fac of faculties) {
         packs.push(
           buildRow({
-            configKey: `externat-y${yr.yearNumber}:${fac.slug}`,
+            configKey: `${parentKey}:${fac.slug}`,
             group: "externat",
             label: `Externat ${yr.frLabel} — ${facultyShortName(fac.name)}`,
             facultySlug: fac.slug,
             facultyName: fac.name,
             yearNumber: yr.yearNumber,
             isFacultyOverride: true,
+            parentKey,
           })
         );
       }
     }
 
-    // 3. Résidanat (National + per faculty)
+    // 3. Résidanat (National parent + per faculty children)
+    const resChildModes = faculties.map(
+      (f) => resolvePackConfig(configsMap, `residanat-${f.slug}`).accessMode
+    );
     packs.push(
       buildRow({
         configKey: "residanat-national",
         group: "residanat",
         label: "Résidanat — National",
+        parentKey: null,
+        groupSummary: summarizeParentGroupModes(resChildModes),
       })
     );
     for (const fac of faculties) {
@@ -2113,6 +2163,7 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
           label: `Résidanat — ${facultyShortName(fac.name)}`,
           facultySlug: fac.slug,
           facultyName: fac.name,
+          parentKey: "residanat-national",
         })
       );
     }
@@ -2130,23 +2181,34 @@ async function upsertAdminPackConfig(req: Request, res: Response, next: NextFunc
     if (!configKey) {
       throw new ApiError(400, "VALIDATION_ERROR", "configKey: Required");
     }
-    const row = await prisma.packConfig.upsert({
-      where: { configKey },
-      create: {
-        configKey,
-        accessMode: body.accessMode,
-        price1MonthDzd: body.price1MonthDzd ?? null,
-        price3MonthsDzd: body.price3MonthsDzd ?? null,
-        price1YearDzd: body.price1YearDzd ?? null,
-        updatedBy: req.auth!.userId,
-      },
-      update: {
-        accessMode: body.accessMode,
-        ...(body.price1MonthDzd !== undefined ? { price1MonthDzd: body.price1MonthDzd } : {}),
-        ...(body.price3MonthsDzd !== undefined ? { price3MonthsDzd: body.price3MonthsDzd } : {}),
-        ...(body.price1YearDzd !== undefined ? { price1YearDzd: body.price1YearDzd } : {}),
-        updatedBy: req.auth!.userId,
-      },
+    const childPrefix =
+      body.cascadeToChildren === true ? childKeyPrefixForParent(configKey) : null;
+    const row = await prisma.$transaction(async (tx) => {
+      const upserted = await tx.packConfig.upsert({
+        where: { configKey },
+        create: {
+          configKey,
+          accessMode: body.accessMode,
+          price1MonthDzd: body.price1MonthDzd ?? null,
+          price3MonthsDzd: body.price3MonthsDzd ?? null,
+          price1YearDzd: body.price1YearDzd ?? null,
+          updatedBy: req.auth!.userId,
+        },
+        update: {
+          accessMode: body.accessMode,
+          ...(body.price1MonthDzd !== undefined ? { price1MonthDzd: body.price1MonthDzd } : {}),
+          ...(body.price3MonthsDzd !== undefined ? { price3MonthsDzd: body.price3MonthsDzd } : {}),
+          ...(body.price1YearDzd !== undefined ? { price1YearDzd: body.price1YearDzd } : {}),
+          updatedBy: req.auth!.userId,
+        },
+      });
+      if (childPrefix) {
+        await tx.packConfig.updateMany({
+          where: { configKey: { startsWith: childPrefix } },
+          data: { accessMode: body.accessMode, updatedBy: req.auth!.userId },
+        });
+      }
+      return upserted;
     });
     invalidatePackConfigCache();
     invalidatePublicStatsCache();
@@ -2167,11 +2229,13 @@ async function bulkUpsertAdminPackConfigs(req: Request, res: Response, next: Nex
       byKey.set(item.configKey, item);
     }
     const deduped = Array.from(byKey.values());
+    const explicitKeys = Array.from(byKey.keys());
     const userId = req.auth!.userId;
 
-    const rows = await prisma.$transaction(
-      deduped.map((item) =>
-        prisma.packConfig.upsert({
+    const rows = await prisma.$transaction(async (tx) => {
+      const saved = [];
+      for (const item of deduped) {
+        const upserted = await tx.packConfig.upsert({
           where: { configKey: item.configKey },
           create: {
             configKey: item.configKey,
@@ -2188,9 +2252,23 @@ async function bulkUpsertAdminPackConfigs(req: Request, res: Response, next: Nex
             ...(item.price1YearDzd !== undefined ? { price1YearDzd: item.price1YearDzd } : {}),
             updatedBy: userId,
           },
-        })
-      )
-    );
+        });
+        saved.push(upserted);
+
+        if (item.cascadeToChildren === true) {
+          const childPrefix = childKeyPrefixForParent(item.configKey);
+          if (childPrefix) {
+            await tx.packConfig.updateMany({
+              where: {
+                configKey: { startsWith: childPrefix, notIn: explicitKeys },
+              },
+              data: { accessMode: item.accessMode, updatedBy: userId },
+            });
+          }
+        }
+      }
+      return saved;
+    });
 
     invalidatePackConfigCache();
     invalidatePublicStatsCache();

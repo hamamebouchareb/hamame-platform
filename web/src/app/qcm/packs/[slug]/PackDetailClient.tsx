@@ -1405,7 +1405,14 @@ export default function PackDetailClient({
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-meta text-text-secondary">
-                      {pack.isFree ? (
+                      {pack.isPartialFree ? (
+                        <span className="rounded-pill border border-warning/40 bg-warning/15 px-2.5 py-0.5 text-caption font-semibold text-warning">
+                          {t("packs.partialFreeBadge", {
+                            free: pack.freeFacultyCount ?? 0,
+                            total: pack.totalFacultyCount ?? 0,
+                          })}
+                        </span>
+                      ) : pack.isFree ? (
                         <span className="rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success">
                           {t("packs.freeBadge")}
                         </span>

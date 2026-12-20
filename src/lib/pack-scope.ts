@@ -215,12 +215,27 @@ export async function loadPackConfigsMap(client: PackConfigClient): Promise<Map<
   return map;
 }
 
+export function resolveResidanatFacultyConfig(
+  configsMap: Map<string, PackConfigRow>,
+  facultySlug: string
+): ResolvedPackConfig {
+  const exact = configsMap.get(`residanat-${facultySlug}`);
+  const nat = configsMap.get("residanat-national");
+  return {
+    accessMode: exact?.accessMode ?? nat?.accessMode ?? "premium",
+    price1MonthDzd: exact?.price1MonthDzd ?? nat?.price1MonthDzd ?? null,
+    price3MonthsDzd: exact?.price3MonthsDzd ?? nat?.price3MonthsDzd ?? null,
+    price1YearDzd: exact?.price1YearDzd ?? nat?.price1YearDzd ?? null,
+    isCustomized: Boolean(exact || nat),
+  };
+}
+
 /**
  * Resolves effective accessibility & per-tier price overrides for a pack:
- * - Externat ("externat-yN" + optional facultySlug): checks "externat-yN:<facultySlug>" first,
- *   then pack-level "externat-yN", then default "premium".
- * - Résidanat / Annales: checks exact packKey ("residanat-fac-alger", "annales-fac-alger",
- *   "annales-national"), then default ("free" for annales-*, "premium" for residanat-*).
+ * - Externat ("externat-yN" + optional facultySlug, or "externat-yN:<facultySlug>"):
+ *   checks "externat-yN:<facultySlug>" first, then "externat-yN", then default "premium".
+ * - Annales ("annales-fac-<slug>"): checks "annales-fac-<slug>" -> "annales-national" -> "free".
+ * - Résidanat ("residanat-fac-<slug>"): checks "residanat-fac-<slug>" -> "residanat-national" -> "premium".
  */
 export function resolvePackConfig(
   configsMap: Map<string, PackConfigRow>,
@@ -232,8 +247,11 @@ export function resolvePackConfig(
     facultySlug && facultySlug !== "national" && facultySlug !== "medicine" ? facultySlug : null;
 
   if (packKey.startsWith("externat-")) {
-    const specific = validFacSlug ? configsMap.get(`${packKey}:${validFacSlug}`) : undefined;
-    const packLevel = configsMap.get(packKey);
+    const colonIdx = packKey.indexOf(":");
+    const baseKey = colonIdx > 0 ? packKey.slice(0, colonIdx) : packKey;
+    const keyFacSlug = colonIdx > 0 ? packKey.slice(colonIdx + 1) : validFacSlug;
+    const specific = keyFacSlug ? configsMap.get(`${baseKey}:${keyFacSlug}`) : undefined;
+    const packLevel = configsMap.get(baseKey);
     return {
       accessMode: specific?.accessMode ?? packLevel?.accessMode ?? defaultMode,
       price1MonthDzd: specific?.price1MonthDzd ?? packLevel?.price1MonthDzd ?? null,
@@ -255,6 +273,10 @@ export function resolvePackConfig(
     };
   }
 
+  if (packKey.startsWith("residanat-fac-")) {
+    return resolveResidanatFacultyConfig(configsMap, packKey.slice("residanat-".length));
+  }
+
   const exact = configsMap.get(packKey);
   return {
     accessMode: exact?.accessMode ?? defaultMode,
@@ -263,6 +285,39 @@ export function resolvePackConfig(
     price1YearDzd: exact?.price1YearDzd ?? null,
     isCustomized: Boolean(exact),
   };
+}
+
+export type ParentGroupState = "free" | "premium" | "hidden" | "mixed";
+
+export interface ParentGroupSummary {
+  state: ParentGroupState;
+  freeCount: number;
+  premiumCount: number;
+  hiddenCount: number;
+  totalCount: number;
+}
+
+export function summarizeParentGroupModes(
+  childModes: readonly PackAccessMode[]
+): ParentGroupSummary {
+  let freeCount = 0;
+  let premiumCount = 0;
+  let hiddenCount = 0;
+  for (const mode of childModes) {
+    if (mode === "free") freeCount += 1;
+    else if (mode === "hidden") hiddenCount += 1;
+    else premiumCount += 1;
+  }
+  const totalCount = childModes.length;
+  let state: ParentGroupState = "mixed";
+  if (totalCount === 0 || premiumCount === totalCount) {
+    state = "premium";
+  } else if (freeCount === totalCount) {
+    state = "free";
+  } else if (hiddenCount === totalCount) {
+    state = "hidden";
+  }
+  return { state, freeCount, premiumCount, hiddenCount, totalCount };
 }
 
 export function isPackKeyFree(
@@ -287,30 +342,48 @@ export function isAnyAnnalesFree(configsMap: Map<string, PackConfigRow>): boolea
 
 export function areAllVisiblePacksFree(
   configsMap: Map<string, PackConfigRow>,
-  facultySlugs: readonly string[]
+  activeFacultySlugs?: readonly string[]
 ): boolean {
-  const keys: string[] = [
-    "annales-national",
-    "externat-y1",
-    "externat-y2",
-    "externat-y3",
-    "externat-y4",
-    "externat-y5",
-    "externat-y6",
-    "residanat-national",
-    ...facultySlugs
-      .filter((slug) => Boolean(slug) && slug !== "medicine" && slug !== "national")
-      .map((slug) => `residanat-${slug}`),
-  ];
+  const facSlugs = (
+    activeFacultySlugs && activeFacultySlugs.length > 0
+      ? activeFacultySlugs
+      : Object.keys(SLUG_TO_SITTING_FACULTY)
+  ).filter((slug) => Boolean(slug) && slug !== "medicine" && slug !== "national");
 
   const visibleModes: PackAccessMode[] = [];
-  for (const key of keys) {
-    const mode = resolvePackConfig(configsMap, key).accessMode;
-    if (mode !== "hidden") {
-      visibleModes.push(mode);
+
+  for (const slug of facSlugs) {
+    const annalesMode = resolvePackConfig(configsMap, `annales-${slug}`).accessMode;
+    if (annalesMode !== "hidden") visibleModes.push(annalesMode);
+
+    const resMode = resolveResidanatFacultyConfig(configsMap, slug).accessMode;
+    if (resMode !== "hidden") visibleModes.push(resMode);
+
+    for (let y = 1; y <= 6; y++) {
+      const extMode = resolvePackConfig(configsMap, `externat-y${y}`, slug).accessMode;
+      if (extMode !== "hidden") visibleModes.push(extMode);
     }
   }
+
   return visibleModes.length > 0 && visibleModes.every((mode) => mode === "free");
+}
+
+export function getExcludedFreeResidanatFacultySlugs(
+  configsMap: Map<string, PackConfigRow>,
+  activeFacultySlugs?: readonly string[]
+): string[] {
+  const facSlugs = (
+    activeFacultySlugs && activeFacultySlugs.length > 0
+      ? activeFacultySlugs
+      : Object.keys(SLUG_TO_SITTING_FACULTY)
+  ).filter((slug) => Boolean(slug) && slug !== "medicine" && slug !== "national");
+  const excluded: string[] = [];
+  for (const slug of facSlugs) {
+    if (resolveResidanatFacultyConfig(configsMap, slug).accessMode !== "free") {
+      excluded.push(slug);
+    }
+  }
+  return excluded.sort();
 }
 
 export function getExcludedFreeAnnalesFacultySlugs(
@@ -448,8 +521,8 @@ export function isQuestionAllowedForUser(
       }
     }
 
-    // 2c. Free Résidanat pack.
-    if (resFacMode === "free" || resNatMode === "free") {
+    // 2c. Free Résidanat pack (resFacMode already inherits from residanat-national when facSlug is set).
+    if (facSlug ? resFacMode === "free" : resNatMode === "free") {
       return true;
     }
     if (!facSlug && resNatMode === "hidden") {

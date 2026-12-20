@@ -282,7 +282,21 @@ function QcmPageContent() {
                     >
                       {isLocked ? <span aria-hidden>🔒</span> : null}
                       <span>{packPillLabel(pack)}</span>
-                      {isFree && !allPacksFree ? (
+                      {pack.isPartialFree ? (
+                        <span
+                          className={cx(
+                            "rounded-pill border px-1.5 py-0.5 text-[10px] font-bold",
+                            active
+                              ? "border-on-accent/30 bg-on-accent/20 text-on-accent"
+                              : "border-warning/40 bg-warning/15 text-warning"
+                          )}
+                        >
+                          {t("packs.partialFreeBadge", {
+                            free: pack.freeFacultyCount ?? 0,
+                            total: pack.totalFacultyCount ?? 0,
+                          })}
+                        </span>
+                      ) : isFree && !allPacksFree ? (
                         <span
                           className={cx(
                             "rounded-pill px-1.5 py-0.5 text-[10px] font-bold",

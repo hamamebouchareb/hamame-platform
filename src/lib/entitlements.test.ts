@@ -17,10 +17,14 @@ import {
   areAllVisiblePacksFree,
   buildPackAccess,
   getExcludedFreeAnnalesFacultySlugs,
+  getExcludedFreeResidanatFacultySlugs,
   getFreeAnnalesFacultySlugs,
   isAnyAnnalesFree,
   isPackKeyFree,
   isQuestionAllowedForUser,
+  resolvePackConfig,
+  resolveResidanatFacultyConfig,
+  summarizeParentGroupModes,
   type PackConfigRow,
 } from "./pack-scope";
 import { resolvePackTarget } from "./pack-pricing";
@@ -745,5 +749,100 @@ describe("Unified PackConfig + entitlements (Gratuit / Premium / Hidden)", () =>
       () => resolvePackTarget(fakeClient, "annales-national", undefined),
       (err: unknown) => (err as { code?: string }).code === "FACULTY_REQUIRED"
     );
+  });
+
+  it("Parent <-> Faculty hierarchy: annales-fac-setif=premium makes annales-national mixed and allPacksFree=false", () => {
+    const facs = ["fac-alger", "fac-oran", "fac-setif"];
+    const configs = new Map<string, PackConfigRow>([
+      makeConfig("annales-national", "free"),
+      makeConfig("annales-fac-setif", "premium"),
+      makeConfig("externat-y1", "free"),
+      makeConfig("externat-y2", "free"),
+      makeConfig("externat-y3", "free"),
+      makeConfig("externat-y4", "free"),
+      makeConfig("externat-y5", "free"),
+      makeConfig("externat-y6", "free"),
+      makeConfig("residanat-national", "free"),
+    ]);
+
+    const summary = summarizeParentGroupModes(
+      facs.map((slug) => resolvePackConfig(configs, `annales-${slug}`).accessMode)
+    );
+    assert.equal(summary.state, "mixed");
+    assert.equal(summary.freeCount, 2);
+    assert.equal(summary.premiumCount, 1);
+    assert.equal(areAllVisiblePacksFree(configs, facs), false);
+  });
+
+  it("Parent <-> Faculty hierarchy: all annales-fac-*=premium makes parent effective state premium (not free)", () => {
+    const facs = ["fac-alger", "fac-oran", "fac-setif"];
+    const configs = new Map<string, PackConfigRow>([
+      makeConfig("annales-national", "free"),
+      makeConfig("annales-fac-alger", "premium"),
+      makeConfig("annales-fac-oran", "premium"),
+      makeConfig("annales-fac-setif", "premium"),
+    ]);
+
+    const summary = summarizeParentGroupModes(
+      facs.map((slug) => resolvePackConfig(configs, `annales-${slug}`).accessMode)
+    );
+    assert.equal(summary.state, "premium");
+    assert.equal(summary.freeCount, 0);
+    assert.equal(summary.premiumCount, 3);
+  });
+
+  it("Parent <-> Faculty hierarchy: residanat-national=free cascades unless a faculty overrides to premium/hidden", () => {
+    const facs = ["fac-alger", "fac-oran", "fac-setif"];
+    const configs = new Map<string, PackConfigRow>([
+      makeConfig("residanat-national", "free"),
+      makeConfig("residanat-fac-setif", "premium"),
+      makeConfig("residanat-fac-oran", "hidden"),
+    ]);
+
+    assert.equal(resolveResidanatFacultyConfig(configs, "fac-alger").accessMode, "free");
+    assert.equal(resolveResidanatFacultyConfig(configs, "fac-setif").accessMode, "premium");
+    assert.equal(resolveResidanatFacultyConfig(configs, "fac-oran").accessMode, "hidden");
+    assert.deepEqual(getExcludedFreeResidanatFacultySlugs(configs, facs), ["fac-oran", "fac-setif"]);
+
+    const summary = summarizeParentGroupModes(
+      facs.map((slug) => resolveResidanatFacultyConfig(configs, slug).accessMode)
+    );
+    assert.equal(summary.state, "mixed");
+    assert.equal(summary.freeCount, 1);
+    assert.equal(summary.premiumCount, 1);
+    assert.equal(summary.hiddenCount, 1);
+
+    // Non-annales Résidanat question: Alger is free (inherited from residanat-national), Sétif is blocked!
+    assert.equal(
+      isQuestionAllowedForUser({ ...resAlgerAnnaleQ, examYear: null }, [], configs),
+      true
+    );
+    assert.equal(
+      isQuestionAllowedForUser({ ...resSetifAnnaleQ, examYear: null }, [], configs),
+      false
+    );
+  });
+
+  it("Parent <-> Faculty hierarchy: externat-y1:fac-setif=premium makes externat-y1 mixed and allPacksFree=false", () => {
+    const facs = ["fac-alger", "fac-setif"];
+    const configs = new Map<string, PackConfigRow>([
+      makeConfig("annales-national", "free"),
+      makeConfig("externat-y1", "free"),
+      makeConfig("externat-y1:fac-setif", "premium"),
+      makeConfig("externat-y2", "free"),
+      makeConfig("externat-y3", "free"),
+      makeConfig("externat-y4", "free"),
+      makeConfig("externat-y5", "free"),
+      makeConfig("externat-y6", "free"),
+      makeConfig("residanat-national", "free"),
+    ]);
+
+    const summary = summarizeParentGroupModes(
+      facs.map((slug) => resolvePackConfig(configs, "externat-y1", slug).accessMode)
+    );
+    assert.equal(summary.state, "mixed");
+    assert.equal(summary.freeCount, 1);
+    assert.equal(summary.premiumCount, 1);
+    assert.equal(areAllVisiblePacksFree(configs, facs), false);
   });
 });
