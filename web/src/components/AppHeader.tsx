@@ -341,7 +341,7 @@ export function AppHeader({
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
       >
         <div className="grid grid-cols-5">
-          {PRIMARY_NAV.map((item) => {
+          {PRIMARY_NAV.filter((item) => item.href !== "/faculties").map((item) => {
             const active = isNavActive(pathname, item.href);
             return (
               <Link
@@ -349,12 +349,12 @@ export function AppHeader({
                 href={item.href}
                 aria-current={active ? "page" : undefined}
                 className={cx(
-                  "flex min-h-14 flex-col items-center justify-center gap-0.5 px-1 text-center text-caption font-medium leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                  "flex min-h-14 min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-center text-caption font-medium leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                   active ? "text-accent-soft" : "text-text-secondary"
                 )}
               >
                 {item.icon ? <Icon name={item.icon} size={18} /> : null}
-                <span className="line-clamp-1">{t(item.href === "/dashboard" ? "nav.homeShort" : item.labelKey)}</span>
+                <span className="line-clamp-1 w-full truncate">{t(item.href === "/dashboard" ? "nav.homeShort" : item.labelKey)}</span>
               </Link>
             );
           })}

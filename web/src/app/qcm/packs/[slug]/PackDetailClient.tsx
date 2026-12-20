@@ -98,6 +98,7 @@ function Pill({
   title?: string;
   children: ReactNode;
 }) {
+  const { lang } = useLanguage();
   return (
     <button
       type="button"
@@ -108,7 +109,7 @@ function Pill({
       className={cx(
         "inline-flex min-h-touch-target max-w-full items-center gap-2 rounded-pill border px-3 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
         selected
-          ? "border-accent-qcm bg-accent-qcm text-white"
+          ? "border-accent-qcm bg-accent-qcm text-on-accent"
           : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
       )}
     >
@@ -117,10 +118,10 @@ function Pill({
         <span
           className={cx(
             "shrink-0 rounded-pill px-1.5 py-0.5 text-caption font-semibold tabular-nums",
-            selected ? "bg-white/20 text-white" : "bg-surface-3 text-text-secondary"
+            selected ? "bg-on-accent/20 text-on-accent" : "bg-surface-3 text-text-secondary"
           )}
         >
-          {count.toLocaleString()}
+          {count.toLocaleString(localeFor(lang))}
         </span>
       ) : null}
     </button>
@@ -163,6 +164,7 @@ export default function PackDetailClient({
   const { logout } = useAuth();
   const { user, isHydrated } = useRequireAuth();
   const { lang, t } = useLanguage();
+  const numLocale = localeFor(lang);
 
   const [packView, setPackView] = useState<"modules" | "custom">("modules");
   const [resTab, setResTab] = useState<ResidanatTab>(initialResTab);
@@ -643,8 +645,8 @@ export default function PackDetailClient({
                 <span aria-hidden>·</span>
                 <span>
                   {t("packs.progressSolved", {
-                    resolved: mod.progress.resolved.toLocaleString(),
-                    total: mod.total.toLocaleString(),
+                    resolved: mod.progress.resolved.toLocaleString(numLocale),
+                    total: mod.total.toLocaleString(numLocale),
                   })}
                 </span>
                 {mod.progress.accuracy !== null ? (
@@ -705,7 +707,7 @@ export default function PackDetailClient({
                     </p>
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-caption text-text-secondary tabular-nums">
                       <span>
-                        {c.progress.resolved.toLocaleString()} / {c.total.toLocaleString()}
+                        {c.progress.resolved.toLocaleString(numLocale)} / {c.total.toLocaleString(numLocale)}
                       </span>
                       {c.progress.accuracy !== null ? (
                         <>
@@ -791,17 +793,16 @@ export default function PackDetailClient({
                 <h2 className="mt-3 font-display text-h2 font-semibold text-text-primary">
                   {packTitle}
                 </h2>
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-meta text-text-secondary tabular-nums">
+                <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-meta text-text-secondary tabular-nums">
                   <span className="rounded-pill bg-surface-2 px-2.5 py-0.5 font-semibold text-text-primary">
-                    {t("packs.totalQcm", { count: pack.totalQuestions.toLocaleString() })}
+                    {t("packs.totalQcm", { count: pack.totalQuestions.toLocaleString(numLocale) })}
                   </span>
-                  <span aria-hidden>·</span>
-                  <span>
+                  <span className="rounded-pill border border-border bg-surface-1 px-2.5 py-0.5 text-caption font-medium text-text-secondary">
                     {t(
                       pack.kind === "residanat" || pack.kind === "annales"
                         ? "packs.specialtiesCount"
                         : "packs.modulesCount",
-                      { count: pack.modules.length }
+                      { count: pack.modules.length.toLocaleString(numLocale) }
                     )}
                   </span>
                 </div>
@@ -1171,7 +1172,7 @@ export default function PackDetailClient({
                             disabled={startingKey !== null}
                           >
                             {t("packs.filterUnanswered", {
-                              count: pack.progress.unanswered.toLocaleString(),
+                              count: pack.progress.unanswered.toLocaleString(numLocale),
                             })}
                           </Pill>
                           <Pill
@@ -1180,7 +1181,7 @@ export default function PackDetailClient({
                             disabled={startingKey !== null}
                           >
                             {t("packs.filterAll", {
-                              count: pack.totalQuestions.toLocaleString(),
+                              count: pack.totalQuestions.toLocaleString(numLocale),
                             })}
                           </Pill>
                           <Pill
@@ -1189,7 +1190,7 @@ export default function PackDetailClient({
                             disabled={startingKey !== null}
                           >
                             {t("packs.filterIncorrect", {
-                              count: pack.progress.incorrect.toLocaleString(),
+                              count: pack.progress.incorrect.toLocaleString(numLocale),
                             })}
                           </Pill>
                         </div>
@@ -1345,7 +1346,7 @@ export default function PackDetailClient({
                             {t("packs.customSummary", {
                               modules: activeCustomModules.length,
                               count: customSelectionStats.launchCount,
-                              pool: customSelectionStats.eligibleCount.toLocaleString(),
+                              pool: customSelectionStats.eligibleCount.toLocaleString(numLocale),
                             })}
                             {sessionMode === "exam" && computedExamTimeLimitSeconds
                               ? ` · ${Math.round(computedExamTimeLimitSeconds / 60)} min`
@@ -1399,31 +1400,27 @@ export default function PackDetailClient({
               >
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2 text-meta text-text-secondary">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-meta text-text-secondary">
                       {pack.isFree ? (
                         <span className="rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success">
                           {t("packs.freeBadge")}
                         </span>
                       ) : null}
                       <span className="rounded-pill bg-surface-2 px-2.5 py-0.5 font-semibold tabular-nums text-text-primary">
-                        {t("packs.totalQcm", { count: pack.totalQuestions.toLocaleString() })}
+                        {t("packs.totalQcm", { count: pack.totalQuestions.toLocaleString(numLocale) })}
                       </span>
-                      <span>·</span>
-                      <span>
+                      <span className="rounded-pill border border-border bg-surface-2/60 px-2.5 py-0.5 text-caption font-medium tabular-nums text-text-secondary">
                         {t(
                           (pack.kind === "residanat" && resTab === "annales") || pack.kind === "annales"
                             ? "packs.specialtiesCount"
                             : "packs.modulesCount",
-                          { count: pack.modules.length }
+                          { count: pack.modules.length.toLocaleString(numLocale) }
                         )}
                       </span>
                       {pack.progress.accuracy !== null ? (
-                        <>
-                          <span>·</span>
-                          <span className="font-semibold text-accent-soft tabular-nums">
-                            {t("packs.progressAccuracy", { pct: pack.progress.accuracy })}
-                          </span>
-                        </>
+                        <span className="rounded-pill border border-accent-primary/30 bg-accent-primary/10 px-2.5 py-0.5 text-caption font-semibold tabular-nums text-accent-soft">
+                          {t("packs.progressAccuracy", { pct: pack.progress.accuracy })}
+                        </span>
                       ) : null}
                     </div>
 
@@ -1434,8 +1431,8 @@ export default function PackDetailClient({
                     <div className="mt-3 flex items-center justify-between gap-2 text-meta font-medium text-text-primary tabular-nums">
                       <span>
                         {t("packs.progressSolved", {
-                          resolved: pack.progress.resolved.toLocaleString(),
-                          total: pack.totalQuestions.toLocaleString(),
+                          resolved: pack.progress.resolved.toLocaleString(numLocale),
+                          total: pack.totalQuestions.toLocaleString(numLocale),
                         })}
                       </span>
                       <span>{packPct} %</span>
@@ -1504,7 +1501,7 @@ export default function PackDetailClient({
                   >
                     {!canUseSmartFilters ? "🔒 " : ""}
                     {t("packs.filterUnanswered", {
-                      count: pack.progress.unanswered.toLocaleString(),
+                      count: pack.progress.unanswered.toLocaleString(numLocale),
                     })}
                   </Pill>
                   <Pill
@@ -1513,7 +1510,7 @@ export default function PackDetailClient({
                     disabled={startingKey !== null}
                   >
                     {t("packs.filterAll", {
-                      count: pack.totalQuestions.toLocaleString(),
+                      count: pack.totalQuestions.toLocaleString(numLocale),
                     })}
                   </Pill>
                   <Pill
@@ -1525,7 +1522,7 @@ export default function PackDetailClient({
                   >
                     {!canUseSmartFilters ? "🔒 " : ""}
                     {t("packs.filterIncorrect", {
-                      count: pack.progress.incorrect.toLocaleString(),
+                      count: pack.progress.incorrect.toLocaleString(numLocale),
                     })}
                   </Pill>
                 </div>
@@ -1828,8 +1825,8 @@ export default function PackDetailClient({
                               <span aria-hidden>·</span>
                               <span>
                                 {t("packs.progressSolved", {
-                                  resolved: pillar.progress.resolved.toLocaleString(),
-                                  total: pillar.total.toLocaleString(),
+                                  resolved: pillar.progress.resolved.toLocaleString(numLocale),
+                                  total: pillar.total.toLocaleString(numLocale),
                                 })}
                               </span>
                               {pillar.progress.accuracy !== null ? (

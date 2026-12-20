@@ -161,6 +161,7 @@ function formatDate(iso: string, lang: UiLanguage): string {
   return new Date(iso).toLocaleString(localeFor(lang), {
     dateStyle: "medium",
     timeStyle: "short",
+    hour12: lang === "fr" ? false : undefined,
   });
 }
 
@@ -314,8 +315,10 @@ export default function DashboardPage() {
       ? Math.min(100, Math.round((dailyGoal.minutesStudiedToday / dailyGoal.dailyGoalMinutes) * 100))
       : 0;
 
-  const creditsPct =
-    credits.data && credits.data.dailyAllowance > 0
+  const isUnlimitedCredits = Boolean(credits.data && credits.data.dailyAllowance >= 100_000);
+  const creditsPct = isUnlimitedCredits
+    ? 100
+    : credits.data && credits.data.dailyAllowance > 0
       ? Math.min(100, Math.max(0, Math.round((credits.data.remainingToday / credits.data.dailyAllowance) * 100)))
       : 0;
 
@@ -760,10 +763,11 @@ export default function DashboardPage() {
                     />
                     <p className="mt-2 text-meta text-text-secondary">
                       {t("dashboard.quotaOut", {
-                        allowance: credits.data.dailyAllowance,
+                        allowance: credits.data.dailyAllowance.toLocaleString(localeFor(lang)),
                         date: new Date(credits.data.resetAt).toLocaleString(localeFor(lang), {
                           dateStyle: "short",
                           timeStyle: "short",
+                          hour12: lang === "fr" ? false : undefined,
                         }),
                       })}
                     </p>
@@ -783,16 +787,26 @@ export default function DashboardPage() {
                     <p
                       className={cx(
                         "font-display text-h3 font-semibold tabular-nums",
-                        credits.data.lowBalance ? "text-warning" : "text-text-primary"
+                        credits.data.lowBalance && !isUnlimitedCredits ? "text-warning" : "text-text-primary"
                       )}
                     >
-                      {credits.data.remainingToday}
-                      <span className="ml-1 text-meta font-medium text-text-secondary">
-                        {t("dashboard.remaining", { allowance: credits.data.dailyAllowance })}
-                      </span>
+                      {isUnlimitedCredits ? (
+                        <span>{t("dashboard.creditsUnlimited")}</span>
+                      ) : (
+                        <>
+                          {credits.data.remainingToday.toLocaleString(localeFor(lang))}
+                          <span className="ml-1 text-meta font-medium text-text-secondary">
+                            {t("dashboard.remaining", {
+                              allowance: credits.data.dailyAllowance.toLocaleString(localeFor(lang)),
+                            })}
+                          </span>
+                        </>
+                      )}
                       {credits.data.purchasedCredits ? (
                         <span className="ml-2 text-meta font-semibold text-success">
-                          {t("aiChat.purchased", { n: credits.data.purchasedCredits })}
+                          {t("aiChat.purchased", {
+                            n: credits.data.purchasedCredits.toLocaleString(localeFor(lang)),
+                          })}
                         </span>
                       ) : null}
                     </p>
@@ -800,9 +814,9 @@ export default function DashboardPage() {
                       className="mt-2"
                       value={creditsPct}
                       label={t("dashboard.creditsBarLabel")}
-                      tone={credits.data.lowBalance ? "warning" : "secondary"}
+                      tone={credits.data.lowBalance && !isUnlimitedCredits ? "warning" : "secondary"}
                     />
-                    {credits.data.lowBalance && (
+                    {credits.data.lowBalance && !isUnlimitedCredits && (
                       <p className="mt-1.5 text-meta text-warning">{t("dashboard.lowBalance")}</p>
                     )}
                     <p className="mt-1.5 text-caption text-text-tertiary">
@@ -810,6 +824,7 @@ export default function DashboardPage() {
                         date: new Date(credits.data.resetAt).toLocaleString(localeFor(lang), {
                           timeStyle: "short",
                           dateStyle: "short",
+                          hour12: lang === "fr" ? false : undefined,
                         }),
                       })}
                     </p>

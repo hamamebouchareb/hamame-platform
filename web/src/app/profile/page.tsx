@@ -274,6 +274,7 @@ export default function ProfilePage() {
     qcmStats.data && gradedCount > 0 ? Math.round((qcmCorrect / gradedCount) * 100) : null;
 
   const totalQcms = qcmStats.data?.totalQuestionsAnswered ?? 0;
+  const ungradedCount = Math.max(0, totalQcms - gradedCount);
   const sessionsCompleted = qcmStats.data?.sessionsCompleted ?? progress.data?.totalCompletedSessions ?? 0;
   const tier = useMemo(() => computeMasteryTier(totalQcms), [totalQcms]);
 
@@ -801,18 +802,27 @@ export default function ProfilePage() {
                 <p className="text-meta font-semibold text-text-primary">
                   {t("profile.answeredSummary", { total: totalQcms })}
                 </p>
-                {gradedCount > 0 ? (
+                {gradedCount > 0 || ungradedCount > 0 ? (
                   <div className="flex flex-wrap items-center gap-2 text-caption font-semibold tabular-nums">
-                    <span className="inline-flex items-center gap-1 rounded-pill border border-success/35 bg-success/12 px-2.5 py-0.5 text-success">
-                      ✓ {t("suivi.qcmCorrectCount", { count: qcmCorrect, pct: overallAccuracy ?? 0 })}
-                    </span>
-                    <span className="inline-flex items-center gap-1 rounded-pill border border-danger/35 bg-danger/12 px-2.5 py-0.5 text-danger">
-                      ✕{" "}
-                      {t("suivi.qcmIncorrectCount", {
-                        count: qcmIncorrect,
-                        pct: 100 - (overallAccuracy ?? 0),
-                      })}
-                    </span>
+                    {gradedCount > 0 ? (
+                      <>
+                        <span className="inline-flex items-center gap-1 rounded-pill border border-success/35 bg-success/12 px-2.5 py-0.5 text-success">
+                          ✓ {t("suivi.qcmCorrectCount", { count: qcmCorrect, pct: overallAccuracy ?? 0 })}
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded-pill border border-danger/35 bg-danger/12 px-2.5 py-0.5 text-danger">
+                          ✕{" "}
+                          {t("suivi.qcmIncorrectCount", {
+                            count: qcmIncorrect,
+                            pct: 100 - (overallAccuracy ?? 0),
+                          })}
+                        </span>
+                      </>
+                    ) : null}
+                    {ungradedCount > 0 ? (
+                      <span className="inline-flex items-center gap-1 rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-text-secondary">
+                        {t("profile.ungradedCount", { count: ungradedCount })}
+                      </span>
+                    ) : null}
                   </div>
                 ) : (
                   <span className="text-caption text-text-tertiary">{t("profile.noGradedYet")}</span>

@@ -216,11 +216,24 @@ function QcmPageContent() {
         <div className="mt-section-gap flex flex-col gap-3">
           {/* Top 1-tap Pack Switcher Bar */}
           <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              {allPacksFree ? (
+                <span className="inline-flex shrink-0 self-start items-center rounded-pill border border-success/40 bg-success/15 px-3 py-1 text-caption font-bold text-success sm:order-2 sm:self-auto">
+                  {t("freeMode.badge")}
+                </span>
+              ) : hasLockedPacks ? (
+                <Link
+                  href="/offres"
+                  className="inline-flex min-h-touch-target shrink-0 self-start items-center text-meta font-semibold text-accent-soft transition hover:underline sm:order-2 sm:self-auto"
+                >
+                  {t("qcm.unlockOtherPacks")}
+                </Link>
+              ) : null}
+
               <div
                 role="tablist"
                 aria-label={t("qcm.packSwitcherAria")}
-                className="-mx-1 flex flex-1 gap-2 overflow-x-auto px-1 pb-1"
+                className="-mx-1 flex w-full min-w-0 gap-2 overflow-x-auto px-1 pb-1 sm:order-1 sm:flex-1"
               >
                 {availablePacks.map((pack) => {
                   const active = pack.packKey === effectivePackKey;
@@ -233,9 +246,9 @@ function QcmPageContent() {
                       aria-selected={active}
                       onClick={() => selectPackInUrl(pack.packKey)}
                       className={cx(
-                        "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 rounded-pill border px-3.5 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                        "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-3.5 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                         active
-                          ? "border-accent-qcm bg-accent-qcm text-white shadow-glow-qcm"
+                          ? "border-accent-qcm bg-accent-qcm text-on-accent shadow-glow-qcm"
                           : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
                       )}
                     >
@@ -244,7 +257,7 @@ function QcmPageContent() {
                         <span
                           className={cx(
                             "rounded-pill px-1.5 py-0.5 text-[10px] font-bold",
-                            active ? "bg-white/20 text-white" : "bg-success/15 text-success"
+                            active ? "bg-on-accent/20 text-on-accent" : "bg-success/15 text-success"
                           )}
                         >
                           {t("dashboard.packFree")}
@@ -254,19 +267,6 @@ function QcmPageContent() {
                   );
                 })}
               </div>
-
-              {allPacksFree ? (
-                <span className="inline-flex shrink-0 items-center rounded-pill border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-caption font-bold text-emerald-700 dark:text-emerald-300">
-                  {t("freeMode.badge")}
-                </span>
-              ) : hasLockedPacks ? (
-                <Link
-                  href="/offres"
-                  className="inline-flex min-h-touch-target shrink-0 items-center text-meta font-semibold text-accent-soft transition hover:underline"
-                >
-                  {t("qcm.unlockOtherPacks")}
-                </Link>
-              ) : null}
             </div>
 
             {/* Subtle Faculty Selector when viewing an Externat pack */}
