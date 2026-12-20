@@ -42,6 +42,7 @@ import {
   approvePackOrder,
   grantStrictPackSubscriptionTx,
   isChargilyTerminalFailure,
+  redeemActivationCodeGrantTx,
   rejectFailedChargilyPackOrder,
 } from "../lib/pack-orders";
 import {
@@ -1792,18 +1793,42 @@ async function confirmPackOrder(req: Request, res: Response, next: NextFunction)
     if (!order || order.userId !== userId) {
       throw new ApiError(404, "ORDER_NOT_FOUND", "Commande introuvable.");
     }
-    if (order.status === "pending" && order.providerCheckoutId && isChargilyConfigured()) {
+    if (
+      (order.status === "pending" ||
+        (order.status === "rejected" && order.paymentMethod === "edahabia_cib")) &&
+      order.providerCheckoutId &&
+      isChargilyConfigured()
+    ) {
       const checkout = await getChargilyCheckout(order.providerCheckoutId);
       if (checkout.status === "paid") {
-        const result = await approvePackOrder(prisma, {
-          orderId: order.id,
-          deciderId: null,
-          decisionNote: "Paid via Chargily (Edahabia/CIB)",
-          paymentCaptured: true,
-        });
-        return res.status(200).json({ order: result.order });
+        if (typeof checkout.amount !== "number" || checkout.amount < order.finalPriceDzd) {
+          console.warn(
+            `[pack-orders:confirm] underpaid checkout blocked (order=${order.id}, expected=${order.finalPriceDzd}, got=${checkout.amount})`
+          );
+          throw new ApiError(
+            400,
+            "PAYMENT_AMOUNT_MISMATCH",
+            "Le montant payé ne correspond pas au montant de la commande."
+          );
+        }
+        try {
+          const result = await approvePackOrder(prisma, {
+            orderId: order.id,
+            deciderId: null,
+            decisionNote: "Paid via Chargily (Edahabia/CIB)",
+            paymentCaptured: true,
+            idempotentIfApproved: true,
+          });
+          return res.status(200).json({ order: result.order });
+        } catch (err) {
+          if (err instanceof ApiError && err.code === "ORDER_ALREADY_DECIDED") {
+            const latest = await prisma.packOrder.findUnique({ where: { id: order.id } });
+            return res.status(200).json({ order: latest ?? order });
+          }
+          throw err;
+        }
       }
-      if (isChargilyTerminalFailure(checkout.status)) {
+      if (order.status === "pending" && isChargilyTerminalFailure(checkout.status)) {
         // Re-read even when the webhook won the race and already rejected it.
         await rejectFailedChargilyPackOrder(prisma, order.id, checkout.status);
         const rejected = await prisma.packOrder.findUnique({ where: { id: order.id } });
@@ -1863,7 +1888,7 @@ async function quotePack(req: Request, res: Response, next: NextFunction) {
 const createPackOrderBodySchema = z.object({
   duration: z.enum(["1m", "3m", "1y"]),
   facultySlug: z.string().trim().min(1).max(60).optional(),
-  paymentMethod: z.enum(["baridimob", "ccp", "edahabia_cib", "activation_code"]),
+  paymentMethod: z.enum(["baridimob", "ccp", "edahabia_cib", "activation_code", "promo_100"]),
   promoCode: z.string().trim().max(64).optional(),
   groupMemberEmails: z.array(z.string().trim().email().max(160)).max(25).optional(),
   receiptBase64: z.string().min(16).max(Math.ceil((RECEIPT_MAX_BYTES * 4) / 3) + 64).optional(),
@@ -1952,47 +1977,16 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
 
       const orderRef = generateOrderRef();
       const result = await prisma.$transaction(
-        async (tx) => {
-          const claimed = await tx.activationCode.updateMany({
-            where: { id: activationCode.id, status: "active" },
-            data: { status: "redeemed", redeemedBy: userId, redeemedAt: now },
-          });
-          if (claimed.count !== 1) {
-            throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "Ce code d'activation a déjà été utilisé.");
-          }
-
-          const subscription = await grantStrictPackSubscriptionTx(tx, {
+        (tx) =>
+          redeemActivationCodeGrantTx(tx, {
             userId,
-            premiumPlanId: premiumPlan.id,
+            activationCodeId: activationCode.id,
             facultyId: activationCode.facultyId,
             yearId: activationCode.yearId,
-            duration: "1m",
-            amountDzd: 0,
-            method: "activation_code",
-            externalRef: `pack_order:${orderRef}`,
+            premiumPlanId: premiumPlan.id,
             now,
-          });
-
-          const order = await tx.packOrder.create({
-            data: {
-              orderRef,
-              userId,
-              packSlug: codePack.packKey,
-              facultyId: activationCode.facultyId,
-              yearId: activationCode.yearId,
-              duration: "1m",
-              paymentMethod: "activation_code",
-              originalPriceDzd: 0,
-              discountDzd: 0,
-              finalPriceDzd: 0,
-              discountReason: null,
-              status: "approved",
-              approvedAt: now,
-            },
-          });
-
-          return { order, subscription };
-        },
+            auditOrder: { orderRef, packSlug: codePack.packKey },
+          }),
         { maxWait: 10000, timeout: 20000 }
       );
 
@@ -2005,7 +1999,7 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
 
       return res.status(201).json({
         order: {
-          ...result.order,
+          ...result.order!,
           facultyName: activationCode.faculty.name,
           yearLabel: activationCode.year.label,
           currentPeriodEnd: result.subscription.currentPeriodEnd,
@@ -2035,6 +2029,132 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
           isLeader: m.isLeader,
         }))
       : undefined;
+
+    // 100% Promo Code instant unlock: skip Chargily & bank transfer/receipt entirely.
+    if (quote.finalPriceDzd === 0 && quote.promoCodeId) {
+      const premiumPlan = await prisma.plan.findFirst({ where: { name: "premium", isActive: true } });
+      if (!premiumPlan) {
+        throw new ApiError(500, "PREMIUM_PLAN_MISSING", "No active premium plan is configured.");
+      }
+      const now = new Date();
+      const orderRef = generateOrderRef();
+      const promoId = quote.promoCodeId;
+      const memberIds = groupMemberIds && groupMemberIds.length > 0 ? groupMemberIds : [userId];
+
+      const promoResult = await prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`promo:${promoId}:${userId}`}))`;
+          const promoRow = await tx.promoCode.findUnique({ where: { id: promoId } });
+          if (!promoRow || !promoRow.isActive) {
+            throw new ApiError(400, "PROMO_CODE_INACTIVE", "Ce code promo n'est plus actif.");
+          }
+          if (promoRow.onePerUser) {
+            const priorOrderCount = await tx.packOrder.count({
+              where: {
+                userId,
+                promoCodeId: promoId,
+                status: { in: ["pending", "approved"] },
+              },
+            });
+            if (priorOrderCount > 0) {
+              throw new ApiError(
+                409,
+                "PROMO_CODE_ALREADY_USED",
+                "Vous avez déjà utilisé ce code promo."
+              );
+            }
+          }
+          const claimed = await tx.promoCode.updateMany({
+            where: {
+              id: promoId,
+              isActive: true,
+              OR: [{ maxUses: null }, { usedCount: { lt: tx.promoCode.fields.maxUses } }],
+            },
+            data: { usedCount: { increment: 1 } },
+          });
+          if (claimed.count !== 1) {
+            throw new ApiError(
+              409,
+              "PROMO_CODE_MAX_USES",
+              "Ce code promo a atteint son nombre maximal d'utilisations."
+            );
+          }
+
+          const order = await tx.packOrder.create({
+            data: {
+              orderRef,
+              userId,
+              packSlug: effectivePackKey,
+              facultyId: target.facultyId,
+              yearId: target.yearId,
+              duration: quote.duration,
+              paymentMethod: "promo_100",
+              originalPriceDzd: quote.originalPriceDzd,
+              discountDzd: quote.discountDzd,
+              finalPriceDzd: 0,
+              discountReason: quote.discountReason,
+              promoCodeId: promoId,
+              groupMemberIds: groupMemberIds ?? Prisma.JsonNull,
+              groupMemberEmails: groupMemberEmails ?? Prisma.JsonNull,
+              status: "approved",
+              approvedAt: now,
+              decisionNote: "100% promo code instant unlock",
+            },
+          });
+
+          await tx.promoCodeRedemption.create({
+            data: { promoCodeId: promoId, userId },
+          });
+
+          const grantedSubscriptions: Array<{ userId: string; currentPeriodEnd: Date }> = [];
+          for (const memberId of memberIds) {
+            const sub = await grantStrictPackSubscriptionTx(tx, {
+              userId: memberId,
+              premiumPlanId: premiumPlan.id,
+              facultyId: target.facultyId,
+              yearId: target.yearId,
+              duration: quote.duration,
+              amountDzd: 0,
+              method: "promo_100",
+              externalRef: `pack_order:${orderRef}`,
+              now,
+            });
+            grantedSubscriptions.push({ userId: memberId, currentPeriodEnd: sub.currentPeriodEnd });
+          }
+
+          return { order, grantedSubscriptions };
+        },
+        { maxWait: 10000, timeout: 20000 }
+      );
+
+      for (const granted of promoResult.grantedSubscriptions) {
+        await createNotificationBestEffort({
+          userId: granted.userId,
+          category: "prix",
+          title: "Pack activé !",
+          body: `Votre pack ${target.facultyName} — ${target.yearLabel} est actif jusqu'au ${granted.currentPeriodEnd.toLocaleDateString("fr-FR")}.`,
+        });
+      }
+
+      const buyerGrant = promoResult.grantedSubscriptions.find((g) => g.userId === userId);
+      return res.status(201).json({
+        order: {
+          ...promoResult.order,
+          facultyName: target.facultyName,
+          yearLabel: target.yearLabel,
+          appliedLabel: quote.appliedLabel,
+          currentPeriodEnd: buyerGrant?.currentPeriodEnd ?? null,
+        },
+      });
+    }
+
+    if (body.paymentMethod === "promo_100") {
+      throw new ApiError(
+        400,
+        "PROMO_100_REQUIRED",
+        "Un code promo de 100% est requis pour activer gratuitement sans paiement."
+      );
+    }
 
     // Edahabia / CIB (Chargily online payment)
     if (body.paymentMethod === "edahabia_cib") {
@@ -2150,28 +2270,114 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
     }
 
     const orderRef = generateOrderRef();
-    const order = await prisma.packOrder.create({
-      data: {
-        orderRef,
-        userId,
-        packSlug: scope.packKey,
-        facultyId: target.facultyId,
-        yearId: target.yearId,
-        duration: quote.duration,
-        paymentMethod: body.paymentMethod,
-        originalPriceDzd: quote.originalPriceDzd,
-        discountDzd: quote.discountDzd,
-        finalPriceDzd: quote.finalPriceDzd,
-        discountReason: quote.discountReason,
-        promoCodeId: quote.promoCodeId,
-        referralUserId: quote.referralUserId,
-        groupMemberIds: groupMemberIds ?? Prisma.JsonNull,
-        groupMemberEmails: groupMemberEmails ?? Prisma.JsonNull,
-        receiptUrl,
-        receiptMime,
-        status: "pending",
+    const order = await prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`pack_order:${userId}`}))`;
+
+        const pendingManualCount = await tx.packOrder.count({
+          where: {
+            userId,
+            status: "pending",
+            paymentMethod: { in: ["baridimob", "ccp"] },
+          },
+        });
+        if (pendingManualCount >= 3) {
+          throw new ApiError(
+            429,
+            "TOO_MANY_PENDING_ORDERS",
+            "Vous avez déjà 3 commandes manuelles en attente de validation."
+          );
+        }
+
+        const duplicatePending = await tx.packOrder.findFirst({
+          where: {
+            userId,
+            packSlug: effectivePackKey,
+            facultyId: target.facultyId,
+            yearId: target.yearId,
+            status: "pending",
+            paymentMethod: { in: ["baridimob", "ccp"] },
+          },
+          select: { id: true },
+        });
+        if (duplicatePending) {
+          throw new ApiError(
+            409,
+            "DUPLICATE_PENDING_ORDER",
+            "Vous avez déjà une commande en attente pour ce pack."
+          );
+        }
+
+        if (quote.promoCodeId) {
+          const promoRow = await tx.promoCode.findUnique({
+            where: { id: quote.promoCodeId },
+            select: { onePerUser: true },
+          });
+          if (promoRow?.onePerUser) {
+            const priorPromo = await tx.packOrder.count({
+              where: {
+                userId,
+                promoCodeId: quote.promoCodeId,
+                status: { in: ["pending", "approved"] },
+              },
+            });
+            if (priorPromo > 0) {
+              throw new ApiError(
+                409,
+                "PROMO_CODE_ALREADY_USED",
+                "Vous avez déjà utilisé ce code promo."
+              );
+            }
+          }
+        }
+
+        if (quote.referralUserId) {
+          const buyerRow = await tx.user.findUnique({
+            where: { id: userId },
+            select: { referredById: true },
+          });
+          const priorRef = await tx.packOrder.findFirst({
+            where: {
+              userId,
+              referralUserId: { not: null },
+              status: { in: ["pending", "approved"] },
+            },
+            select: { id: true },
+          });
+          if (buyerRow?.referredById || priorRef) {
+            throw new ApiError(
+              409,
+              "REFERRAL_ALREADY_USED",
+              "Vous avez déjà bénéficié d'une remise de parrainage."
+            );
+          }
+        }
+
+        return tx.packOrder.create({
+          data: {
+            orderRef,
+            userId,
+            packSlug: effectivePackKey,
+            facultyId: target.facultyId,
+            yearId: target.yearId,
+            duration: quote.duration,
+            paymentMethod: body.paymentMethod,
+            originalPriceDzd: quote.originalPriceDzd,
+            discountDzd: quote.discountDzd,
+            finalPriceDzd: quote.finalPriceDzd,
+            discountReason: quote.discountReason,
+            promoCodeId: quote.promoCodeId,
+            referralUserId: quote.referralUserId,
+            groupMemberIds: groupMemberIds ?? Prisma.JsonNull,
+            groupMemberEmails: groupMemberEmails ?? Prisma.JsonNull,
+            receiptUrl,
+            receiptMime,
+            status: "pending",
+          },
+        });
       },
-    });
+      { maxWait: 10000, timeout: 20000 }
+    );
 
     res.status(201).json({
       order: {

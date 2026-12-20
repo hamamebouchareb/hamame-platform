@@ -126,10 +126,27 @@ export async function upsertStrictPackSubscriptionTx(
 
 export const ACTIVATION_GRANT_DAYS = 30;
 
+export function formatReferrerRewardNotificationBody(opts: {
+  daysGranted: number;
+  aiCredits: number;
+}): string {
+  const { daysGranted, aiCredits } = opts;
+  if (daysGranted > 0 && aiCredits > 0) {
+    return `Un ami a validé son pack avec votre code. Vous avez reçu +${daysGranted} jours ajoutés à votre pack et +${aiCredits} Crédits IA crédités.`;
+  }
+  if (daysGranted > 0) {
+    return `Un ami a validé son pack avec votre code. Vous avez reçu +${daysGranted} jours ajoutés à votre pack.`;
+  }
+  return `Un ami a validé son pack avec votre code. Vous avez reçu +${aiCredits} Crédits IA crédités.`;
+}
+
 /**
- * Transaction body of POST /api/activation-codes/redeem: claims the code atomically,
- * then grants ACTIVATION_GRANT_DAYS on the code's (faculty, year) pack alongside any
- * other active packs (same multi-pack rule as pack orders).
+ * Single source of truth for activation code redemption (used by both
+ * POST /api/activation-codes/redeem and POST /api/packs/:packKey/orders with
+ * paymentMethod: "activation_code"): claims the code atomically, grants
+ * ACTIVATION_GRANT_DAYS on the code's (faculty, year) pack alongside any other
+ * active packs, creates the Payment row, links activationCode.paymentId, and
+ * optionally creates an approved PackOrder audit row.
  */
 export async function redeemActivationCodeGrantTx(
   tx: TxClient,
@@ -140,6 +157,10 @@ export async function redeemActivationCodeGrantTx(
     yearId: string;
     premiumPlanId: string;
     now: Date;
+    auditOrder?: {
+      orderRef: string;
+      packSlug: string;
+    };
   }
 ) {
   // Atomic claim — must be the first write so a lost race aborts everything below.
@@ -161,13 +182,14 @@ export async function redeemActivationCodeGrantTx(
   });
 
   // BR-18/NFR-10: the money moved off-platform, so the in-system record is a
-  // zero-amount succeeded manual_assisted payment on the granted subscription.
+  // zero-amount succeeded payment on the granted subscription.
   const payment = await tx.payment.create({
     data: {
       subscriptionId: granted.id,
       amountDzd: 0,
-      method: "manual_assisted",
+      method: opts.auditOrder ? "activation_code" : "manual_assisted",
       status: "succeeded",
+      ...(opts.auditOrder ? { externalRef: `pack_order:${opts.auditOrder.orderRef}` } : {}),
     },
   });
 
@@ -176,11 +198,31 @@ export async function redeemActivationCodeGrantTx(
     data: { paymentId: payment.id },
   });
 
+  const order = opts.auditOrder
+    ? await tx.packOrder.create({
+        data: {
+          orderRef: opts.auditOrder.orderRef,
+          userId: opts.userId,
+          packSlug: opts.auditOrder.packSlug,
+          facultyId: opts.facultyId,
+          yearId: opts.yearId,
+          duration: "1m",
+          paymentMethod: "activation_code",
+          originalPriceDzd: 0,
+          discountDzd: 0,
+          finalPriceDzd: 0,
+          discountReason: null,
+          status: "approved",
+          approvedAt: opts.now,
+        },
+      })
+    : null;
+
   const subscription = await tx.subscription.findUniqueOrThrow({
     where: { id: granted.id },
     include: { plan: true },
   });
-  return { subscription, payment };
+  return { subscription, payment, order };
 }
 
 const CHARGILY_TERMINAL_FAILURE_STATUSES: ReadonlySet<ChargilyCheckoutStatus> = new Set([
@@ -222,10 +264,16 @@ export async function approvePackOrder(
     deciderId: string | null;
     decisionNote?: string | null;
     /**
-     * Set ONLY when Chargily has confirmed the checkout as `paid`. An exhausted promo
-     * cap then no longer blocks approval of an online order the student already paid.
+     * Set ONLY when Chargily has confirmed the checkout as `paid`. Allows recovering a
+     * transiently auto-rejected Chargily order and ensures an exhausted promo cap does
+     * not block approval of an online order the student already paid.
      */
     paymentCaptured?: boolean;
+    /**
+     * When true, an order that is ALREADY `approved` returns cleanly instead of throwing
+     * 409 ORDER_ALREADY_DECIDED (used by concurrent Chargily webhook + return /confirm).
+     */
+    idempotentIfApproved?: boolean;
   },
   deps: { notify?: typeof createNotificationBestEffort } = {}
 ) {
@@ -241,7 +289,18 @@ export async function approvePackOrder(
   if (!existing) {
     throw new ApiError(404, "ORDER_NOT_FOUND", "Commande introuvable.");
   }
-  if (existing.status !== "pending") {
+  if (existing.status === "approved" && opts.idempotentIfApproved) {
+    return {
+      order: existing,
+      grantedCount: 0,
+      grantedSubscriptions: [] as Array<{ userId: string; currentPeriodEnd: Date }>,
+      referrerRewarded: false,
+      alreadyApproved: true,
+    };
+  }
+  const canRecoverRejectedOnline =
+    existing.paymentMethod === "edahabia_cib" && opts.paymentCaptured === true;
+  if (existing.status !== "pending" && !(canRecoverRejectedOnline && existing.status === "rejected")) {
     throw new ApiError(409, "ORDER_ALREADY_DECIDED", "Cette commande a déjà été traitée.");
   }
 
@@ -272,9 +331,12 @@ export async function approvePackOrder(
 
   const txResult = await prisma.$transaction(
     async (tx) => {
-      // 1. Atomic pending -> approved flip
+      // 1. Atomic pending (or rejected-online-recovery) -> approved flip
       const flipped = await tx.packOrder.updateMany({
-        where: { id: existing.id, status: "pending" },
+        where: {
+          id: existing.id,
+          status: canRecoverRejectedOnline ? { in: ["pending", "rejected"] } : "pending",
+        },
         data: {
           status: "approved",
           approvedAt: now,
@@ -285,6 +347,17 @@ export async function approvePackOrder(
         },
       });
       if (flipped.count !== 1) {
+        if (opts.idempotentIfApproved) {
+          const current = await tx.packOrder.findUnique({ where: { id: existing.id } });
+          if (current?.status === "approved") {
+            return {
+              grantedSubscriptions: [] as Array<{ userId: string; currentPeriodEnd: Date }>,
+              referrerRewarded: false,
+              daysGranted: 0,
+              alreadyApproved: true,
+            };
+          }
+        }
         throw new ApiError(409, "ORDER_ALREADY_DECIDED", "Cette commande a déjà été traitée.");
       }
 
@@ -335,6 +408,7 @@ export async function approvePackOrder(
 
       // 4. Credit referrer ONLY ONCE per referred buyer
       let referrerRewarded = false;
+      let daysGranted = 0;
       if (existing.referralUserId && existing.referralUserId !== existing.userId) {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`referral_buyer:${existing.userId}`}))`;
         const alreadyRewarded = await tx.packOrder.findFirst({
@@ -378,6 +452,7 @@ export async function approvePackOrder(
                   currentPeriodEnd: addDays(refSub.currentPeriodEnd, settings.referralRewardDays),
                 },
               });
+              daysGranted = settings.referralRewardDays;
             }
           }
 
@@ -405,10 +480,21 @@ export async function approvePackOrder(
         }
       }
 
-      return { grantedSubscriptions, referrerRewarded };
+      return { grantedSubscriptions, referrerRewarded, daysGranted, alreadyApproved: false };
     },
     { maxWait: 10000, timeout: 30000 }
   );
+
+  if (txResult.alreadyApproved) {
+    const current = await prisma.packOrder.findUnique({ where: { id: existing.id } });
+    return {
+      order: current ?? existing,
+      grantedCount: 0,
+      grantedSubscriptions: [] as Array<{ userId: string; currentPeriodEnd: Date }>,
+      referrerRewarded: false,
+      alreadyApproved: true,
+    };
+  }
 
   // Best-effort notifications (outside transaction)
   for (const granted of txResult.grantedSubscriptions) {
@@ -424,7 +510,10 @@ export async function approvePackOrder(
       userId: existing.referralUserId,
       category: "prix",
       title: "Récompense de parrainage créditée !",
-      body: `Un ami a validé son pack avec votre code. Vous avez reçu +${settings.referralRewardAiCredits} Crédits IA${settings.referralRewardDays > 0 ? ` (+${settings.referralRewardDays} jours si votre pack est actif)` : ""}.`,
+      body: formatReferrerRewardNotificationBody({
+        daysGranted: txResult.daysGranted,
+        aiCredits: settings.referralRewardAiCredits,
+      }),
     });
   }
 
@@ -434,5 +523,6 @@ export async function approvePackOrder(
     grantedCount: txResult.grantedSubscriptions.length,
     grantedSubscriptions: txResult.grantedSubscriptions,
     referrerRewarded: txResult.referrerRewarded,
+    alreadyApproved: false,
   };
 }

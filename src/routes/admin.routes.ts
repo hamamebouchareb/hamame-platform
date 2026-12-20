@@ -2572,6 +2572,15 @@ async function deleteCheckoutPromo(req: Request, res: Response, next: NextFuncti
     if (!existing) {
       throw new ApiError(404, "PROMO_CODE_NOT_FOUND", "Code promo introuvable.");
     }
+    const orderCount = await prisma.packOrder.count({ where: { promoCodeId: id } });
+    const redemptionCount = await prisma.promoCodeRedemption.count({ where: { promoCodeId: id } });
+    if (orderCount > 0 || redemptionCount > 0) {
+      throw new ApiError(
+        409,
+        "PROMO_CODE_IN_USE",
+        "Ce code promo a déjà été utilisé dans des commandes ; désactivez-le plutôt que de le supprimer."
+      );
+    }
     await prisma.promoCode.delete({ where: { id } });
     res.status(200).json({ deleted: true, id });
   } catch (err) {
@@ -2716,8 +2725,10 @@ async function rejectAdminOrder(req: Request, res: Response, next: NextFunction)
     await createNotificationBestEffort({
       userId: existing.userId,
       category: "prix",
-      title: "Commande refusée",
-      body: `Votre commande ${existing.orderRef} a été refusée.${body.decisionNote ? ` Motif : ${body.decisionNote}` : ""}`,
+      title: "Commande non validée",
+      body: body.decisionNote
+        ? `Votre commande ${existing.orderRef} n'a pas été validée. Motif : ${body.decisionNote}`
+        : `Votre commande ${existing.orderRef} n'a pas été validée. Veuillez vérifier votre justificatif ou contacter le support.`,
     });
     const updated = await prisma.packOrder.findUnique({ where: { id } });
     res.status(200).json({ order: updated });

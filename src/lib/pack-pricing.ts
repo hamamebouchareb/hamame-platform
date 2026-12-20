@@ -625,6 +625,17 @@ export async function computePackQuote(
           "Vous ne pouvez pas utiliser votre propre code de parrainage."
         );
       }
+      const buyer = await client.user.findUnique({
+        where: { id: opts.buyerUserId },
+        select: { referredById: true },
+      });
+      if (buyer?.referredById) {
+        throw new ApiError(
+          409,
+          "REFERRAL_ALREADY_USED",
+          "Vous avez déjà bénéficié d'une remise de parrainage."
+        );
+      }
       const priorReferralOrder = await client.packOrder.findFirst({
         where: {
           userId: opts.buyerUserId,

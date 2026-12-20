@@ -4,10 +4,12 @@ import { Prisma, PrismaClient } from "@prisma/client";
 import {
   ACTIVATION_GRANT_DAYS,
   approvePackOrder,
+  formatReferrerRewardNotificationBody,
   grantStrictPackSubscriptionTx,
   isChargilyTerminalFailure,
   redeemActivationCodeGrantTx,
 } from "./pack-orders";
+import { computePackQuote } from "./pack-pricing";
 import { ApiError } from "./errors";
 
 type FakeSub = {
@@ -30,6 +32,8 @@ function fakeTx(initial: FakeSub[], promo?: { usedCount: number; maxUses: number
   const created: FakeSub[] = [];
   const payments: Array<Record<string, unknown>> = [];
   const activationClaims: string[] = [];
+  const activationPaymentLinks: Array<{ id: string; paymentId: string }> = [];
+  const packOrdersCreated: Array<Record<string, unknown>> = [];
   const tx = {
     $executeRaw: async () => 0,
     subscription: {
@@ -63,7 +67,10 @@ function fakeTx(initial: FakeSub[], promo?: { usedCount: number; maxUses: number
         activationClaims.push(where.id);
         return { count: 1 };
       },
-      update: async () => ({}),
+      update: async ({ where, data }: { where: { id: string }; data: { paymentId: string } }) => {
+        activationPaymentLinks.push({ id: where.id, paymentId: data.paymentId });
+        return {};
+      },
     },
     promoCode: {
       fields: { maxUses: "promo_codes.max_uses" },
@@ -78,9 +85,21 @@ function fakeTx(initial: FakeSub[], promo?: { usedCount: number; maxUses: number
     promoCodeRedemption: { create: async () => ({}) },
     packOrder: {
       updateMany: async () => ({ count: 1 }),
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        const row = { ...data, id: `po-${packOrdersCreated.length + 1}` };
+        packOrdersCreated.push(row);
+        return row;
+      },
     },
   };
-  return { tx: tx as unknown as Prisma.TransactionClient, subs, created, payments };
+  return {
+    tx: tx as unknown as Prisma.TransactionClient,
+    subs,
+    created,
+    payments,
+    activationPaymentLinks,
+    packOrdersCreated,
+  };
 }
 
 function paidSub(id: string, facultyId: string, yearId: string, end: string): FakeSub {
@@ -285,5 +304,217 @@ describe("isChargilyTerminalFailure", () => {
     assert.equal(isChargilyTerminalFailure("paid"), false);
     assert.equal(isChargilyTerminalFailure("pending"), false);
     assert.equal(isChargilyTerminalFailure("processing"), false);
+  });
+});
+
+describe("Payment, Promo, Webhook, Activation & Referral hardening", () => {
+  const noNotify = async () => undefined;
+
+  it("1. 100% promo code quote returns finalPriceDzd=0 with promoCodeId and isFree=false (instant-approval eligible)", async () => {
+    const fakeClient = {
+      pricingSettings: { findUnique: async () => null },
+      promoCode: {
+        findUnique: async () => ({
+          id: "promo-100",
+          code: "FREE100",
+          isActive: true,
+          expiresAt: null,
+          maxUses: 10,
+          usedCount: 2,
+          onePerUser: true,
+          allowedPackSlugs: null,
+          allowedDurations: null,
+          type: "percent",
+          discountValue: 100,
+        }),
+      },
+      packOrder: { count: async () => 0 },
+    } as unknown as PrismaClient;
+
+    const quote = await computePackQuote(fakeClient, {
+      buyerUserId: "u1",
+      packSlug: "externat-y1",
+      cfg: {
+        accessMode: "premium",
+        price1MonthDzd: 500,
+        price3MonthsDzd: 1200,
+        price1YearDzd: 2500,
+        isCustomized: false,
+      },
+      duration: "1y",
+      promoCode: "FREE100",
+      now: NOW,
+    });
+
+    assert.equal(quote.finalPriceDzd, 0);
+    assert.equal(quote.discountPercent, 100);
+    assert.equal(quote.promoCodeId, "promo-100");
+    assert.equal(quote.isFree, false);
+  });
+
+  it("2. Chargily approvePackOrder supports idempotentIfApproved and recovers rejected->approved when paymentCaptured=true", async () => {
+    // 2a. Already approved returns cleanly when idempotentIfApproved=true
+    const approvedOrder = {
+      id: "order-approved",
+      orderRef: "HM-APPROVED",
+      userId: "u1",
+      packSlug: "externat-y1",
+      facultyId: "fac-setif",
+      yearId: "y1",
+      duration: "1m",
+      paymentMethod: "edahabia_cib",
+      finalPriceDzd: 500,
+      promoCodeId: null,
+      referralUserId: null,
+      groupMemberIds: null,
+      status: "approved",
+      faculty: { id: "fac-setif", name: "Sétif", slug: "fac-setif" },
+      year: { id: "y1", label: "Year 1" },
+      promoCode: null,
+    };
+    const prismaApproved = {
+      packOrder: { findUnique: async () => approvedOrder },
+    } as unknown as PrismaClient;
+
+    const idemResult = await approvePackOrder(
+      prismaApproved,
+      { orderId: "order-approved", deciderId: null, paymentCaptured: true, idempotentIfApproved: true },
+      { notify: noNotify }
+    );
+    assert.equal(idemResult.alreadyApproved, true);
+    assert.equal(idemResult.order.id, "order-approved");
+
+    // 2b. Transiently rejected Chargily order recovers to approved when paymentCaptured=true
+    const { tx, created } = fakeTx([]);
+    const rejectedOrder = { ...approvedOrder, id: "order-rejected", status: "rejected" };
+    const prismaRejected = {
+      packOrder: { findUnique: async () => rejectedOrder },
+      plan: { findFirst: async () => ({ id: PREMIUM_PLAN }) },
+      pricingSettings: { findUnique: async () => null },
+      $transaction: async (fn: (t: Prisma.TransactionClient) => Promise<unknown>) => fn(tx),
+    } as unknown as PrismaClient;
+
+    const recovered = await approvePackOrder(
+      prismaRejected,
+      { orderId: "order-rejected", deciderId: null, paymentCaptured: true, idempotentIfApproved: true },
+      { notify: noNotify }
+    );
+    assert.equal(recovered.alreadyApproved, false);
+    assert.equal(recovered.grantedCount, 1);
+    assert.equal(created.length, 1);
+  });
+
+  it("3. Unified redeemActivationCodeGrantTx links paymentId, creates audit PackOrder, and preserves other active packs", async () => {
+    const { tx, subs, payments, activationPaymentLinks, packOrdersCreated } = fakeTx([
+      paidSub("sub-existing", "fac-oran", "y2", "2027-06-01T00:00:00.000Z"),
+    ]);
+
+    const res = await redeemActivationCodeGrantTx(tx, {
+      userId: "u1",
+      activationCodeId: "code-unified",
+      facultyId: "fac-setif",
+      yearId: "y1",
+      premiumPlanId: PREMIUM_PLAN,
+      now: NOW,
+      auditOrder: { orderRef: "HM-AC-001", packSlug: "externat-y1" },
+    });
+
+    assert.equal(payments.length, 1);
+    assert.equal(activationPaymentLinks.length, 1);
+    assert.equal(activationPaymentLinks[0]!.id, "code-unified");
+    assert.equal(activationPaymentLinks[0]!.paymentId, res.payment.id);
+    assert.equal(packOrdersCreated.length, 1);
+    assert.equal(res.order?.status, "approved");
+
+    const expectedEnd = new Date(NOW);
+    expectedEnd.setDate(expectedEnd.getDate() + ACTIVATION_GRANT_DAYS);
+    assert.equal(res.subscription.currentPeriodEnd.toISOString(), expectedEnd.toISOString());
+
+    // Existing pack untouched
+    const existing = subs.find((s) => s.id === "sub-existing")!;
+    assert.equal(existing.facultyId, "fac-oran");
+    assert.equal(existing.yearId, "y2");
+  });
+
+  it("4. Referrer notification text accurately reflects daysGranted === 0 vs daysGranted > 0", () => {
+    const withDays = formatReferrerRewardNotificationBody({ daysGranted: 15, aiCredits: 20 });
+    assert.match(withDays, /\+15 jours ajoutés à votre pack/);
+    assert.match(withDays, /\+20 Crédits IA crédités/);
+
+    const withoutDays = formatReferrerRewardNotificationBody({ daysGranted: 0, aiCredits: 20 });
+    assert.doesNotMatch(withoutDays, /jours ajoutés/);
+    assert.match(withoutDays, /\+20 Crédits IA crédités/);
+  });
+
+  it("5. Promo code inactive and maxUses checks are enforced in computePackQuote", async () => {
+    const baseCfg = {
+      accessMode: "premium" as const,
+      price1MonthDzd: 500,
+      price3MonthsDzd: 1200,
+      price1YearDzd: 2500,
+      isCustomized: false,
+    };
+
+    const inactiveClient = {
+      pricingSettings: { findUnique: async () => null },
+      promoCode: {
+        findUnique: async () => ({
+          id: "p-inactive",
+          code: "OFF10",
+          isActive: false,
+          expiresAt: null,
+          maxUses: null,
+          usedCount: 0,
+          onePerUser: false,
+          allowedPackSlugs: null,
+          allowedDurations: null,
+          type: "percent",
+          discountValue: 10,
+        }),
+      },
+    } as unknown as PrismaClient;
+
+    await assert.rejects(
+      computePackQuote(inactiveClient, {
+        buyerUserId: "u1",
+        packSlug: "externat-y1",
+        cfg: baseCfg,
+        duration: "1m",
+        promoCode: "OFF10",
+        now: NOW,
+      }),
+      (err: unknown) => err instanceof ApiError && err.code === "PROMO_CODE_INACTIVE"
+    );
+
+    const maxUsesClient = {
+      pricingSettings: { findUnique: async () => null },
+      promoCode: {
+        findUnique: async () => ({
+          id: "p-maxed",
+          code: "MAXED",
+          isActive: true,
+          expiresAt: null,
+          maxUses: 5,
+          usedCount: 5,
+          onePerUser: false,
+          allowedPackSlugs: null,
+          allowedDurations: null,
+          type: "percent",
+          discountValue: 10,
+        }),
+      },
+    } as unknown as PrismaClient;
+
+    await assert.rejects(
+      computePackQuote(maxUsesClient, {
+        buyerUserId: "u1",
+        packSlug: "externat-y1",
+        cfg: baseCfg,
+        duration: "1m",
+        promoCode: "MAXED",
+        now: NOW,
+      }),
+      (err: unknown) => err instanceof ApiError && err.code === "PROMO_CODE_MAX_USES"
+    );
   });
 });

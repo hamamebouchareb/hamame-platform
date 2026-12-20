@@ -213,15 +213,31 @@ async function getEntitlements(req: Request, res: Response, next: NextFunction) 
 router.get("/me/entitlements", getEntitlements);
 
 // PUT /api/subscriptions/me/cancel — BR-7: effective end of period.
+const cancelSubscriptionBodySchema = z
+  .object({
+    subscriptionId: z.string().uuid().optional(),
+  })
+  .optional()
+  .default({});
+
 async function cancelCurrentSubscription(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
+    const body = (req.body ?? {}) as z.infer<typeof cancelSubscriptionBodySchema>;
+    const subscriptionId = body.subscriptionId;
 
     const updated = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`subscription:${userId}`}))`;
 
       const subscription = await tx.subscription.findFirst({
-        where: { userId, status: "active", currentPeriodEnd: { gt: new Date() } },
+        where: {
+          userId,
+          status: "active",
+          currentPeriodEnd: { gt: new Date() },
+          plan: { priceDzd: { gt: 0 } },
+          ...(subscriptionId ? { id: subscriptionId } : {}),
+        },
+        orderBy: { currentPeriodEnd: "desc" },
       });
       if (!subscription) {
         throw new ApiError(404, "SUBSCRIPTION_NOT_FOUND", "No active subscription exists for this user.");
@@ -247,6 +263,6 @@ async function cancelCurrentSubscription(req: Request, res: Response, next: Next
   }
 }
 
-router.put("/me/cancel", cancelCurrentSubscription);
+router.put("/me/cancel", validateBody(cancelSubscriptionBodySchema), cancelCurrentSubscription);
 
 export default router;

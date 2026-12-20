@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
-import { useApiResource } from "@/lib/useApiResource";
+import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { cx } from "@/lib/cx";
 import {
@@ -393,7 +393,13 @@ export default function PackCheckoutClient({
     setStep(2);
   }
 
-  async function submitOrder(method: "baridimob" | "ccp" | "edahabia_cib" | "activation_code") {
+  async function submitOrder(
+    method: "baridimob" | "ccp" | "edahabia_cib" | "activation_code" | "promo_100"
+  ) {
+    if (method === "promo_100" && needsFacultySelection && !effectiveFacultySlug) {
+      setQuoteError(t("checkout.selectFacultyHint"));
+      return;
+    }
     setSubmitBusy(true);
     setSubmitError(null);
     try {
@@ -431,6 +437,10 @@ export default function PackCheckoutClient({
         return;
       }
 
+      if (res.order.status === "approved") {
+        invalidateApiResourceCache("/packs");
+        invalidateApiResourceCache("/subscriptions/me/entitlements");
+      }
       setConfirmedOrder(res.order);
       setStep(3);
     } catch (err) {
@@ -494,6 +504,9 @@ export default function PackCheckoutClient({
   }, [pack, ownedPackAccesses, effectiveFacultySlug, entitlementsRes.data?.premium?.allResidanatFaculties]);
 
   const isSelectedFacultyFree = Boolean(quote?.isFree);
+  const isPromo100Free = Boolean(
+    quote && quote.finalPriceDzd === 0 && !quote.isFree && appliedPromoCode
+  );
 
   if (isPackCurrentlyFree && step !== 3) {
     return (
@@ -931,17 +944,38 @@ export default function PackCheckoutClient({
                   </span>
                 </div>
               </div>
-              <Button
-                type="button"
-                size="lg"
-                data-proceed-step2-btn
-                onClick={proceedToStep2}
-                disabled={quoteBusy}
-                className="w-full sm:w-auto"
-              >
-                {t("checkout.ctaBuy")}
-              </Button>
+              {isPromo100Free ? (
+                <Button
+                  type="button"
+                  size="lg"
+                  data-promo100-activate-btn
+                  onClick={() => void submitOrder("promo_100")}
+                  disabled={quoteBusy || submitBusy}
+                  className="w-full sm:w-auto"
+                >
+                  {submitBusy ? t("common.loading") : t("checkout.activateWithPromo100")}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="lg"
+                  data-proceed-step2-btn
+                  onClick={proceedToStep2}
+                  disabled={quoteBusy}
+                  className="w-full sm:w-auto"
+                >
+                  {t("checkout.ctaBuy")}
+                </Button>
+              )}
             </div>
+            {submitError && isPromo100Free ? (
+              <div
+                role="alert"
+                className="rounded-control border border-danger bg-danger/10 px-4 py-3 text-meta font-medium text-danger"
+              >
+                {submitError}
+              </div>
+            ) : null}
           </Card>
             </>
           ) : null}

@@ -211,18 +211,31 @@ async function chargilyWebhook(req: Request, res: Response, next: NextFunction) 
       } else {
         const packOrder = await prisma.packOrder.findUnique({
           where: { providerCheckoutId: checkoutId },
-          select: { id: true, status: true },
+          select: { id: true, status: true, finalPriceDzd: true },
         });
-        if (packOrder && packOrder.status === "pending") {
+        if (packOrder && (packOrder.status === "pending" || packOrder.status === "rejected")) {
           const checkout = await getChargilyCheckout(checkoutId);
           if (checkout.status === "paid") {
-            await approvePackOrder(prisma, {
-              orderId: packOrder.id,
-              deciderId: null,
-              decisionNote: "Paid via Chargily webhook (Edahabia/CIB)",
-              paymentCaptured: true,
-            });
-          } else {
+            if (typeof checkout.amount !== "number" || checkout.amount < packOrder.finalPriceDzd) {
+              console.warn(
+                `[chargily-webhook] underpaid checkout ignored (order=${packOrder.id}, expected=${packOrder.finalPriceDzd}, got=${checkout.amount})`
+              );
+            } else {
+              try {
+                await approvePackOrder(prisma, {
+                  orderId: packOrder.id,
+                  deciderId: null,
+                  decisionNote: "Paid via Chargily webhook (Edahabia/CIB)",
+                  paymentCaptured: true,
+                  idempotentIfApproved: true,
+                });
+              } catch (err) {
+                if (!(err instanceof ApiError && err.code === "ORDER_ALREADY_DECIDED")) {
+                  throw err;
+                }
+              }
+            }
+          } else if (packOrder.status === "pending") {
             await rejectFailedChargilyPackOrder(prisma, packOrder.id, checkout.status);
           }
         }

@@ -5,6 +5,8 @@ import { requireAuth } from "../middleware/auth";
 import { limitWalletActions } from "../middleware/rateLimit";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
+import { upsertStrictPackSubscriptionTx } from "../lib/pack-orders";
+import { normalizeYearScope } from "../lib/pack-scope";
 
 // V2 monetization: promo-code redemption (PromoCode + PromoCodeRedemption in
 // prisma/schema.prisma).
@@ -76,10 +78,16 @@ async function redeemPromoCode(req: Request, res: Response, next: NextFunction) 
     if (!promoCode) {
       throw new ApiError(404, "PROMO_CODE_NOT_FOUND", "No promo code exists with this code.");
     }
+    if (!promoCode.isActive) {
+      throw new ApiError(400, "PROMO_CODE_INACTIVE", "Ce code promo n'est plus actif.");
+    }
 
     const now = new Date();
     if (promoCode.expiresAt && promoCode.expiresAt < now) {
       throw new ApiError(400, "PROMO_CODE_EXPIRED", "This code has expired.");
+    }
+    if (promoCode.maxUses !== null && promoCode.usedCount >= promoCode.maxUses) {
+      throw new ApiError(409, "PROMO_CODE_MAX_USES", "Ce code promo a atteint son nombre maximal d'utilisations.");
     }
 
     const redemptionCount = await prisma.promoCodeRedemption.count({
@@ -109,16 +117,7 @@ async function redeemPromoCode(req: Request, res: Response, next: NextFunction) 
     }
 
     const { subscription, redemption } = await prisma.$transaction(async (tx) => {
-      // Race guard: concurrent redemptions of the same code by the same user
-      // all passed the outer pre-check before any committed (proven: 5/5
-      // successes on a maxUsesPerAccount=1 code). Serialize per (code, user)
-      // with a transaction-scoped advisory lock, then re-count inside the
-      // lock — losers throw before writing anything.
-      // $executeRaw, not $queryRaw: the lock function returns void, which
-      // Prisma cannot deserialize as a result column ($executeRaw only
-      // reports the affected-row count and never touches columns).
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${promoCode.id + userId}))`;
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`subscription:${userId}`}))`;
       const lockedCount = await tx.promoCodeRedemption.count({
         where: { promoCodeId: promoCode.id, userId },
       });
@@ -126,75 +125,67 @@ async function redeemPromoCode(req: Request, res: Response, next: NextFunction) 
         throw new ApiError(400, "PROMO_CODE_ALREADY_USED", "You've already used this code.");
       }
 
+      const profile = await tx.user.findUnique({
+        where: { id: userId },
+        select: {
+          facultyId: true,
+          yearId: true,
+          faculty: { select: { id: true, slug: true } },
+          year: { select: { id: true, label: true, facultyId: true, faculty: { select: { id: true, slug: true } } } },
+        },
+      });
+      const resolvedFaculty =
+        profile?.faculty && profile.faculty.slug !== "medicine"
+          ? profile.faculty
+          : profile?.year?.faculty && profile.year.faculty.slug !== "medicine"
+            ? profile.year.faculty
+            : null;
+      const resolvedYear =
+        profile?.year && normalizeYearScope(profile.year.label) !== null ? profile.year : null;
+      if (!resolvedFaculty || !resolvedYear) {
+        throw new ApiError(
+          400,
+          "PROFILE_SCOPE_REQUIRED",
+          "Veuillez sélectionner votre faculté et votre année d'étude dans les Paramètres avant d'utiliser un code promo."
+        );
+      }
+
+      // Atomically enforce global maxUses and active flag before granting.
+      const claimed = await tx.promoCode.updateMany({
+        where: {
+          id: promoCode.id,
+          isActive: true,
+          OR: [{ maxUses: null }, { usedCount: { lt: tx.promoCode.fields.maxUses } }],
+        },
+        data: { usedCount: { increment: 1 } },
+      });
+      if (claimed.count !== 1) {
+        throw new ApiError(
+          409,
+          "PROMO_CODE_MAX_USES",
+          "Ce code promo a atteint son nombre maximal d'utilisations."
+        );
+      }
+
       const createdRedemption = await tx.promoCodeRedemption.create({
         data: { promoCodeId: promoCode.id, userId },
       });
 
-      const profile = await tx.user.findUnique({
-        where: { id: userId },
-        select: { facultyId: true, yearId: true, year: { select: { facultyId: true } } },
+      const granted = await upsertStrictPackSubscriptionTx(tx, {
+        userId,
+        premiumPlanId: premiumPlan.id,
+        facultyId: resolvedFaculty.id,
+        yearId: resolvedYear.id,
+        now,
+        computeEnd: (base) => addDays(base, grantsDays),
       });
 
-      const activeSubscription = await tx.subscription.findFirst({
-        where: { userId, status: "active" },
+      const subscriptionResult = await tx.subscription.findUniqueOrThrow({
+        where: { id: granted.id },
+        include: { plan: true },
       });
-
-      // Extend from the CURRENT expiry, never from today, so stacking codes doesn't waste
-      // days. max(currentPeriodEnd, now) is a strict improvement over a bare "extend from
-      // currentPeriodEnd": for a healthy future-dated expiry it is identical, and for a
-      // stale row whose currentPeriodEnd is already in the past while status is still
-      // 'active' (the known gap where no job flips expired subscriptions yet — see
-      // subscriptions.routes.ts) it still grants a full period instead of a
-      // negative-length extension.
-      let subscriptionResult;
-      const profileFacultyId = profile?.facultyId ?? profile?.year?.facultyId ?? null;
-      if (activeSubscription) {
-        // A free-plan row's currentPeriodEnd is ~100 years out; only a running
-        // Premium period is extended from.
-        const isRunningPremium =
-          activeSubscription.planId === premiumPlan.id && activeSubscription.currentPeriodEnd > now;
-        const base = isRunningPremium ? activeSubscription.currentPeriodEnd : now;
-        const facultyId = isRunningPremium
-          ? (activeSubscription.facultyId ?? profileFacultyId)
-          : profileFacultyId;
-        const yearId = isRunningPremium
-          ? (activeSubscription.yearId ?? profile?.yearId ?? null)
-          : (profile?.yearId ?? null);
-        subscriptionResult = await tx.subscription.update({
-          // Same plan-switch rule as activation-code redemption: an active
-          // row off the premium plan (e.g. free) moves onto it, otherwise
-          // the grant would only extend a non-premium row's dates.
-          where: { id: activeSubscription.id },
-          data: {
-            ...(activeSubscription.planId !== premiumPlan.id ? { planId: premiumPlan.id } : {}),
-            currentPeriodEnd: addDays(base, grantsDays),
-            facultyId,
-            yearId,
-            autoRenew: false,
-            cancelledAt: null,
-          },
-          include: { plan: true },
-        });
-      } else {
-        subscriptionResult = await tx.subscription.create({
-          data: {
-            userId,
-            planId: premiumPlan.id,
-            status: "active",
-            startedAt: now,
-            currentPeriodEnd: addDays(now, grantsDays),
-            facultyId: profileFacultyId,
-            yearId: profile?.yearId ?? null,
-            autoRenew: false,
-            cancelledAt: null,
-          },
-          include: { plan: true },
-        });
-      }
 
       return { subscription: subscriptionResult, redemption: createdRedemption };
-      // Explicit budget (same P2034-under-latency class as submit): the
-      // losers of the advisory-lock race wait inside this transaction.
     }, { maxWait: 10000, timeout: 20000 });
 
     res.status(200).json({
