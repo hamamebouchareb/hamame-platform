@@ -6,6 +6,7 @@ import {
   FAST_FALLBACK_GEMINI_MODEL,
   GeminiError,
   classifyGeminiError,
+  extractAndParseJson,
   generateGeminiJson,
   getGeminiModel,
   injectGeminiJsonForTests,
@@ -114,6 +115,17 @@ describe("getGeminiModel", () => {
     assert.equal(DEFAULT_GEMINI_MODEL, "gemini-3.5-flash");
   });
 
+  it("accepts gemini-3.6-flash as a valid allowlisted model and rejects unlisted models", () => {
+    process.env.GEMINI_MODEL = "gemini-3.6-flash";
+    assert.equal(getGeminiModel(), "gemini-3.6-flash");
+
+    process.env.GEMINI_MODEL = "gemini-99-unlisted";
+    assert.throws(
+      () => getGeminiModel(),
+      (err: unknown) => err instanceof GeminiError && err.kind === "CONFIGURATION"
+    );
+  });
+
   it("rejects a model id with URL-hostile characters (fail loud, never pass through)", () => {
     process.env.GEMINI_MODEL = "evil/../../admin";
     assert.throws(() => getGeminiModel(), GeminiError);
@@ -210,6 +222,19 @@ describe("generateGeminiJson (public path, injected stub)", () => {
   });
 });
 
+describe("extractAndParseJson", () => {
+  it("strips <think>...</think> reasoning blocks before parsing JSON", () => {
+    const raw = `<think>Let me analyze {some: "draft"} carefully.\nStep 2...</think>\n{"directExplanation":"ok","learningPoints":["a"]}`;
+    assert.deepEqual(extractAndParseJson(raw), {
+      directExplanation: "ok",
+      learningPoints: ["a"],
+    });
+
+    const fenced = `<THINK>\nreasoning\n</THINK>\n\`\`\`json\n{"ok":true}\n\`\`\``;
+    assert.deepEqual(extractAndParseJson(fenced), { ok: true });
+  });
+});
+
 describe("withGeminiTimeoutFallback", () => {
   const originalModel = process.env.GEMINI_MODEL;
   afterEach(() => {
@@ -217,9 +242,16 @@ describe("withGeminiTimeoutFallback", () => {
     else process.env.GEMINI_MODEL = originalModel;
   });
 
-  it("retries once on gemini-3.5-flash-lite on TIMEOUT, PROVIDER_UNAVAILABLE, and QUOTA_EXHAUSTED when GEMINI_MODEL is unset", async () => {
+  it("retries once on gemini-3.5-flash-lite on retryable failure kinds when GEMINI_MODEL is unset", async () => {
     delete process.env.GEMINI_MODEL;
-    for (const kind of ["TIMEOUT", "PROVIDER_UNAVAILABLE", "QUOTA_EXHAUSTED"] as const) {
+    for (const kind of [
+      "TIMEOUT",
+      "PROVIDER_UNAVAILABLE",
+      "QUOTA_EXHAUSTED",
+      "EMPTY_RESPONSE",
+      "PROVIDER_ERROR",
+      "SCHEMA_INVALID",
+    ] as const) {
       const seen: string[] = [];
       const result = await withGeminiTimeoutFallback(async (model) => {
         seen.push(model);
@@ -233,17 +265,19 @@ describe("withGeminiTimeoutFallback", () => {
     }
   });
 
-  it("does not fall back on non-retryable errors or when GEMINI_MODEL is explicitly set", async () => {
+  it("does not fall back on CONFIGURATION, INVALID_REQUEST, or when GEMINI_MODEL is explicitly set", async () => {
     delete process.env.GEMINI_MODEL;
-    const seenInvalid: string[] = [];
-    await assert.rejects(
-      withGeminiTimeoutFallback(async (model) => {
-        seenInvalid.push(model);
-        throw new GeminiError("INVALID_REQUEST", "400");
-      }),
-      (err: unknown) => err instanceof GeminiError && err.kind === "INVALID_REQUEST"
-    );
-    assert.deepEqual(seenInvalid, [DEFAULT_GEMINI_MODEL]);
+    for (const kind of ["CONFIGURATION", "INVALID_REQUEST"] as const) {
+      const seenNonRetryable: string[] = [];
+      await assert.rejects(
+        withGeminiTimeoutFallback(async (model) => {
+          seenNonRetryable.push(model);
+          throw new GeminiError(kind, `non-retryable ${kind}`);
+        }),
+        (err: unknown) => err instanceof GeminiError && err.kind === kind
+      );
+      assert.deepEqual(seenNonRetryable, [DEFAULT_GEMINI_MODEL]);
+    }
 
     process.env.GEMINI_MODEL = DEFAULT_GEMINI_MODEL;
     const seenPinned: string[] = [];

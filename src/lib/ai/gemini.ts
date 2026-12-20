@@ -7,16 +7,16 @@ import { z } from "zod";
 // verified free-tier models (gemini-3.5-flash -> gemini-3.5-flash-lite).
 //
 // Optional zero-dependency (fetch-based) OpenAI-compatible free-tier fallback chain
-// invoked ONLY when all Gemini attempts fail with QUOTA_EXHAUSTED, PROVIDER_UNAVAILABLE,
-// or TIMEOUT (or when Gemini is unconfigured while a fallback provider is configured),
-// and NEVER when the test stub (`injectedJsonGenerator`) is active:
+// invoked ONLY when all Gemini attempts fail with a retryable failure kind in
+// FALLBACK_TRIGGER_KINDS (or when Gemini is unconfigured while a fallback provider
+// is configured), and NEVER when the test stub (`injectedJsonGenerator`) is active:
 //   1. Cloudflare Workers AI (CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_AI_API_TOKEN)
 //   2. Groq (GROQ_API_KEY)
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash";
 export const FAST_FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite";
 
-const FREE_TIER_MODELS = new Set(["gemini-3.5-flash", "gemini-3.5-flash-lite"]);
+const FREE_TIER_MODELS = new Set(["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash"]);
 const GEMINI_MODEL_PATTERN = /^[A-Za-z0-9._-]+$/;
 
 export const DEFAULT_CLOUDFLARE_MODEL = "@cf/qwen/qwen3-30b-a3b-fp8";
@@ -32,6 +32,9 @@ const FALLBACK_TRIGGER_KINDS = new Set<GeminiFailureKind>([
   "TIMEOUT",
   "PROVIDER_UNAVAILABLE",
   "QUOTA_EXHAUSTED",
+  "PROVIDER_ERROR",
+  "EMPTY_RESPONSE",
+  "SCHEMA_INVALID",
 ]);
 
 export function getGeminiModel(): string {
@@ -68,7 +71,7 @@ function getTimeoutMs(): number {
   return Math.min(Math.max(timeout, MIN_GEMINI_TIMEOUT_MS), MAX_GEMINI_TIMEOUT_MS);
 }
 
-const DEFAULT_MAX_OUTPUT_TOKENS = 1_500;
+const DEFAULT_MAX_OUTPUT_TOKENS = 3_000;
 export const MIN_GEMINI_MAX_TOKENS = 100;
 export const MAX_GEMINI_MAX_TOKENS = 8_000;
 
@@ -167,6 +170,8 @@ export interface GeminiJsonRequest {
   user: string;
   jsonSchema: Record<string, unknown>;
   temperature?: number;
+  /** Optional schema validator run per candidate so SCHEMA_INVALID can trigger fallbacks. */
+  validate?: (result: GeminiJsonResult) => void;
 }
 
 export interface GeminiTextResult {
@@ -223,8 +228,7 @@ function usageFrom(response: {
 
 /**
  * Runs a Gemini call using the configured model, retrying once on `FAST_FALLBACK_GEMINI_MODEL`
- * when `GEMINI_MODEL` is unset and the default model fails with TIMEOUT, PROVIDER_UNAVAILABLE,
- * or QUOTA_EXHAUSTED.
+ * when `GEMINI_MODEL` is unset and the default model fails with any kind in `FALLBACK_TRIGGER_KINDS`.
  */
 export async function withGeminiTimeoutFallback<T>(run: (model: string) => Promise<T>): Promise<T> {
   const model = getGeminiModel();
@@ -317,6 +321,7 @@ async function runOpenAiFallbackChain(args: {
   maxTokens: number;
   timeoutMs: number;
   jsonMode: boolean;
+  validateText?: (candidate: { text: string; usage: GeminiUsage; model: string }) => void;
 }): Promise<{ text: string; usage: GeminiUsage; model: string } | null> {
   let lastError: GeminiError | null = null;
 
@@ -326,7 +331,7 @@ async function runOpenAiFallbackChain(args: {
     const token = process.env.CLOUDFLARE_AI_API_TOKEN!.trim();
     const cfModel = getCloudflareModel();
     try {
-      return await callOpenAiCompatible({
+      const candidate = await callOpenAiCompatible({
         providerLabel: "cloudflare",
         url: `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1/chat/completions`,
         apiKey: token,
@@ -337,6 +342,8 @@ async function runOpenAiFallbackChain(args: {
         timeoutMs: args.timeoutMs,
         jsonMode: args.jsonMode,
       });
+      args.validateText?.(candidate);
+      return candidate;
     } catch (err) {
       lastError = err instanceof GeminiError ? err : new GeminiError("PROVIDER_ERROR", redactKeyLike(String(err)));
       console.warn(`[ai:fallback] Cloudflare Workers AI failed (${lastError.kind}), trying next provider.`);
@@ -348,7 +355,7 @@ async function runOpenAiFallbackChain(args: {
     const groqKey = process.env.GROQ_API_KEY!.trim();
     for (const groqModel of GROQ_FREE_TIER_MODELS) {
       try {
-        return await callOpenAiCompatible({
+        const candidate = await callOpenAiCompatible({
           providerLabel: "groq",
           url: "https://api.groq.com/openai/v1/chat/completions",
           apiKey: groqKey,
@@ -359,6 +366,8 @@ async function runOpenAiFallbackChain(args: {
           timeoutMs: args.timeoutMs,
           jsonMode: args.jsonMode,
         });
+        args.validateText?.(candidate);
+        return candidate;
       } catch (err) {
         lastError = err instanceof GeminiError ? err : new GeminiError("PROVIDER_ERROR", redactKeyLike(String(err)));
         if (!FALLBACK_TRIGGER_KINDS.has(lastError.kind)) break;
@@ -457,6 +466,16 @@ export async function generateGeminiJson(request: GeminiJsonRequest): Promise<Ge
     { role: "user", content: request.user },
   ];
 
+  const parseFallbackJson = (candidate: { text: string; usage: GeminiUsage; model: string }): GeminiJsonResult => {
+    const data = extractAndParseJson(candidate.text);
+    if (data === null) {
+      throw new GeminiError("EMPTY_RESPONSE", "Fallback AI provider returned no parsable JSON.");
+    }
+    const result: GeminiJsonResult = { data, usage: candidate.usage, model: candidate.model, timeoutMs };
+    request.validate?.(result);
+    return result;
+  };
+
   if (!isGeminiConfigured()) {
     const fallback = await runOpenAiFallbackChain({
       messages: openAiMessages,
@@ -464,13 +483,12 @@ export async function generateGeminiJson(request: GeminiJsonRequest): Promise<Ge
       maxTokens,
       timeoutMs,
       jsonMode: true,
+      validateText: (candidate) => {
+        parseFallbackJson(candidate);
+      },
     });
     if (fallback) {
-      const data = extractAndParseJson(fallback.text);
-      if (data === null) {
-        throw new GeminiError("EMPTY_RESPONSE", "Fallback AI provider returned no parsable JSON.");
-      }
-      return { data, usage: fallback.usage, model: fallback.model, timeoutMs };
+      return parseFallbackJson(fallback);
     }
     throw new GeminiError("NOT_CONFIGURED", "No AI provider is configured — see .env.example.");
   }
@@ -504,7 +522,9 @@ export async function generateGeminiJson(request: GeminiJsonRequest): Promise<Ge
       if (data === null) {
         throw new GeminiError("EMPTY_RESPONSE", "Gemini returned no parsable JSON.");
       }
-      return { data, usage: usageFrom(response), model, timeoutMs };
+      const result: GeminiJsonResult = { data, usage: usageFrom(response), model, timeoutMs };
+      request.validate?.(result);
+      return result;
     });
   } catch (err) {
     if (err instanceof GeminiError && FALLBACK_TRIGGER_KINDS.has(err.kind)) {
@@ -514,13 +534,12 @@ export async function generateGeminiJson(request: GeminiJsonRequest): Promise<Ge
         maxTokens,
         timeoutMs,
         jsonMode: true,
+        validateText: (candidate) => {
+          parseFallbackJson(candidate);
+        },
       });
       if (fallback) {
-        const data = extractAndParseJson(fallback.text);
-        if (data === null) {
-          throw new GeminiError("EMPTY_RESPONSE", "Fallback AI provider returned no parsable JSON.");
-        }
-        return { data, usage: fallback.usage, model: fallback.model, timeoutMs };
+        return parseFallbackJson(fallback);
       }
     }
     throw err;
@@ -535,21 +554,21 @@ function safeParseJson(text: string): unknown {
   }
 }
 
-function extractAndParseJson(text: string): unknown {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
-  const direct = safeParseJson(trimmed);
+export function extractAndParseJson(text: string): unknown {
+  const stripped = text.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, "").trim();
+  if (!stripped) return null;
+  const direct = safeParseJson(stripped);
   if (direct !== null) return direct;
   // Handle ```json ... ``` or prose-wrapped JSON objects from OpenAI-compatible models
-  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(stripped);
   if (fenceMatch) {
     const fenced = safeParseJson(fenceMatch[1]!.trim());
     if (fenced !== null) return fenced;
   }
-  const firstBrace = trimmed.indexOf("{");
-  const lastBrace = trimmed.lastIndexOf("}");
+  const firstBrace = stripped.indexOf("{");
+  const lastBrace = stripped.lastIndexOf("}");
   if (firstBrace !== -1 && lastBrace > firstBrace) {
-    return safeParseJson(trimmed.slice(firstBrace, lastBrace + 1));
+    return safeParseJson(stripped.slice(firstBrace, lastBrace + 1));
   }
   return null;
 }

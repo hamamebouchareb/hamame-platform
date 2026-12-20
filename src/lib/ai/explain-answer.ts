@@ -250,6 +250,9 @@ export async function generateAnswerExplanation(
       user: buildExplainUserPayload(question, student),
       jsonSchema: RESPONSE_JSON_SCHEMA as unknown as Record<string, unknown>,
       temperature: 0.3,
+      validate: (candidate) => {
+        validatedJsonResult(candidate, explanationResponseSchema, "explain-answer");
+      },
     });
     // INSIDE the try on purpose (astra-review finding): a provider payload that
     // fails the zod contract throws GeminiError(SCHEMA_INVALID) and must flow
@@ -275,7 +278,10 @@ export async function generateAnswerExplanation(
                         ? "SCHEMA_INVALID"
                         : "PROVIDER_ERROR"
         : "PROVIDER_ERROR";
-    throw new ExplainAnswerError(kind, err instanceof Error ? err.message : String(err));
+    const baseMessage = err instanceof Error ? err.message : String(err);
+    const message =
+      err instanceof GeminiError && err.detail ? `${baseMessage} (${err.detail})` : baseMessage;
+    throw new ExplainAnswerError(kind, message);
   }
 
   return {

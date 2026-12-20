@@ -11,7 +11,7 @@ import {
   ensureAiCreditBalance,
   findAiCreditUpgrade,
 } from "../lib/ai/credits";
-import { GeminiError, isAnyAiProviderConfigured } from "../lib/ai/gemini";
+import { GeminiError, isAnyAiProviderConfigured, redactKeyLike } from "../lib/ai/gemini";
 import {
   ExplainAnswerError,
   explanationResponseSchema,
@@ -23,7 +23,36 @@ import { generateStudyChatReply, studyChatRequestSchema, type StudyChatContext }
 import { ApiError } from "../lib/errors";
 import { validateBody } from "../middleware/validate";
 import { prisma } from "../lib/prisma";
+import { isSentryEnabled, Sentry } from "../lib/sentry";
 import { resolveViewerUniversityId } from "../lib/university-scope";
+
+// Logs a concise, key-redacted summary (no secrets, no PII) and attaches safe tags/context
+// to Sentry so 502 AI_GENERATION_FAILED alerts surface the underlying ai_failure_reason.
+function recordAiFailureDiagnostic(
+  feature: "explain_answer" | "study_chat",
+  err: unknown,
+  meta: { questionId?: string; unitId?: string | null }
+): void {
+  const reason =
+    err instanceof ExplainAnswerError
+      ? err.reason
+      : err instanceof GeminiError
+        ? err.kind
+        : "UNKNOWN";
+  const message = redactKeyLike(err instanceof Error ? err.message : String(err)).slice(0, 300);
+  const summary = {
+    reason,
+    message,
+    ...(meta.questionId !== undefined ? { questionId: meta.questionId } : {}),
+    ...(meta.unitId !== undefined ? { unitId: meta.unitId } : {}),
+  };
+  console.error(`[ai:${feature}] generation failed`, summary);
+  if (isSentryEnabled()) {
+    Sentry.setTag("ai_failure_reason", reason);
+    Sentry.setTag("ai_feature", feature);
+    Sentry.setContext("ai_failure", summary);
+  }
+}
 
 // /api/ai/* — first mounted AI-tooling group. Section 4.14's contextual hints live under
 // /api/sessions/:id/hints (session-bound), but the companion credit-balance read belongs
@@ -145,7 +174,7 @@ async function studyChat(req: Request, res: Response, next: NextFunction) {
     } catch (err) {
       // A failed generation must not cost the student a credit.
       await refundAiCredit(prisma, userId, reservation);
-      console.error(`[ai:study-chat] generation failed for user ${userId}`, err);
+      recordAiFailureDiagnostic("study_chat", err, { unitId: body.unitId ?? null });
       if (err instanceof GeminiError && err.kind === "QUOTA_EXHAUSTED") {
         // Free-tier quota is a real, retry-later state — never an auto-switch to a
         // paid model, never a charge.
@@ -161,6 +190,11 @@ async function studyChat(req: Request, res: Response, next: NextFunction) {
     if (result.replyText.length === 0) {
       // Empty transcript from the model is a failed turn, not an empty state.
       await refundAiCredit(prisma, userId, reservation);
+      recordAiFailureDiagnostic(
+        "study_chat",
+        new GeminiError("EMPTY_RESPONSE", "Study chat returned an empty reply."),
+        { unitId: body.unitId ?? null }
+      );
       throw new ApiError(502, "AI_GENERATION_FAILED", "Chat generation failed. No credit was used.");
     }
 
@@ -334,7 +368,7 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
       generation = await generateAnswerExplanation(question, studentContext);
     } catch (err) {
       await refundAiCredit(prisma, userId, reservation);
-      console.error(`[ai:explain-answer] generation failed for user ${userId}`, err);
+      recordAiFailureDiagnostic("explain_answer", err, { questionId });
       if (err instanceof ExplainAnswerError) {
         if (err.reason === "QUOTA_EXHAUSTED") {
           throw new ApiError(
@@ -359,6 +393,11 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
 
     if (generation.explanation.directExplanation.length === 0) {
       await refundAiCredit(prisma, userId, reservation);
+      recordAiFailureDiagnostic(
+        "explain_answer",
+        new ExplainAnswerError("EMPTY_RESPONSE", "Explanation returned an empty directExplanation."),
+        { questionId }
+      );
       throw new ApiError(502, "AI_GENERATION_FAILED", "Explanation generation failed. No credit was used.");
     }
 
