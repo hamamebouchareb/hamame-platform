@@ -344,6 +344,8 @@ export default function AdminPacksPage() {
       forceSyncKeysRef.current.add(row.configKey);
       setSavedKeys((prev) => ({ ...prev, [row.configKey]: true }));
       invalidateApiResourceCache("/admin/packs");
+      invalidateApiResourceCache("/packs");
+      invalidateApiResourceCache("/subscriptions/me/entitlements");
       refetch();
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
@@ -393,6 +395,8 @@ export default function AdminPacksPage() {
       setSavedKeys((prev) => ({ ...prev, ...nextSaved }));
       toast.success({ title: t("adminPacks.bulkSaved", { count: items.length }) });
       invalidateApiResourceCache("/admin/packs");
+      invalidateApiResourceCache("/packs");
+      invalidateApiResourceCache("/subscriptions/me/entitlements");
       refetch();
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
@@ -411,6 +415,8 @@ export default function AdminPacksPage() {
       toast.success({ title: t("adminPacks.resetDone", { key: row.configKey }) });
       forceSyncKeysRef.current.add(row.configKey);
       invalidateApiResourceCache("/admin/packs");
+      invalidateApiResourceCache("/packs");
+      invalidateApiResourceCache("/subscriptions/me/entitlements");
       refetch();
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
@@ -445,6 +451,8 @@ export default function AdminPacksPage() {
       });
       toast.success({ title: t("wal.adminSaved") });
       invalidateApiResourceCache("/admin/packs");
+      invalidateApiResourceCache("/packs");
+      invalidateApiResourceCache("/subscriptions/me/entitlements");
       refetch();
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });

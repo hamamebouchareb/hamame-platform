@@ -3,10 +3,15 @@ import { utcDateString } from "./admob-ssv";
 import { UNSPECIFIED_SITTING_FACULTY } from "./question-filters";
 import {
   buildPackAccess,
+  EXTERNAT_YEAR_LABELS,
+  isQuestionAllowedForUser,
+  isQuestionPackHidden,
   normalizeYearScope,
+  resolvePackConfig,
   SITTING_FACULTY_TO_SLUG,
   SLUG_TO_SITTING_FACULTY,
   type PackAccess,
+  type PackConfigRow,
 } from "./pack-scope";
 
 export { SITTING_FACULTY_TO_SLUG, SLUG_TO_SITTING_FACULTY, type PackAccess };
@@ -823,20 +828,83 @@ export function isQuestionEntitled(
   return false;
 }
 
-export function isAnnalesFreeScope(opts: {
-  packKey?: string;
-  hasExamYear?: boolean;
-  yearLabel?: string;
+export function canAccessQuestion(params: {
+  userEnt: UserEntitlements;
+  premiumScope: PremiumScope | null;
+  configsMap: Map<string, PackConfigRow>;
+  q: {
+    yearId?: string | null;
+    yearLabel?: string | null;
+    moduleId?: string | null;
+    facultyId?: string | null;
+    facultySlug?: string | null;
+    examYear?: number | null;
+    sittingLabel?: string | null;
+    category?: string | null;
+  };
 }): boolean {
-  if (opts.packKey && opts.packKey.startsWith("annales-")) return true;
-  if (opts.hasExamYear === true && (!opts.yearLabel || opts.yearLabel === "Résidanat")) return true;
+  const { userEnt, premiumScope, configsMap, q } = params;
+
+  // (a) Admin / Full Pro unrestricted access.
+  if (hasFullFacultyAccess(userEnt) || Boolean(premiumScope?.unrestricted)) {
+    return true;
+  }
+
+  const normalizedQ = {
+    yearLabel: q.yearLabel ?? null,
+    facultyId: q.facultyId ?? null,
+    facultySlug: q.facultySlug ?? null,
+    examYear: q.examYear ?? null,
+    sittingLabel: q.sittingLabel ?? null,
+    category: q.category ?? null,
+  };
+
+  // (b) Canonical PackConfig + PremiumScope check.
+  if (
+    isQuestionAllowedForUser(normalizedQ, premiumScope?.packAccesses ?? [], configsMap, {
+      allResidanatFaculties: Boolean(premiumScope?.allResidanatFaculties),
+    })
+  ) {
+    return true;
+  }
+
+  // (c) Legacy UserPack / module-scoped grants — blocked if the question's pack is hidden.
+  if (isQuestionPackHidden(normalizedQ, configsMap)) {
+    return false;
+  }
+
+  return isQuestionEntitled(userEnt, q);
+}
+
+export function isAnnalesFreeScope(
+  opts: {
+    packKey?: string;
+    hasExamYear?: boolean;
+    yearLabel?: string;
+    facultySlug?: string | null;
+  },
+  configsMap?: Map<string, PackConfigRow>
+): boolean {
+  if (opts.packKey && opts.packKey.startsWith("annales-")) {
+    if (!configsMap) return true;
+    return resolvePackConfig(configsMap, opts.packKey).accessMode === "free";
+  }
+  if (opts.hasExamYear === true && (!opts.yearLabel || opts.yearLabel === "Résidanat")) {
+    if (!configsMap) return true;
+    const facSlug =
+      opts.facultySlug && opts.facultySlug !== "medicine" && opts.facultySlug !== "national"
+        ? opts.facultySlug
+        : null;
+    const packKey = facSlug ? `annales-${facSlug}` : "annales-national";
+    return resolvePackConfig(configsMap, packKey).accessMode === "free";
+  }
   return false;
 }
 
 /**
- * Free-tier Externat practice scope: pure free users (`grants.length === 0`) may practise
- * Externat within their 20 Qs/day + ad bonus quota (1 module max, smart filters locked,
- * explanations locked), without touching paid Résidanat `fac-*` packs.
+ * Free-tier Externat practice scope: when `configsMap` is provided, an Externat pack is
+ * only treated as free if its effective `PackConfig` accessMode is `"free"` (never pretends
+ * a `"premium"` or `"hidden"` pack is free, so counts and session creation never disagree).
  */
 export function isFreeExternatScope(
   entitlements: UserEntitlements,
@@ -846,11 +914,43 @@ export function isFreeExternatScope(
     yearLabels?: string[];
     facultyId?: string;
     facultyIds?: string[];
-  }
+    sittingFaculty?: string;
+    lockedSittingFaculty?: string;
+    facultySlug?: string | null;
+  },
+  configsMap?: Map<string, PackConfigRow>
 ): boolean {
   if (hasAnyPaidEntitlement(entitlements)) return false;
   if (opts.packKey && !opts.packKey.startsWith("externat-")) return false;
   if (opts.facultyId || (opts.facultyIds && opts.facultyIds.length > 0)) return false;
+
+  if (configsMap) {
+    const sittingFac = opts.lockedSittingFaculty ?? opts.sittingFaculty ?? null;
+    const facSlug =
+      opts.facultySlug ?? (sittingFac ? SITTING_FACULTY_TO_SLUG[sittingFac] ?? null : null);
+
+    if (opts.packKey && opts.packKey.startsWith("externat-")) {
+      return resolvePackConfig(configsMap, opts.packKey, facSlug).accessMode === "free";
+    }
+    if (opts.yearLabel && opts.yearLabel !== "Résidanat") {
+      const norm = normalizeYearScope(opts.yearLabel);
+      if (norm?.kind === "externat") {
+        return resolvePackConfig(configsMap, norm.packKey, facSlug).accessMode === "free";
+      }
+      return false;
+    }
+    if (opts.yearLabels && opts.yearLabels.length > 0) {
+      return opts.yearLabels.every((yl) => {
+        const norm = normalizeYearScope(yl);
+        return (
+          norm?.kind === "externat" &&
+          resolvePackConfig(configsMap, norm.packKey, facSlug).accessMode === "free"
+        );
+      });
+    }
+    return false;
+  }
+
   if (opts.packKey && opts.packKey.startsWith("externat-")) return true;
   if (opts.yearLabel && opts.yearLabel !== "Résidanat") return true;
   if (opts.yearLabels && opts.yearLabels.length > 0 && opts.yearLabels.every((yl) => yl !== "Résidanat")) {
@@ -862,13 +962,14 @@ export function isFreeExternatScope(
 /**
  * Validates whether a requested scope (faculty, sittingFaculty, study year, packKey)
  * is permitted for this user. Returns an error message string if blocked (403 PACK_REQUIRED),
- * or `null` if permitted (either as an entitled paid grant OR under free-tier daily quota).
+ * or `null` if permitted (either as an entitled paid grant OR under an active free pack).
  */
 export function checkRequestedFacultyAccess(
   entitlements: UserEntitlements,
   req: {
     facultyId?: string;
     facultyIds?: string[];
+    facultySlug?: string | null;
     sittingFaculty?: string;
     lockedSittingFaculty?: string;
     sittingFaculties?: string[];
@@ -879,15 +980,76 @@ export function checkRequestedFacultyAccess(
     yearLabels?: string[];
     yearId?: string;
     moduleIds?: string[];
-  }
+  },
+  configsMap?: Map<string, PackConfigRow>
 ): string | null {
   if (hasFullFacultyAccess(entitlements)) return null;
-  if (isAnnalesFreeScope(req)) return null;
 
-  // Free user (zero paid grants): allow Free Externat practice (subject to 20/day quota,
-  // 1-module cap, locked smart filters, locked explanations); block paid Résidanat / fac-* requests.
+  const inferredSittingFac =
+    req.lockedSittingFaculty ??
+    req.sittingFaculty ??
+    (req.sittingFaculties && req.sittingFaculties.length === 1 ? req.sittingFaculties[0] : undefined) ??
+    (req.sittingLabel ? extractSittingFacultyPrefix(req.sittingLabel) ?? undefined : undefined);
+  const facSlug =
+    req.facultySlug ??
+    (inferredSittingFac ? SITTING_FACULTY_TO_SLUG[inferredSittingFac] ?? null : null);
+
+  if (configsMap) {
+    if (req.packKey) {
+      const reqCfg = resolvePackConfig(configsMap, req.packKey, facSlug);
+      if (reqCfg.accessMode === "hidden") {
+        return "Ce pack n'est pas disponible.";
+      }
+      if (reqCfg.accessMode === "free") {
+        return null;
+      }
+    } else {
+      if (isAnnalesFreeScope({ ...req, facultySlug: facSlug }, configsMap)) {
+        return null;
+      }
+      const normYear = normalizeYearScope(req.yearLabel);
+      if (normYear?.kind === "externat") {
+        const extCfg = resolvePackConfig(configsMap, normYear.packKey, facSlug);
+        if (extCfg.accessMode === "hidden") {
+          return "Ce pack n'est pas disponible.";
+        }
+        if (extCfg.accessMode === "free") {
+          return null;
+        }
+      } else if (
+        req.yearLabel === "Résidanat" ||
+        Boolean(req.facultyId) ||
+        Boolean(req.facultySlug && req.facultySlug !== "medicine")
+      ) {
+        if (facSlug) {
+          const resCfg = resolvePackConfig(configsMap, `residanat-${facSlug}`);
+          if (resCfg.accessMode === "hidden") {
+            return "Ce pack n'est pas disponible.";
+          }
+          if (resCfg.accessMode === "free") {
+            return null;
+          }
+        } else if (req.yearLabel === "Résidanat") {
+          const resNatCfg = resolvePackConfig(configsMap, "residanat-national");
+          if (resNatCfg.accessMode === "hidden") {
+            return "Ce pack n'est pas disponible.";
+          }
+          if (resNatCfg.accessMode === "free") {
+            return null;
+          }
+        }
+      }
+    }
+  } else if (isAnnalesFreeScope(req)) {
+    return null;
+  }
+
+  // Free user (zero paid grants): allow only when explicitly free in PackConfig (or legacy
+  // no-configsMap fallback); block paid Résidanat / Externat / fac-* requests.
   if (!hasAnyPaidEntitlement(entitlements)) {
-    if (isFreeExternatScope(entitlements, req)) return null;
+    if (isFreeExternatScope(entitlements, { ...req, sittingFaculty: inferredSittingFac, facultySlug: facSlug }, configsMap)) {
+      return null;
+    }
     return "Ce contenu nécessite un pack actif ou l'abonnement Pro.";
   }
 
@@ -994,7 +1156,7 @@ export function checkRequestedFacultyAccess(
 /**
  * Builds a strict tuple-scoped Prisma `QuestionWhereInput` filter so queries
  * only ever match `(Year N AND (Faculty OR generic Externat of Year N))` for Externat
- * grants and `fac-<city>` for Résidanat grants.
+ * grants, `fac-<city>` for Résidanat grants, and any packs configured as `"free"` in `PackConfig`.
  */
 export function buildEntitledQuestionPrismaFilter(
   entitlements: UserEntitlements,
@@ -1005,16 +1167,46 @@ export function buildEntitledQuestionPrismaFilter(
     yearLabels?: string[];
     facultyId?: string;
     facultyIds?: string[];
-  }
+    facultySlug?: string | null;
+    sittingFaculty?: string;
+    lockedSittingFaculty?: string;
+  },
+  configsMap?: Map<string, PackConfigRow>
 ): Prisma.QuestionWhereInput | null {
   if (hasFullFacultyAccess(entitlements)) return null;
-  if (opts && isAnnalesFreeScope(opts)) {
+
+  const sittingFac = opts?.lockedSittingFaculty ?? opts?.sittingFaculty ?? null;
+  const facSlug =
+    opts?.facultySlug ?? (sittingFac ? SITTING_FACULTY_TO_SLUG[sittingFac] ?? null : null);
+
+  if (opts && isAnnalesFreeScope({ ...opts, facultySlug: facSlug }, configsMap)) {
     return {
       examYear: { not: null },
       unit: { module: { year: { label: "Résidanat" } } },
     };
   }
-  if (opts && isFreeExternatScope(entitlements, opts)) {
+
+  if (opts && configsMap && opts.packKey) {
+    const reqCfg = resolvePackConfig(configsMap, opts.packKey, facSlug);
+    if (reqCfg.accessMode === "hidden") {
+      return { id: { in: [] } };
+    }
+    if (reqCfg.accessMode === "free") {
+      if (opts.packKey.startsWith("externat-")) {
+        const yearNum = Number(opts.packKey.replace("externat-y", ""));
+        if (Number.isInteger(yearNum) && yearNum >= 1 && yearNum <= 6) {
+          return { unit: { module: { year: { label: `Year ${yearNum}` } } } };
+        }
+      } else if (opts.packKey === "residanat-national") {
+        return { unit: { module: { year: { label: "Résidanat", faculty: { slug: { startsWith: "fac-" } } } } } };
+      } else if (opts.packKey.startsWith("residanat-fac-")) {
+        const slug = opts.packKey.slice("residanat-".length);
+        return { unit: { module: { year: { label: "Résidanat", faculty: { slug } } } } };
+      }
+    }
+  }
+
+  if (opts && isFreeExternatScope(entitlements, { ...opts, sittingFaculty: sittingFac ?? undefined, facultySlug: facSlug }, configsMap)) {
     return {
       unit: { module: { year: { label: { not: "Résidanat" } } } },
     };
@@ -1071,9 +1263,70 @@ export function buildEntitledQuestionPrismaFilter(
     }
   }
 
+  if (configsMap) {
+    if (resolvePackConfig(configsMap, "annales-national").accessMode === "free") {
+      orClauses.push({
+        examYear: { not: null },
+        unit: { module: { year: { label: "Résidanat" } } },
+      });
+    } else {
+      for (const [key, row] of configsMap.entries()) {
+        if (key.startsWith("annales-fac-") && row.accessMode === "free") {
+          const slug = key.slice("annales-".length);
+          orClauses.push({
+            examYear: { not: null },
+            unit: { module: { year: { label: "Résidanat", faculty: { slug } } } },
+          });
+        }
+      }
+    }
+
+    for (let i = 0; i < EXTERNAT_YEAR_LABELS.length; i++) {
+      const yearLabel = EXTERNAT_YEAR_LABELS[i]!;
+      const packKey = `externat-y${i + 1}`;
+      if (resolvePackConfig(configsMap, packKey).accessMode === "free") {
+        orClauses.push({ unit: { module: { year: { label: yearLabel } } } });
+      }
+    }
+    for (const [key, row] of configsMap.entries()) {
+      if (row.accessMode !== "free") continue;
+      const colonIdx = key.indexOf(":");
+      if (key.startsWith("externat-y") && colonIdx > 0) {
+        const baseKey = key.slice(0, colonIdx);
+        const slug = key.slice(colonIdx + 1);
+        const yearNum = Number(baseKey.replace("externat-y", ""));
+        const sittingName = SLUG_TO_SITTING_FACULTY[slug];
+        if (Number.isInteger(yearNum) && yearNum >= 1 && yearNum <= 6 && sittingName) {
+          orClauses.push({
+            AND: [
+              { unit: { module: { year: { label: `Year ${yearNum}` } } } },
+              {
+                OR: [
+                  { sittingLabel: sittingName },
+                  { sittingLabel: { startsWith: `${sittingName} ` } },
+                ],
+              },
+            ],
+          });
+        }
+      } else if (key === "residanat-national") {
+        orClauses.push({
+          unit: { module: { year: { label: "Résidanat", faculty: { slug: { startsWith: "fac-" } } } } },
+        });
+      } else if (key.startsWith("residanat-fac-")) {
+        const slug = key.slice("residanat-".length);
+        orClauses.push({
+          unit: { module: { year: { label: "Résidanat", faculty: { slug } } } },
+        });
+      }
+    }
+  }
+
   if (orClauses.length === 0) {
-    // Pure free user with no explicit Free Externat context (e.g. unscoped GET /api/questions):
-    // restrict to Free Annales only.
+    if (configsMap) {
+      return { id: { in: [] } };
+    }
+    // Legacy fallback when configsMap is not provided: restrict to Free Annales only.
     return {
       examYear: { not: null },
       unit: { module: { year: { label: "Résidanat" } } },
@@ -1094,13 +1347,44 @@ export function buildEntitledCountsSqlClause(
     yearLabel?: string;
     facultyId?: string;
     facultyIds?: string[];
-  }
+    facultySlug?: string | null;
+    sittingFaculty?: string;
+    lockedSittingFaculty?: string;
+  },
+  configsMap?: Map<string, PackConfigRow>
 ): Prisma.Sql | null {
   if (hasFullFacultyAccess(entitlements)) return null;
-  if (isAnnalesFreeScope(opts)) {
+
+  const sittingFac = opts.lockedSittingFaculty ?? opts.sittingFaculty ?? null;
+  const facSlug =
+    opts.facultySlug ?? (sittingFac ? SITTING_FACULTY_TO_SLUG[sittingFac] ?? null : null);
+
+  if (isAnnalesFreeScope({ ...opts, facultySlug: facSlug }, configsMap)) {
     return Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat')`;
   }
-  if (isFreeExternatScope(entitlements, opts)) {
+
+  if (configsMap && opts.packKey) {
+    const reqCfg = resolvePackConfig(configsMap, opts.packKey, facSlug);
+    if (reqCfg.accessMode === "hidden") {
+      return Prisma.sql`FALSE`;
+    }
+    if (reqCfg.accessMode === "free") {
+      if (opts.packKey.startsWith("externat-")) {
+        const yearNum = Number(opts.packKey.replace("externat-y", ""));
+        if (Number.isInteger(yearNum) && yearNum >= 1 && yearNum <= 6) {
+          const yl = `Year ${yearNum}`;
+          return Prisma.sql`(y.label = ${yl} AND y.label <> 'Résidanat')`;
+        }
+      } else if (opts.packKey === "residanat-national") {
+        return Prisma.sql`(y.label = 'Résidanat' AND f.slug LIKE 'fac-%')`;
+      } else if (opts.packKey.startsWith("residanat-fac-")) {
+        const slug = opts.packKey.slice("residanat-".length);
+        return Prisma.sql`(y.label = 'Résidanat' AND f.slug = ${slug})`;
+      }
+    }
+  }
+
+  if (isFreeExternatScope(entitlements, { ...opts, sittingFaculty: sittingFac ?? undefined, facultySlug: facSlug }, configsMap)) {
     return Prisma.sql`(y.label <> 'Résidanat')`;
   }
 
@@ -1122,6 +1406,48 @@ export function buildEntitledCountsSqlClause(
       orClauses.push(
         Prisma.sql`(y.label = ${grant.yearLabel} AND y.label <> 'Résidanat'${modSql} AND (q.sitting_label = ${grant.sittingFaculty} OR q.sitting_label LIKE ${`${grant.sittingFaculty} %`} OR q.sitting_label IS NULL OR btrim(q.sitting_label) = '' OR q.sitting_label = 'Externat' OR q.sitting_label LIKE 'Externat %'))`
       );
+    }
+  }
+
+  if (configsMap) {
+    if (resolvePackConfig(configsMap, "annales-national").accessMode === "free") {
+      orClauses.push(Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat')`);
+    } else {
+      for (const [key, row] of configsMap.entries()) {
+        if (key.startsWith("annales-fac-") && row.accessMode === "free") {
+          const slug = key.slice("annales-".length);
+          orClauses.push(Prisma.sql`(q.exam_year IS NOT NULL AND y.label = 'Résidanat' AND f.slug = ${slug})`);
+        }
+      }
+    }
+
+    for (let i = 0; i < EXTERNAT_YEAR_LABELS.length; i++) {
+      const yearLabel = EXTERNAT_YEAR_LABELS[i]!;
+      const packKey = `externat-y${i + 1}`;
+      if (resolvePackConfig(configsMap, packKey).accessMode === "free") {
+        orClauses.push(Prisma.sql`(y.label = ${yearLabel} AND y.label <> 'Résidanat')`);
+      }
+    }
+    for (const [key, row] of configsMap.entries()) {
+      if (row.accessMode !== "free") continue;
+      const colonIdx = key.indexOf(":");
+      if (key.startsWith("externat-y") && colonIdx > 0) {
+        const baseKey = key.slice(0, colonIdx);
+        const slug = key.slice(colonIdx + 1);
+        const yearNum = Number(baseKey.replace("externat-y", ""));
+        const sittingName = SLUG_TO_SITTING_FACULTY[slug];
+        if (Number.isInteger(yearNum) && yearNum >= 1 && yearNum <= 6 && sittingName) {
+          const yl = `Year ${yearNum}`;
+          orClauses.push(
+            Prisma.sql`(y.label = ${yl} AND y.label <> 'Résidanat' AND (q.sitting_label = ${sittingName} OR q.sitting_label LIKE ${`${sittingName} %`}))`
+          );
+        }
+      } else if (key === "residanat-national") {
+        orClauses.push(Prisma.sql`(y.label = 'Résidanat' AND f.slug LIKE 'fac-%')`);
+      } else if (key.startsWith("residanat-fac-")) {
+        const slug = key.slice("residanat-".length);
+        orClauses.push(Prisma.sql`(y.label = 'Résidanat' AND f.slug = ${slug})`);
+      }
     }
   }
 

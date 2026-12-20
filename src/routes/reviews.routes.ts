@@ -7,7 +7,8 @@ import { uuidParam } from "../lib/common-schemas";
 import { requireAuth } from "../middleware/auth";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { getUserEntitlements, isQuestionEntitled } from "../lib/entitlements";
+import { canAccessQuestion, getUserEntitlements, resolvePremiumScope } from "../lib/entitlements";
+import { loadPackConfigsMap } from "../lib/pack-scope";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 
 // Spaced repetition engine (FR-26/27, V2): ReviewSettings + ReviewQueueItem. Manual
@@ -207,11 +208,24 @@ async function enqueueReview(req: Request, res: Response, next: NextFunction) {
         },
         select: {
           id: true,
+          examYear: true,
+          category: true,
           sittingLabel: true,
           unit: {
             select: {
               moduleId: true,
-              module: { select: { yearId: true, year: { select: { label: true, facultyId: true } } } },
+              module: {
+                select: {
+                  yearId: true,
+                  year: {
+                    select: {
+                      label: true,
+                      facultyId: true,
+                      faculty: { select: { slug: true } },
+                    },
+                  },
+                },
+              },
             },
           },
         },
@@ -221,15 +235,25 @@ async function enqueueReview(req: Request, res: Response, next: NextFunction) {
       }
 
       // Prevent harvesting answers/explanations via arbitrary unseen/unentitled questionIds:
-      // allow enqueue only if the question is covered by the user's paid entitlement OR
+      // allow enqueue only if the question is accessible (free pack or paid entitlement) OR
       // the user has already attempted it in one of their own study sessions.
       const userEnt = await getUserEntitlements(prisma, userId);
-      const entitled = isQuestionEntitled(userEnt, {
-        yearId: question.unit.module.yearId,
-        yearLabel: question.unit.module.year.label,
-        moduleId: question.unit.moduleId,
-        facultyId: question.unit.module.year.facultyId,
-        sittingLabel: question.sittingLabel,
+      const premiumScope = await resolvePremiumScope(prisma, userId);
+      const configsMap = await loadPackConfigsMap(prisma);
+      const entitled = canAccessQuestion({
+        userEnt,
+        premiumScope,
+        configsMap,
+        q: {
+          yearId: question.unit.module.yearId,
+          yearLabel: question.unit.module.year.label,
+          moduleId: question.unit.moduleId,
+          facultyId: question.unit.module.year.facultyId,
+          facultySlug: question.unit.module.year.faculty.slug,
+          examYear: question.examYear,
+          sittingLabel: question.sittingLabel,
+          category: question.category,
+        },
       });
       if (!entitled) {
         const priorAttempt = await prisma.attempt.findFirst({
@@ -297,6 +321,8 @@ async function getDueReviews(req: Request, res: Response, next: NextFunction) {
     }
 
     const userEnt = await getUserEntitlements(prisma, userId);
+    const premiumScope = await resolvePremiumScope(prisma, userId);
+    const configsMap = await loadPackConfigsMap(prisma);
     const rawItems = await prisma.reviewQueueItem.findMany({
       where,
       orderBy: { dueAt: "asc" },
@@ -308,6 +334,7 @@ async function getDueReviews(req: Request, res: Response, next: NextFunction) {
             id: true,
             type: true,
             source: true,
+            examYear: true,
             bodyRichtext: true,
             explanationRichtext: true,
             category: true,
@@ -315,7 +342,18 @@ async function getDueReviews(req: Request, res: Response, next: NextFunction) {
             unit: {
               select: {
                 moduleId: true,
-                module: { select: { yearId: true, year: { select: { label: true, facultyId: true } } } },
+                module: {
+                  select: {
+                    yearId: true,
+                    year: {
+                      select: {
+                        label: true,
+                        facultyId: true,
+                        faculty: { select: { slug: true } },
+                      },
+                    },
+                  },
+                },
               },
             },
             options: {
@@ -331,12 +369,20 @@ async function getDueReviews(req: Request, res: Response, next: NextFunction) {
     const items = rawItems.map((item) => {
       if (!item.question) return item;
       const { unit, ...restQuestion } = item.question;
-      const canSeeExplanation = isQuestionEntitled(userEnt, {
-        yearId: unit.module.yearId,
-        yearLabel: unit.module.year.label,
-        moduleId: unit.moduleId,
-        facultyId: unit.module.year.facultyId,
-        sittingLabel: restQuestion.sittingLabel,
+      const canSeeExplanation = canAccessQuestion({
+        userEnt,
+        premiumScope,
+        configsMap,
+        q: {
+          yearId: unit.module.yearId,
+          yearLabel: unit.module.year.label,
+          moduleId: unit.moduleId,
+          facultyId: unit.module.year.facultyId,
+          facultySlug: unit.module.year.faculty.slug,
+          examYear: restQuestion.examYear,
+          sittingLabel: restQuestion.sittingLabel,
+          category: restQuestion.category,
+        },
       });
       return {
         ...item,

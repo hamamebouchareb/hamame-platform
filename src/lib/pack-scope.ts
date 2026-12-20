@@ -243,6 +243,18 @@ export function resolvePackConfig(
     };
   }
 
+  if (packKey.startsWith("annales-") && packKey !== "annales-national") {
+    const exact = configsMap.get(packKey);
+    const nat = configsMap.get("annales-national");
+    return {
+      accessMode: exact?.accessMode ?? nat?.accessMode ?? defaultMode,
+      price1MonthDzd: exact?.price1MonthDzd ?? nat?.price1MonthDzd ?? null,
+      price3MonthsDzd: exact?.price3MonthsDzd ?? nat?.price3MonthsDzd ?? null,
+      price1YearDzd: exact?.price1YearDzd ?? nat?.price1YearDzd ?? null,
+      isCustomized: Boolean(exact || nat),
+    };
+  }
+
   const exact = configsMap.get(packKey);
   return {
     accessMode: exact?.accessMode ?? defaultMode,
@@ -251,6 +263,101 @@ export function resolvePackConfig(
     price1YearDzd: exact?.price1YearDzd ?? null,
     isCustomized: Boolean(exact),
   };
+}
+
+export function isPackKeyFree(
+  configsMap: Map<string, PackConfigRow>,
+  packKey: string,
+  facultySlug?: string | null
+): boolean {
+  return resolvePackConfig(configsMap, packKey, facultySlug).accessMode === "free";
+}
+
+export function isAnyAnnalesFree(configsMap: Map<string, PackConfigRow>): boolean {
+  if (resolvePackConfig(configsMap, "annales-national").accessMode === "free") {
+    return true;
+  }
+  for (const [key, row] of configsMap.entries()) {
+    if (key.startsWith("annales-") && row.accessMode === "free") {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function areAllVisiblePacksFree(
+  configsMap: Map<string, PackConfigRow>,
+  facultySlugs: readonly string[]
+): boolean {
+  const keys: string[] = [
+    "annales-national",
+    "externat-y1",
+    "externat-y2",
+    "externat-y3",
+    "externat-y4",
+    "externat-y5",
+    "externat-y6",
+    "residanat-national",
+    ...facultySlugs
+      .filter((slug) => Boolean(slug) && slug !== "medicine" && slug !== "national")
+      .map((slug) => `residanat-${slug}`),
+  ];
+
+  const visibleModes: PackAccessMode[] = [];
+  for (const key of keys) {
+    const mode = resolvePackConfig(configsMap, key).accessMode;
+    if (mode !== "hidden") {
+      visibleModes.push(mode);
+    }
+  }
+  return visibleModes.length > 0 && visibleModes.every((mode) => mode === "free");
+}
+
+/**
+ * Returns true if the question's governing pack is explicitly configured as "hidden"
+ * in PackConfig (and not explicitly surfaced via a faculty-specific "free" Annales pack).
+ */
+export function isQuestionPackHidden(
+  q: {
+    yearLabel: string | null;
+    facultySlug?: string | null;
+    examYear: number | null;
+    sittingLabel: string | null;
+  },
+  configsMap: Map<string, PackConfigRow>
+): boolean {
+  const facSlug = q.facultySlug && q.facultySlug !== "medicine" ? q.facultySlug : null;
+
+  const normalizedYear = normalizeYearScope(q.yearLabel);
+  if (normalizedYear?.kind === "externat") {
+    const sittingFac = extractSittingFacultyFromLabel(q.sittingLabel);
+    const sittingSlug = sittingFac ? SITTING_FACULTY_TO_SLUG[sittingFac] ?? null : null;
+    return resolvePackConfig(configsMap, normalizedYear.packKey, sittingSlug).accessMode === "hidden";
+  }
+
+  if (q.yearLabel === "Résidanat") {
+    if (facSlug) {
+      const resFacMode = resolvePackConfig(configsMap, `residanat-${facSlug}`).accessMode;
+      if (resFacMode === "hidden") {
+        const facAnnalesCfg = configsMap.get(`annales-${facSlug}`);
+        if (q.examYear !== null && facAnnalesCfg?.accessMode === "free") {
+          return false;
+        }
+        return true;
+      }
+    } else {
+      const resNatMode = resolvePackConfig(configsMap, "residanat-national").accessMode;
+      if (resNatMode === "hidden") {
+        const natAnnalesMode = resolvePackConfig(configsMap, "annales-national").accessMode;
+        if (q.examYear !== null && natAnnalesMode === "free") {
+          return false;
+        }
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -274,16 +381,7 @@ export function isQuestionAllowedForUser(
     packAccess === null ? [] : Array.isArray(packAccess) ? packAccess : [packAccess as PackAccess];
   const facSlug = q.facultySlug && q.facultySlug !== "medicine" ? q.facultySlug : null;
 
-  // 1. Check if the question belongs to a pack configured as "free" (or default-free Annales).
-  if (q.yearLabel === "Résidanat" && q.examYear !== null) {
-    const facAnnalesCfg = facSlug ? configsMap.get(`annales-${facSlug}`) : undefined;
-    const natAnnalesCfg = configsMap.get("annales-national");
-    const effectiveAnnalesMode = facAnnalesCfg?.accessMode ?? natAnnalesCfg?.accessMode ?? "free";
-    if (effectiveAnnalesMode === "free") {
-      return true;
-    }
-  }
-
+  // 1. Check Externat pack config (free / hidden / premium).
   const normalizedYear = normalizeYearScope(q.yearLabel);
   if (normalizedYear?.kind === "externat") {
     const sittingFac = extractSittingFacultyFromLabel(q.sittingLabel);
@@ -297,28 +395,47 @@ export function isQuestionAllowedForUser(
     }
   }
 
+  // 2. Check Résidanat + Annales pack configs consistently.
+  //    - If residanat-<facSlug> is "hidden", do NOT leak its questions from annales-national;
+  //      only allow if annales-<facSlug> is explicitly configured as "free" and q.examYear !== null.
+  //    - Otherwise, if q.examYear !== null and annales-<facSlug> (falling back to annales-national)
+  //      is "free", allow; if Annales is "hidden" or "premium", fall through to Résidanat checks
+  //      so a free or owned Résidanat pack still grants access.
   if (q.yearLabel === "Résidanat") {
-    if (facSlug) {
-      const resFacCfg = resolvePackConfig(configsMap, `residanat-${facSlug}`);
-      if (resFacCfg.accessMode === "free") {
+    const resFacMode = facSlug ? resolvePackConfig(configsMap, `residanat-${facSlug}`).accessMode : null;
+    const resNatMode = resolvePackConfig(configsMap, "residanat-national").accessMode;
+
+    if (resFacMode === "hidden") {
+      const facAnnalesCfg = facSlug ? configsMap.get(`annales-${facSlug}`) : undefined;
+      return q.examYear !== null && facAnnalesCfg?.accessMode === "free";
+    }
+
+    if (q.examYear !== null) {
+      const facAnnalesCfg = facSlug ? configsMap.get(`annales-${facSlug}`) : undefined;
+      const natAnnalesCfg = configsMap.get("annales-national");
+      const effectiveAnnalesMode = facAnnalesCfg?.accessMode ?? natAnnalesCfg?.accessMode ?? "free";
+      if (effectiveAnnalesMode === "free") {
         return true;
       }
-      if (resFacCfg.accessMode === "hidden") {
-        return false;
-      }
     }
-    const resNatCfg = resolvePackConfig(configsMap, "residanat-national");
-    if (resNatCfg.accessMode === "free") {
+
+    if (resFacMode === "free") {
       return true;
+    }
+    if (resNatMode === "free") {
+      return true;
+    }
+    if (!facSlug && resNatMode === "hidden") {
+      return false;
     }
   }
 
-  // 2. Plan-level all-Résidanat-faculties flag.
+  // 3. Plan-level all-Résidanat-faculties flag.
   if (opts?.allResidanatFaculties && q.yearLabel === "Résidanat") {
     return true;
   }
 
-  // 3. No active paid packAccess -> strictly denied. Otherwise any owned pack may unlock it.
+  // 4. No active paid packAccess -> strictly denied. Otherwise any owned pack may unlock it.
   return packAccesses.some((pa) => isQuestionCoveredByPack(q, pa));
 }
 

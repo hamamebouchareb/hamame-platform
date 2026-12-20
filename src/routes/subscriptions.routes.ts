@@ -5,6 +5,7 @@ import { requireAuth } from "../middleware/auth";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { getDailyQuestionsView, getUserEntitlements, resolvePremiumScope } from "../lib/entitlements";
+import { areAllVisiblePacksFree, loadPackConfigsMap, resolvePackConfig } from "../lib/pack-scope";
 
 // docs/hamame_api_contract.md — "Monetization" section (subscription lifecycle).
 // Promo-code redeem/admin live under `/api/promo-codes` (promoCodes.routes.ts), not here.
@@ -174,8 +175,19 @@ async function getEntitlements(req: Request, res: Response, next: NextFunction) 
       : null;
     const dailyQuestions = await getDailyQuestionsView(prisma, userId);
     const access = await getUserEntitlements(prisma, userId);
+    const configsMap = await loadPackConfigsMap(prisma);
+    const visibleFaculties = await prisma.faculty.findMany({
+      where: { rolloutStatus: { in: ["beta", "live"] }, slug: { startsWith: "fac-" } },
+      select: { slug: true },
+    });
+    const freeAnnalesUnlimited = resolvePackConfig(configsMap, "annales-national").accessMode === "free";
+    const allPacksFree = areAllVisiblePacksFree(
+      configsMap,
+      visibleFaculties.map((f) => f.slug)
+    );
     res.status(200).json({
-      freeAnnalesUnlimited: true,
+      freeAnnalesUnlimited,
+      allPacksFree,
       premium: scope
         ? {
             planName: scope.planName,

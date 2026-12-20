@@ -421,11 +421,11 @@ export default function PackCheckoutClient({
             {t("checkout.packFreeNoticeTitle")}
           </h2>
           <p className="text-body text-text-secondary">{t("checkout.packFreeNoticeDesc")}</p>
-          <div className="flex flex-wrap gap-2">
-            <ButtonLink href={directStudyHref} variant="primary">
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+            <ButtonLink href={directStudyHref} variant="primary" className="w-full sm:w-auto">
               {t("dashboard.packLaunchQcm")}
             </ButtonLink>
-            <ButtonLink href="/offres" variant="outline">
+            <ButtonLink href="/offres" variant="outline" className="w-full sm:w-auto">
               {t("offers.tabCatalog")}
             </ButtonLink>
           </div>

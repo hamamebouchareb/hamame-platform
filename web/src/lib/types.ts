@@ -604,6 +604,7 @@ export interface PackAccess {
 
 export interface Entitlements {
   freeAnnalesUnlimited?: boolean;
+  allPacksFree?: boolean;
   premium: {
     planName: string;
     currentPeriodEnd: string;

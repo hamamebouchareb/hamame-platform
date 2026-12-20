@@ -189,6 +189,10 @@ function createSwrCache<T>() {
         .catch(() => {})
         .finally(() => inFlight.delete(key));
     },
+    clear(): void {
+      map.clear();
+      inFlight.clear();
+    },
   };
 }
 
@@ -864,8 +868,7 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
 
     const visiblePacks = packs.filter((p) => p.accessMode !== "hidden");
     const allPacksFree =
-      visiblePacks.length > 0 &&
-      visiblePacks.every((p) => p.isFree || p.accessMode === "free" || p.pricing.startingPriceDzd === 0);
+      visiblePacks.length > 0 && visiblePacks.every((p) => p.accessMode === "free");
 
     res.status(200).json({
       faculties: catalog.faculties,
@@ -1067,6 +1070,11 @@ interface PackDetailCatalogBase {
 }
 
 const packDetailCache = createSwrCache<PackDetailCatalogBase>();
+
+export function invalidatePacksCaches(): void {
+  listCatalogCache.clear();
+  packDetailCache.clear();
+}
 
 function buildSittingFacSql(sittingFaculties: string[] | undefined, colPrefix = ""): Prisma.Sql | null {
   if (!sittingFaculties || sittingFaculties.length === 0) return null;

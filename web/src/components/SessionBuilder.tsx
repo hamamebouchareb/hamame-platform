@@ -90,6 +90,8 @@ export interface SessionBuilderProps {
   embeddedInPack?: boolean;
   /** Annales Gratuit mode: allows picking any faculty with > 0 questions. */
   allowAllFaculties?: boolean;
+  /** Active pack is explicitly free (`access === "free"` or `isFree`). */
+  isPackFree?: boolean;
   entitlements?: Entitlements | null;
   prefill?: SessionBuilderPrefill | null;
   onStart: (config: SessionConfig) => void;
@@ -290,6 +292,7 @@ export function SessionBuilder({
   hasExamYear = false,
   embeddedInPack = false,
   allowAllFaculties = false,
+  isPackFree = false,
   entitlements = null,
   prefill = null,
   onStart,
@@ -434,16 +437,32 @@ export function SessionBuilder({
     return yearGrants.length > 0;
   }, [entitlements, hasFullAccess, isResidanat, hasResidanatAll, effectiveLockedFacultyId, grants, externatYear, effectiveLockedSittingFaculty]);
 
-  // Free users on standalone Résidanat tab browse Free Annales (hasExamYear=true, 20 Qs/day).
-  const effectiveHasExamYear = hasExamYear || Boolean(isResidanat && isFreeTier && !embeddedInPack);
-  const effectiveAllowAllFaculties = allowAllFaculties || Boolean(isResidanat && isFreeTier && !embeddedInPack);
-  // Locked when: a paid Pack holder views a track/year they do NOT own (outside Free Annales),
+  const isFreeModeForBuilder = Boolean(isPackFree || entitlements?.allPacksFree);
+  const canUseAdvancedFilters = Boolean(
+    hasFullAccess ||
+      isFreeModeForBuilder ||
+      allowAllFaculties ||
+      ownsCurrentScope ||
+      access?.canUseAdvancedFilters
+  );
+
+  // Free users on standalone Résidanat tab browse Free Annales when annales-national is free
+  // and live Free-Mode isn't unlocking all packs anyway.
+  const freeAnnalesEnabled = entitlements?.freeAnnalesUnlimited !== false;
+  const effectiveHasExamYear =
+    hasExamYear ||
+    Boolean(isResidanat && isFreeTier && !embeddedInPack && !isFreeModeForBuilder && freeAnnalesEnabled);
+  const effectiveAllowAllFaculties =
+    allowAllFaculties ||
+    isFreeModeForBuilder ||
+    Boolean(isResidanat && isFreeTier && !embeddedInPack && freeAnnalesEnabled);
+  // Locked when: a paid Pack holder views a track/year they do NOT own (outside Free packs),
   // OR an embedded paid Pack builder is mounted for an unowned pack.
   const isLockedCustomBuilder = Boolean(
     entitlements &&
       !effectiveAllowAllFaculties &&
       !ownsCurrentScope &&
-      !(isFreeTier && !embeddedInPack)
+      !(isFreeTier && !embeddedInPack && freeAnnalesEnabled)
   );
 
   // Auto-align standalone builder default tab/year to the user's first owned grant once.
@@ -1527,9 +1546,9 @@ export function SessionBuilder({
                   {t("rb.sittingFacultyLabel")}
                 </legend>
                 <div className="flex flex-wrap gap-2">
-                  {allowAllFaculties ||
-                  hasFullAccess ||
-                  sittingFacultyChips.filter((e) => !e.locked).length > 1 ? (
+                  {effectiveAllowAllFaculties ||
+                  canUseAdvancedFilters && sittingFacultyChips.filter((e) => !e.locked).length > 1 ||
+                  hasFullAccess ? (
                     <Chip
                       selected={sittingFaculties.length === 0}
                       onClick={() => setSittingFaculties([])}
@@ -1539,7 +1558,7 @@ export function SessionBuilder({
                     </Chip>
                   ) : null}
                   {sittingFacultyChips.map((entry) => {
-                    const isEntryLocked = !allowAllFaculties && Boolean(entry.locked);
+                    const isEntryLocked = !effectiveAllowAllFaculties && Boolean(entry.locked);
                     return (
                       <Chip
                         key={entry.faculty}
@@ -1559,7 +1578,7 @@ export function SessionBuilder({
                     );
                   })}
                 </div>
-                {!allowAllFaculties && !hasFullAccess && hasPaidEntitlement ? (
+                {!effectiveAllowAllFaculties && !hasFullAccess && hasPaidEntitlement ? (
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-input border border-border bg-surface-2 px-3 py-2 text-caption text-text-secondary">
                     <span>🔒 {t("rb.unlockOtherFacultiesHint")}</span>
                     <Link href="/offres" className="font-semibold text-accent-soft hover:underline">

@@ -36,6 +36,8 @@ import { approvePackOrder } from "../lib/pack-orders";
 import { signedReceiptUrl } from "../lib/receipt-storage";
 import { createNotificationBestEffort } from "./notifications.routes";
 import { invalidatePublicStatsCache } from "./public.routes";
+import { invalidatePacksCaches } from "./packs.routes";
+import { invalidateQuestionCountsCache } from "./questions.routes";
 import { simulationStatusOf } from "./simulations.routes";
 
 // ============================================================================
@@ -2139,6 +2141,8 @@ async function upsertAdminPackConfig(req: Request, res: Response, next: NextFunc
     });
     invalidatePackConfigCache();
     invalidatePublicStatsCache();
+    invalidatePacksCaches();
+    invalidateQuestionCountsCache();
     res.status(200).json({ packConfig: row });
   } catch (err) {
     next(err);
@@ -2181,6 +2185,8 @@ async function bulkUpsertAdminPackConfigs(req: Request, res: Response, next: Nex
 
     invalidatePackConfigCache();
     invalidatePublicStatsCache();
+    invalidatePacksCaches();
+    invalidateQuestionCountsCache();
     res.status(200).json({ updatedCount: rows.length, packConfigs: rows });
   } catch (err) {
     next(err);
@@ -2204,6 +2210,8 @@ async function deleteAdminPackConfig(req: Request, res: Response, next: NextFunc
     const result = await prisma.packConfig.deleteMany({ where: { configKey } });
     invalidatePackConfigCache();
     invalidatePublicStatsCache();
+    invalidatePacksCaches();
+    invalidateQuestionCountsCache();
     res.status(200).json({ deleted: result.count > 0, configKey });
   } catch (err) {
     next(err);

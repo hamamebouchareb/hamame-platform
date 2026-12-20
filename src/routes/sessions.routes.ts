@@ -22,9 +22,9 @@ import { shuffle } from "../lib/shuffle";
 import { awardSessionPoints } from "../lib/points";
 import { batchCreateFlashcardsFromQuestions } from "../lib/flashcard-from-question";
 import {
+  canAccessQuestion,
   getUserEntitlements,
   hasFullFacultyAccess,
-  isQuestionEntitled,
   resolvePremiumScope,
 } from "../lib/entitlements";
 import {
@@ -441,7 +441,6 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
 
   const needsStrictPackCheck = enforceDailyLimit && !isUnrestricted;
   const configsMap = needsStrictPackCheck ? await loadPackConfigsMap(prisma) : null;
-  let requestedPackIsFree = false;
 
   // If a packKey was explicitly requested and is hidden by Admin, or is a locked
   // premium externat pack for this viewer, block immediately (even if a specific
@@ -454,9 +453,6 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     const reqCfg = resolvePackConfig(configsMap, packKey, reqFacSlug);
     if (reqCfg.accessMode === "hidden") {
       throw new ApiError(403, "PACK_LOCKED", "Ce pack n'est pas disponible.");
-    }
-    if (reqCfg.accessMode === "free") {
-      requestedPackIsFree = true;
     }
     if (packKey.startsWith("externat-") && reqCfg.accessMode === "premium") {
       // Allowed when ANY owned pack covers the request: a Résidanat pack (covers its
@@ -650,7 +646,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
 
   let allowedCandidates = shuffled;
 
-  if (needsStrictPackCheck && configsMap && !requestedPackIsFree) {
+  if (needsStrictPackCheck && configsMap) {
     // Batch-fetch unit -> year -> faculty metadata once and strictly filter candidates.
     const distinctUnitIds = [
       ...new Set(
@@ -1079,12 +1075,25 @@ async function submitAnswer(req: Request, res: Response, next: NextFunction) {
           question: {
             select: {
               type: true,
+              examYear: true,
+              category: true,
               sittingLabel: true,
               explanationRichtext: true,
               unit: {
                 select: {
                   moduleId: true,
-                  module: { select: { yearId: true, year: { select: { facultyId: true } } } },
+                  module: {
+                    select: {
+                      yearId: true,
+                      year: {
+                        select: {
+                          label: true,
+                          facultyId: true,
+                          faculty: { select: { slug: true } },
+                        },
+                      },
+                    },
+                  },
                 },
               },
               options: { select: { id: true, isCorrect: true } },
@@ -1136,12 +1145,24 @@ async function submitAnswer(req: Request, res: Response, next: NextFunction) {
     // correctOptionIds is practice-only for the same reason: revealing it in exam mode
     // would leak the answer key before submission.
     if (session.mode === "practice") {
+      // Sequential awaits for Supabase pooler safety.
       const userEnt = await getUserEntitlements(prisma, req.auth!.userId);
-      const canSeeExplanation = isQuestionEntitled(userEnt, {
-        yearId: sessionQuestion.question.unit.module.yearId,
-        moduleId: sessionQuestion.question.unit.moduleId,
-        facultyId: sessionQuestion.question.unit.module.year.facultyId,
-        sittingLabel: sessionQuestion.question.sittingLabel,
+      const premiumScope = await resolvePremiumScope(prisma, req.auth!.userId);
+      const configsMap = await loadPackConfigsMap(prisma);
+      const canSeeExplanation = canAccessQuestion({
+        userEnt,
+        premiumScope,
+        configsMap,
+        q: {
+          yearId: sessionQuestion.question.unit.module.yearId,
+          yearLabel: sessionQuestion.question.unit.module.year.label,
+          moduleId: sessionQuestion.question.unit.moduleId,
+          facultyId: sessionQuestion.question.unit.module.year.facultyId,
+          facultySlug: sessionQuestion.question.unit.module.year.faculty.slug,
+          examYear: sessionQuestion.question.examYear,
+          sittingLabel: sessionQuestion.question.sittingLabel,
+          category: sessionQuestion.question.category,
+        },
       });
       responseAttempt.isCorrect = attempt.isCorrect;
       responseAttempt.explanation = canSeeExplanation ? sessionQuestion.question.explanationRichtext : null;
@@ -1510,7 +1531,10 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
       throw new ApiError(409, "SESSION_NOT_COMPLETED", "This session has not been submitted yet.");
     }
 
+    // Sequential awaits for Supabase pooler safety.
     const userEnt = await getUserEntitlements(prisma, req.auth!.userId);
+    const premiumScope = await resolvePremiumScope(prisma, req.auth!.userId);
+    const configsMap = await loadPackConfigsMap(prisma);
 
     // Single indexed query joining session_questions + questions + latest attempt via LATERAL
     // (cuts 5 Prisma sub-queries down to 2-3 tight indexed queries).
@@ -1523,10 +1547,14 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
         question_type: string;
         question_source: string;
         question_difficulty: string | null;
+        exam_year: number | null;
+        category: string | null;
         sitting_label: string | null;
         module_id: string;
         year_id: string;
+        year_label: string;
         faculty_id: string;
+        faculty_slug: string;
         body_richtext: Prisma.JsonValue;
         explanation_richtext: Prisma.JsonValue;
         has_attempt: boolean;
@@ -1543,10 +1571,14 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
         q.type AS question_type,
         q.source AS question_source,
         q.difficulty AS question_difficulty,
+        q.exam_year,
+        q.category,
         q.sitting_label,
         u.module_id,
         m.year_id,
+        y.label AS year_label,
         y.faculty_id,
+        f.slug AS faculty_slug,
         q.body_richtext,
         q.explanation_richtext,
         (la.id IS NOT NULL) AS has_attempt,
@@ -1558,6 +1590,7 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
       INNER JOIN units u ON u.id = q.unit_id
       INNER JOIN modules m ON m.id = u.module_id
       INNER JOIN years y ON y.id = m.year_id
+      INNER JOIN faculties f ON f.id = y.faculty_id
       LEFT JOIN LATERAL (
         SELECT a.id, a.selected_option_ids, a.free_text_answer, a.is_correct
         FROM attempts a
@@ -1626,11 +1659,20 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
     // Now that the session is submitted, revealing isCorrect / expectedAnswerText is
     // exactly the point of this endpoint (unlike everywhere else questions are surfaced).
     const results = rows.map((row) => {
-      const canSeeExplanation = isQuestionEntitled(userEnt, {
-        yearId: row.year_id,
-        moduleId: row.module_id,
-        facultyId: row.faculty_id,
-        sittingLabel: row.sitting_label,
+      const canSeeExplanation = canAccessQuestion({
+        userEnt,
+        premiumScope,
+        configsMap,
+        q: {
+          yearId: row.year_id,
+          yearLabel: row.year_label,
+          moduleId: row.module_id,
+          facultyId: row.faculty_id,
+          facultySlug: row.faculty_slug,
+          examYear: row.exam_year,
+          sittingLabel: row.sitting_label,
+          category: row.category,
+        },
       });
       return {
         sessionQuestionId: row.sq_id,

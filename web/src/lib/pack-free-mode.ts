@@ -1,15 +1,11 @@
 import type { PacksCatalogResponse, PackSummary } from "@/lib/types";
 
 /**
- * Returns true when an individual pack is free (price 0, accessMode "free", or isFree).
+ * Returns true when an individual pack is explicitly free (`isFree`, `access === "free"`,
+ * or `accessMode === "free"`). Never infers free status from a 0 price on a premium pack.
  */
 export function isPackSummaryFree(pack: PackSummary): boolean {
-  return Boolean(
-    pack.isFree ||
-      pack.access === "free" ||
-      pack.accessMode === "free" ||
-      (pack.pricing?.startingPriceDzd ?? null) === 0
-  );
+  return Boolean(pack.isFree || pack.access === "free" || pack.accessMode === "free");
 }
 
 /**

@@ -2,14 +2,25 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { PrismaClient } from "@prisma/client";
 import {
+  canAccessQuestion,
   checkRequestedFacultyAccess,
   computeDailyQuestionPolicy,
+  isAnnalesFreeScope,
+  isFreeExternatScope,
   isQuestionEntitled,
   premiumCoversResource,
   resolvePremiumScope,
+  type PremiumScope,
   type UserEntitlements,
 } from "./entitlements";
-import { isQuestionAllowedForUser } from "./pack-scope";
+import {
+  areAllVisiblePacksFree,
+  buildPackAccess,
+  isAnyAnnalesFree,
+  isPackKeyFree,
+  isQuestionAllowedForUser,
+  type PackConfigRow,
+} from "./pack-scope";
 import { requireAuth } from "../middleware/auth";
 import questionsRouter from "../routes/questions.routes";
 
@@ -255,5 +266,250 @@ describe("GET /api/questions auth gate", () => {
     assert.ok(layer?.route);
     const handles = layer.route.stack.map((s) => s.handle);
     assert.ok(handles.includes(requireAuth), "GET /questions must include requireAuth");
+  });
+});
+
+describe("Unified PackConfig + entitlements (Gratuit / Premium / Hidden)", () => {
+  const freeEnt: UserEntitlements = {
+    isFullPro: false,
+    grants: [],
+    unlockedYearIds: [],
+    unlockedModuleIds: [],
+    unlockedFacultyIds: [],
+    unlockedSittingFaculties: [],
+    dailyQuotaRemaining: 20,
+    dailyQuotaLimit: 20,
+    dailyQuotaUsed: 0,
+    canUseAdvancedFilters: false,
+  };
+
+  const adminEnt: UserEntitlements = {
+    ...freeEnt,
+    isFullPro: true,
+    unlockedSittingFaculties: ["*"],
+    canUseAdvancedFilters: true,
+  };
+
+  const adminScope: PremiumScope = {
+    subscriptionId: "admin",
+    planName: "Admin",
+    facultyId: null,
+    yearId: null,
+    currentPeriodEnd: new Date("2999-01-01T00:00:00.000Z"),
+    packAccess: null,
+    packs: [],
+    packAccesses: [],
+    unrestricted: true,
+    allResidanatFaculties: true,
+  };
+
+  function makeConfig(configKey: string, accessMode: PackConfigRow["accessMode"]): [string, PackConfigRow] {
+    return [
+      configKey,
+      {
+        configKey,
+        accessMode,
+        price1MonthDzd: null,
+        price3MonthsDzd: null,
+        price1YearDzd: null,
+      },
+    ];
+  }
+
+  const extY4AlgerQ = {
+    yearId: "y4-med",
+    yearLabel: "Year 4",
+    moduleId: "mod-cardio",
+    facultyId: "med-fac",
+    facultySlug: "medicine",
+    examYear: null,
+    sittingLabel: "Alger 2024",
+    category: "Cardiologie",
+  };
+
+  const resAlgerAnnaleQ = {
+    yearId: "res-alger",
+    yearLabel: "Résidanat",
+    moduleId: "mod-res",
+    facultyId: "fac-alger-uuid",
+    facultySlug: "fac-alger",
+    examYear: 2024,
+    sittingLabel: "Alger 2024",
+    category: "Cardiologie",
+  };
+
+  it("Free pack unlocks BOTH questions AND explanations for non-paid users", () => {
+    const configs = new Map<string, PackConfigRow>([makeConfig("externat-y4", "free")]);
+
+    assert.equal(isPackKeyFree(configs, "externat-y4"), true);
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: extY4AlgerQ }),
+      true
+    );
+    assert.equal(
+      checkRequestedFacultyAccess(
+        freeEnt,
+        { packKey: "externat-y4", yearLabel: "Year 4", sittingFaculty: "Alger" },
+        configs
+      ),
+      null
+    );
+    assert.equal(
+      isFreeExternatScope(freeEnt, { packKey: "externat-y4", yearLabel: "Year 4" }, configs),
+      true
+    );
+  });
+
+  it("Premium pack blocks non-paid users (questions & explanations) and unlocks for matching paid pack holder", () => {
+    const configs = new Map<string, PackConfigRow>([makeConfig("externat-y4", "premium")]);
+
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: extY4AlgerQ }),
+      false
+    );
+    assert.equal(
+      isFreeExternatScope(freeEnt, { packKey: "externat-y4", yearLabel: "Year 4" }, configs),
+      false
+    );
+    assert.ok(
+      checkRequestedFacultyAccess(
+        freeEnt,
+        { packKey: "externat-y4", yearLabel: "Year 4", sittingFaculty: "Alger" },
+        configs
+      ) !== null
+    );
+
+    const paidPackAccess = buildPackAccess({
+      facultyId: "fac-alger-uuid",
+      facultySlug: "fac-alger",
+      facultyName: "Faculté de Médecine d'Alger",
+      yearLabel: "Year 4",
+    })!;
+    const paidScope: PremiumScope = {
+      subscriptionId: "sub-y4-alger",
+      planName: "Externat Y4",
+      facultyId: "fac-alger-uuid",
+      yearId: "y4-med",
+      currentPeriodEnd: new Date("2027-01-01T00:00:00.000Z"),
+      packAccess: paidPackAccess,
+      packs: [],
+      packAccesses: [paidPackAccess],
+    };
+    const paidEnt: UserEntitlements = {
+      ...freeEnt,
+      grants: [
+        {
+          kind: "externat_year_faculty",
+          yearIds: ["y4-med"],
+          yearLabel: "Year 4",
+          sittingFaculty: "Alger",
+          moduleIds: [],
+        },
+      ],
+      unlockedYearIds: ["y4-med"],
+      unlockedSittingFaculties: ["Alger"],
+      canUseAdvancedFilters: true,
+    };
+
+    assert.equal(
+      canAccessQuestion({ userEnt: paidEnt, premiumScope: paidScope, configsMap: configs, q: extY4AlgerQ }),
+      true
+    );
+  });
+
+  it("Hidden pack blocks non-paid users (and does not leak via annales-national) while allowing admins", () => {
+    const configs = new Map<string, PackConfigRow>([
+      makeConfig("externat-y4", "hidden"),
+      makeConfig("residanat-fac-alger", "hidden"),
+    ]);
+
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: extY4AlgerQ }),
+      false
+    );
+    assert.equal(
+      checkRequestedFacultyAccess(freeEnt, { packKey: "externat-y4", yearLabel: "Year 4" }, configs),
+      "Ce pack n'est pas disponible."
+    );
+
+    // Hidden residanat-fac-alger must NOT leak via default-free annales-national
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: resAlgerAnnaleQ }),
+      false
+    );
+    assert.equal(
+      isQuestionAllowedForUser(resAlgerAnnaleQ, [], configs),
+      false
+    );
+
+    // Admins still have full access
+    assert.equal(
+      canAccessQuestion({ userEnt: adminEnt, premiumScope: adminScope, configsMap: configs, q: extY4AlgerQ }),
+      true
+    );
+    assert.equal(
+      canAccessQuestion({ userEnt: adminEnt, premiumScope: adminScope, configsMap: configs, q: resAlgerAnnaleQ }),
+      true
+    );
+    assert.equal(
+      checkRequestedFacultyAccess(adminEnt, { packKey: "externat-y4", yearLabel: "Year 4" }, configs),
+      null
+    );
+  });
+
+  it("Turning annales-national to premium blocks non-paid users across isAnnalesFreeScope, canAccessQuestion, and faculty check", () => {
+    const configs = new Map<string, PackConfigRow>([makeConfig("annales-national", "premium")]);
+
+    assert.equal(isAnyAnnalesFree(configs), false);
+    assert.equal(isAnnalesFreeScope({ packKey: "annales-national" }, configs), false);
+    assert.equal(isAnnalesFreeScope({ packKey: "annales-fac-alger" }, configs), false);
+    assert.equal(isAnnalesFreeScope({ hasExamYear: true, yearLabel: "Résidanat" }, configs), false);
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: resAlgerAnnaleQ }),
+      false
+    );
+    assert.ok(
+      checkRequestedFacultyAccess(
+        freeEnt,
+        { packKey: "annales-national", yearLabel: "Résidanat", hasExamYear: true },
+        configs
+      ) !== null
+    );
+  });
+
+  it("Free annales-national cannot bypass access checks for a locked externat-y4 question", () => {
+    const configs = new Map<string, PackConfigRow>([
+      makeConfig("annales-national", "free"),
+      makeConfig("externat-y4", "premium"),
+    ]);
+
+    assert.equal(isAnnalesFreeScope({ packKey: "annales-national" }, configs), true);
+    // Even if a request passes packKey: "annales-national", every candidate question is still
+    // checked with isQuestionAllowedForUser / canAccessQuestion — externat-y4 must be denied!
+    assert.equal(isQuestionAllowedForUser(extY4AlgerQ, [], configs), false);
+    assert.equal(
+      canAccessQuestion({ userEnt: freeEnt, premiumScope: null, configsMap: configs, q: extY4AlgerQ }),
+      false
+    );
+  });
+
+  it("areAllVisiblePacksFree ignores hidden packs and requires all visible packs to be free", () => {
+    const allFreeConfigs = new Map<string, PackConfigRow>([
+      makeConfig("annales-national", "free"),
+      makeConfig("externat-y1", "free"),
+      makeConfig("externat-y2", "free"),
+      makeConfig("externat-y3", "free"),
+      makeConfig("externat-y4", "free"),
+      makeConfig("externat-y5", "free"),
+      makeConfig("externat-y6", "free"),
+      makeConfig("residanat-national", "free"),
+      makeConfig("residanat-fac-alger", "free"),
+      makeConfig("residanat-fac-oran", "hidden"),
+    ]);
+    assert.equal(areAllVisiblePacksFree(allFreeConfigs, ["fac-alger", "fac-oran"]), true);
+
+    const onePremium = new Map(allFreeConfigs);
+    onePremium.set(...makeConfig("externat-y6", "premium"));
+    assert.equal(areAllVisiblePacksFree(onePremium, ["fac-alger", "fac-oran"]), false);
   });
 });

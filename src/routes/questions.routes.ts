@@ -21,6 +21,13 @@ import {
   isFreeExternatScope,
   type UserEntitlements,
 } from "../lib/entitlements";
+import {
+  loadPackConfigsMap,
+  normalizeYearScope,
+  resolvePackConfig,
+  SITTING_FACULTY_TO_SLUG,
+  type PackConfigRow,
+} from "../lib/pack-scope";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 
 // docs/hamame_api_contract.md — "Question Bank & Sessions" section (question-level
@@ -93,11 +100,25 @@ async function listQuestions(req: Request, res: Response, next: NextFunction) {
     const entitlements = req.auth?.userId
       ? await getUserEntitlements(prisma, req.auth.userId)
       : null;
+    const configsMap = await loadPackConfigsMap(prisma);
 
     let resolvedYearLabel: string | undefined;
+    let resolvedFacultySlug: string | null = null;
     if (yearId && entitlements && !hasFullFacultyAccess(entitlements)) {
-      const yr = await prisma.year.findUnique({ where: { id: yearId }, select: { label: true } });
+      const yr = await prisma.year.findUnique({
+        where: { id: yearId },
+        select: { label: true, faculty: { select: { slug: true } } },
+      });
       resolvedYearLabel = yr?.label;
+      if (yr?.faculty.slug && yr.faculty.slug !== "medicine") {
+        resolvedFacultySlug = yr.faculty.slug;
+      }
+    }
+    if (facultyId && !resolvedFacultySlug && entitlements && !hasFullFacultyAccess(entitlements)) {
+      const fac = await prisma.faculty.findUnique({ where: { id: facultyId }, select: { slug: true } });
+      if (fac?.slug && fac.slug !== "medicine") {
+        resolvedFacultySlug = fac.slug;
+      }
     }
 
     if (entitlements && !hasFullFacultyAccess(entitlements)) {
@@ -107,13 +128,18 @@ async function listQuestions(req: Request, res: Response, next: NextFunction) {
         Boolean(yearId) ||
         Boolean(sittingLabel);
       if (hasExplicitScopeParam) {
-        const deniedMsg = checkRequestedFacultyAccess(entitlements, {
-          facultyId,
-          facultyIds,
-          yearId,
-          yearLabel: resolvedYearLabel,
-          sittingLabel,
-        });
+        const deniedMsg = checkRequestedFacultyAccess(
+          entitlements,
+          {
+            facultyId,
+            facultyIds,
+            facultySlug: resolvedFacultySlug,
+            yearId,
+            yearLabel: resolvedYearLabel,
+            sittingLabel,
+          },
+          configsMap
+        );
         if (deniedMsg) {
           throw new ApiError(403, "PACK_REQUIRED", deniedMsg);
         }
@@ -139,11 +165,16 @@ async function listQuestions(req: Request, res: Response, next: NextFunction) {
       viewerUniversityId,
     });
     const entitlementFilter = entitlements
-      ? buildEntitledQuestionPrismaFilter(entitlements, {
-          yearLabel: resolvedYearLabel,
-          facultyId,
-          facultyIds,
-        })
+      ? buildEntitledQuestionPrismaFilter(
+          entitlements,
+          {
+            yearLabel: resolvedYearLabel,
+            facultyId,
+            facultyIds,
+            facultySlug: resolvedFacultySlug,
+          },
+          configsMap
+        )
       : null;
     const where: Prisma.QuestionWhereInput = entitlementFilter
       ? { AND: [baseWhere, entitlementFilter] }
@@ -300,6 +331,11 @@ interface CountsCacheEntry {
 }
 const countsCache = new Map<string, CountsCacheEntry>();
 const countsInFlight = new Set<string>();
+
+export function invalidateQuestionCountsCache(): void {
+  countsCache.clear();
+  countsInFlight.clear();
+}
 
 function getCachedCounts(key: string): { payload: unknown; isStale: boolean } | undefined {
   const hit = countsCache.get(key);
@@ -663,36 +699,61 @@ type CountsPayload = Awaited<ReturnType<typeof computeQuestionCounts>>;
 function attachEntitlementLocks(
   payload: CountsPayload,
   entitlements: UserEntitlements | null,
-  scope?: { yearLabel?: string; yearId?: string }
+  scope?: { yearLabel?: string; yearId?: string; packKey?: string; hasExamYear?: boolean },
+  configsMap?: Map<string, PackConfigRow>
 ) {
   if (!entitlements) return payload;
   const full = hasFullFacultyAccess(entitlements);
   const hasPaid = hasAnyPaidEntitlement(entitlements);
+  const scopeIsFreePack = Boolean(
+    configsMap &&
+      ((scope?.packKey && resolvePackConfig(configsMap, scope.packKey).accessMode === "free") ||
+        isAnnalesFreeScope(
+          { packKey: scope?.packKey, hasExamYear: scope?.hasExamYear, yearLabel: scope?.yearLabel },
+          configsMap
+        ))
+  );
+  const normScopeYear = normalizeYearScope(scope?.yearLabel);
   return {
     ...payload,
     byFaculty: payload.byFaculty.map((entry) => ({
       ...entry,
       locked:
         !full &&
+        !scopeIsFreePack &&
         !isFacultyEntitled(entitlements, {
           facultyId: entry.facultyId,
           yearLabel: "Résidanat",
         }),
     })),
-    bySittingFaculty: payload.bySittingFaculty.map((entry) => ({
-      ...entry,
-      locked:
-        !full &&
-        !isFacultyEntitled(entitlements, {
-          sittingFaculty: entry.faculty,
-          yearLabel: scope?.yearLabel ?? null,
-          yearId: scope?.yearId ?? null,
-        }),
-    })),
+    bySittingFaculty: payload.bySittingFaculty.map((entry) => {
+      const slug = SITTING_FACULTY_TO_SLUG[entry.faculty] ?? null;
+      const entryFreeByConfig = Boolean(
+        configsMap &&
+          (scopeIsFreePack ||
+            (normScopeYear?.kind === "externat" &&
+              resolvePackConfig(configsMap, normScopeYear.packKey, slug).accessMode === "free") ||
+            (scope?.yearLabel === "Résidanat" &&
+              slug &&
+              resolvePackConfig(configsMap, `residanat-${slug}`).accessMode === "free"))
+      );
+      return {
+        ...entry,
+        locked:
+          !full &&
+          !entryFreeByConfig &&
+          !isFacultyEntitled(entitlements, {
+            sittingFaculty: entry.faculty,
+            yearLabel: scope?.yearLabel ?? null,
+            yearId: scope?.yearId ?? null,
+          }),
+      };
+    }),
     byModule: payload.byModule.map((entry) => ({
       ...entry,
       locked:
         !full &&
+        !scopeIsFreePack &&
         (!hasPaid ||
           (!entitlements.unlockedModuleIds.includes(entry.moduleId) &&
             !isFacultyEntitled(entitlements, {
@@ -712,30 +773,43 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
     const entitlements = req.auth?.userId
       ? await getUserEntitlements(prisma, req.auth.userId)
       : null;
+    const configsMap = await loadPackConfigsMap(prisma);
 
-    // Enforce strict server-side faculty entitlement on authenticated count requests.
-    // Free Annales (packKey=annales-* or hasExamYear=true on Résidanat) may browse all faculties;
-    // any other explicit request for a locked faculty returns 403 PACK_REQUIRED.
+    let resolvedFacultySlug: string | null = null;
+    if (parsed.facultyId && entitlements && !hasFullFacultyAccess(entitlements)) {
+      const fac = await prisma.faculty.findUnique({ where: { id: parsed.facultyId }, select: { slug: true } });
+      if (fac?.slug && fac.slug !== "medicine") {
+        resolvedFacultySlug = fac.slug;
+      }
+    }
+
+    // Enforce strict server-side faculty & pack entitlement on authenticated count requests.
     if (entitlements && !hasFullFacultyAccess(entitlements)) {
-      const hasExplicitFacultyParam =
+      const hasExplicitScopeParam =
+        Boolean(parsed.packKey) ||
         Boolean(parsed.facultyId) ||
         Boolean(parsed.facultyIds && parsed.facultyIds.length > 0) ||
         Boolean(parsed.sittingFaculty) ||
         Boolean(parsed.lockedSittingFaculty) ||
         Boolean(parsed.sittingFaculties && parsed.sittingFaculties.length > 0) ||
         Boolean(parsed.sittingLabel);
-      if (hasExplicitFacultyParam) {
-        const deniedMsg = checkRequestedFacultyAccess(entitlements, {
-          facultyId: parsed.facultyId,
-          facultyIds: parsed.facultyIds,
-          sittingFaculty: parsed.sittingFaculty,
-          lockedSittingFaculty: parsed.lockedSittingFaculty,
-          sittingFaculties: parsed.sittingFaculties,
-          sittingLabel: parsed.sittingLabel,
-          packKey: parsed.packKey,
-          hasExamYear: parsed.hasExamYear,
-          yearLabel: parsed.yearLabel,
-        });
+      if (hasExplicitScopeParam) {
+        const deniedMsg = checkRequestedFacultyAccess(
+          entitlements,
+          {
+            facultyId: parsed.facultyId,
+            facultyIds: parsed.facultyIds,
+            facultySlug: resolvedFacultySlug,
+            sittingFaculty: parsed.sittingFaculty,
+            lockedSittingFaculty: parsed.lockedSittingFaculty,
+            sittingFaculties: parsed.sittingFaculties,
+            sittingLabel: parsed.sittingLabel,
+            packKey: parsed.packKey,
+            hasExamYear: parsed.hasExamYear,
+            yearLabel: parsed.yearLabel,
+          },
+          configsMap
+        );
         if (deniedMsg) {
           throw new ApiError(403, "PACK_REQUIRED", deniedMsg);
         }
@@ -743,31 +817,54 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
     }
 
     const entitlementSqlClause = entitlements
-      ? buildEntitledCountsSqlClause(entitlements, {
-          packKey: parsed.packKey,
-          hasExamYear: parsed.hasExamYear,
-          yearLabel: parsed.yearLabel,
-          facultyId: parsed.facultyId,
-          facultyIds: parsed.facultyIds,
-        })
-      : null;
-
-    const entitlementCacheScope = !entitlements || hasFullFacultyAccess(entitlements)
-      ? "full"
-      : isAnnalesFreeScope({
+      ? buildEntitledCountsSqlClause(
+          entitlements,
+          {
             packKey: parsed.packKey,
             hasExamYear: parsed.hasExamYear,
             yearLabel: parsed.yearLabel,
-          })
-        ? "annales"
-        : isFreeExternatScope(entitlements, {
+            facultyId: parsed.facultyId,
+            facultyIds: parsed.facultyIds,
+            facultySlug: resolvedFacultySlug,
+            sittingFaculty: parsed.sittingFaculty,
+            lockedSittingFaculty: parsed.lockedSittingFaculty,
+          },
+          configsMap
+        )
+      : null;
+
+    const packConfigSignature = [...configsMap.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}:${v.accessMode}`)
+      .join(",");
+
+    const entitlementCacheScope = !entitlements || hasFullFacultyAccess(entitlements)
+      ? "full"
+      : isAnnalesFreeScope(
+            {
               packKey: parsed.packKey,
+              hasExamYear: parsed.hasExamYear,
               yearLabel: parsed.yearLabel,
-              facultyId: parsed.facultyId,
-              facultyIds: parsed.facultyIds,
-            })
-          ? "free-externat"
-          : JSON.stringify(entitlements.grants);
+              facultySlug: resolvedFacultySlug,
+            },
+            configsMap
+          )
+        ? `annales:${packConfigSignature}`
+        : isFreeExternatScope(
+              entitlements,
+              {
+                packKey: parsed.packKey,
+                yearLabel: parsed.yearLabel,
+                facultyId: parsed.facultyId,
+                facultyIds: parsed.facultyIds,
+                sittingFaculty: parsed.sittingFaculty,
+                lockedSittingFaculty: parsed.lockedSittingFaculty,
+                facultySlug: resolvedFacultySlug,
+              },
+              configsMap
+            )
+          ? `free-externat:${packConfigSignature}`
+          : `${JSON.stringify(entitlements.grants)}|${packConfigSignature}`;
 
     const cacheKey = JSON.stringify([
       entitlementCacheScope,
@@ -799,10 +896,17 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
       parsed.periods ? [...parsed.periods].sort() : null,
     ]);
 
-    const lockScope = { yearLabel: parsed.yearLabel, yearId: parsed.yearId };
+    const lockScope = {
+      yearLabel: parsed.yearLabel,
+      yearId: parsed.yearId,
+      packKey: parsed.packKey,
+      hasExamYear: parsed.hasExamYear,
+    };
     const cached = getCachedCounts(cacheKey);
     if (cached !== undefined) {
-      res.status(200).json(attachEntitlementLocks(cached.payload as CountsPayload, entitlements, lockScope));
+      res
+        .status(200)
+        .json(attachEntitlementLocks(cached.payload as CountsPayload, entitlements, lockScope, configsMap));
       // Stale-While-Revalidate: refresh in the background without blocking the response.
       if (cached.isStale && !countsInFlight.has(cacheKey)) {
         countsInFlight.add(cacheKey);
@@ -818,7 +922,7 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
 
     const payload = await computeQuestionCounts(parsed, viewerUniversityId, entitlementSqlClause);
     setCachedCounts(cacheKey, payload);
-    res.status(200).json(attachEntitlementLocks(payload, entitlements, lockScope));
+    res.status(200).json(attachEntitlementLocks(payload, entitlements, lockScope, configsMap));
   } catch (err) {
     next(err);
   }

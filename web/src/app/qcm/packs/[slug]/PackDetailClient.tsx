@@ -334,8 +334,10 @@ export default function PackDetailClient({
     entitlements.data?.premium?.unrestricted === true || access?.isFullPro === true
   );
 
-  const isPackFree = Boolean(pack && (pack.access === "free" || pack.isFree));
-  const isPackLocked = Boolean(!isUnrestricted && pack && pack.access === "locked");
+  const isPackFree = Boolean(
+    pack && (pack.access === "free" || pack.isFree || pack.accessMode === "free")
+  );
+  const isPackLocked = Boolean(!isUnrestricted && !isPackFree && pack && pack.access === "locked");
   const lockedCollege = !isUnrestricted ? (pack?.lockedToSittingFaculty ?? null) : null;
   // Multi-faculty filter chips are ONLY shown on explicitly national multi-faculty packs,
   // never on faculty-specific packs or Externat packs with a selected faculty.
@@ -365,7 +367,9 @@ export default function PackDetailClient({
   }, [lockedCollege, pack, resTab, sittingFaculties, expandedAllFaculties]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
-  const canUseSmartFilters = Boolean(pack && !isPackLocked);
+  const canUseSmartFilters = Boolean(
+    pack && (!isPackLocked || isPackFree || entitlements.data?.allPacksFree)
+  );
   const isCustomTabLocked = isPackLocked;
 
   const packAccessLabel = useMemo(() => {
