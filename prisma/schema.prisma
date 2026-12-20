@@ -1078,17 +1078,21 @@ model Payment {
 // premium access (granted as a premium Subscription — the same mechanism every
 // other manual path uses; no parallel gating system).
 model ActivationCode {
-  id         String    @id @default(uuid()) @db.Uuid
-  code       String    @unique // opaque, crypto-random — never sequential/guessable
-  facultyId  String    @map("faculty_id") @db.Uuid
-  yearId     String    @map("year_id") @db.Uuid
-  issuedBy   String    @map("issued_by") @db.Uuid // Support Agent/Admin (BR-18)
-  redeemedBy String?   @map("redeemed_by") @db.Uuid
-  paymentId  String?   @map("payment_id") @db.Uuid // links to the manually-confirmed payment (BR-18/NFR-10)
-  status     String    @default("active") // 'active' | 'redeemed' | 'expired' | 'revoked'
-  expiresAt  DateTime? @map("expires_at") @db.Timestamptz
-  redeemedAt DateTime? @map("redeemed_at") @db.Timestamptz
-  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  id           String    @id @default(uuid()) @db.Uuid
+  code         String    @unique // opaque, crypto-random — never sequential/guessable
+  facultyId    String    @map("faculty_id") @db.Uuid
+  yearId       String    @map("year_id") @db.Uuid
+  issuedBy     String    @map("issued_by") @db.Uuid // Support Agent/Admin (BR-18)
+  redeemedBy   String?   @map("redeemed_by") @db.Uuid
+  paymentId    String?   @map("payment_id") @db.Uuid // links to the manually-confirmed payment (BR-18/NFR-10)
+  status       String    @default("active") // 'active' | 'redeemed' | 'expired' | 'revoked'
+  durationDays Int       @default(30) @map("duration_days")
+  amountDzd    Decimal   @default(0) @db.Decimal(10, 2) @map("amount_dzd")
+  note         String?   @db.VarChar(200)
+  batchLabel   String?   @db.VarChar(80) @map("batch_label")
+  expiresAt    DateTime? @map("expires_at") @db.Timestamptz
+  redeemedAt   DateTime? @map("redeemed_at") @db.Timestamptz
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz
 
   faculty  Faculty  @relation(fields: [facultyId], references: [id])
   year     Year     @relation(fields: [yearId], references: [id])
@@ -1096,6 +1100,7 @@ model ActivationCode {
   redeemer User?    @relation("ActivationCodeRedeemer", fields: [redeemedBy], references: [id])
   payment  Payment? @relation(fields: [paymentId], references: [id])
 
+  @@index([batchLabel])
   @@map("activation_codes")
 }
 

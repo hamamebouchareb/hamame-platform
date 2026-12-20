@@ -143,10 +143,11 @@ export function formatReferrerRewardNotificationBody(opts: {
 /**
  * Single source of truth for activation code redemption (used by both
  * POST /api/activation-codes/redeem and POST /api/packs/:packKey/orders with
- * paymentMethod: "activation_code"): claims the code atomically, grants
- * ACTIVATION_GRANT_DAYS on the code's (faculty, year) pack alongside any other
- * active packs, creates the Payment row, links activationCode.paymentId, and
- * optionally creates an approved PackOrder audit row.
+ * paymentMethod: "activation_code"): claims the code atomically (enforcing
+ * both active status and non-expired), grants `durationDays` (default
+ * ACTIVATION_GRANT_DAYS = 30) on the code's (faculty, year) pack alongside any
+ * other active packs, creates the Payment row with the real `amountDzd`, links
+ * activationCode.paymentId, and optionally creates an approved PackOrder audit row.
  */
 export async function redeemActivationCodeGrantTx(
   tx: TxClient,
@@ -157,18 +158,49 @@ export async function redeemActivationCodeGrantTx(
     yearId: string;
     premiumPlanId: string;
     now: Date;
+    durationDays?: number;
+    amountDzd?: number | Prisma.Decimal;
     auditOrder?: {
       orderRef: string;
       packSlug: string;
     };
   }
 ) {
+  const rawDuration = opts.durationDays ?? ACTIVATION_GRANT_DAYS;
+  const grantDays = Number.isFinite(rawDuration) ? Math.max(1, Math.floor(rawDuration)) : ACTIVATION_GRANT_DAYS;
+
+  const rawAmount =
+    opts.amountDzd === undefined
+      ? 0
+      : typeof opts.amountDzd === "number"
+        ? opts.amountDzd
+        : opts.amountDzd.toNumber();
+  const amountDzd = Number.isFinite(rawAmount) && rawAmount >= 0 ? rawAmount : 0;
+
   // Atomic claim — must be the first write so a lost race aborts everything below.
+  // Enforces BOTH status === "active" AND non-expired at claim time.
   const claimed = await tx.activationCode.updateMany({
-    where: { id: opts.activationCodeId, status: "active" },
+    where: {
+      id: opts.activationCodeId,
+      status: "active",
+      OR: [{ expiresAt: null }, { expiresAt: { gte: opts.now } }],
+    },
     data: { status: "redeemed", redeemedBy: opts.userId, redeemedAt: opts.now },
   });
   if (claimed.count !== 1) {
+    const current =
+      typeof tx.activationCode.findUnique === "function"
+        ? await tx.activationCode.findUnique({
+            where: { id: opts.activationCodeId },
+            select: { status: true, expiresAt: true },
+          })
+        : null;
+    if (current?.status === "revoked") {
+      throw new ApiError(409, "ACTIVATION_CODE_REVOKED", "This code has been revoked.");
+    }
+    if (current?.status === "expired" || (current?.expiresAt && current.expiresAt < opts.now)) {
+      throw new ApiError(409, "ACTIVATION_CODE_EXPIRED", "This code has expired.");
+    }
     throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "This code has already been redeemed.");
   }
 
@@ -178,15 +210,13 @@ export async function redeemActivationCodeGrantTx(
     facultyId: opts.facultyId,
     yearId: opts.yearId,
     now: opts.now,
-    computeEnd: (base) => addDays(base, ACTIVATION_GRANT_DAYS),
+    computeEnd: (base) => addDays(base, grantDays),
   });
 
-  // BR-18/NFR-10: the money moved off-platform, so the in-system record is a
-  // zero-amount succeeded payment on the granted subscription.
   const payment = await tx.payment.create({
     data: {
       subscriptionId: granted.id,
-      amountDzd: 0,
+      amountDzd,
       method: opts.auditOrder ? "activation_code" : "manual_assisted",
       status: "succeeded",
       ...(opts.auditOrder ? { externalRef: `pack_order:${opts.auditOrder.orderRef}` } : {}),
@@ -198,6 +228,9 @@ export async function redeemActivationCodeGrantTx(
     data: { paymentId: payment.id },
   });
 
+  const roundedAmountDzd = Math.round(amountDzd);
+  const auditDuration = grantDays >= 360 ? "1y" : grantDays >= 85 ? "3m" : "1m";
+
   const order = opts.auditOrder
     ? await tx.packOrder.create({
         data: {
@@ -206,11 +239,11 @@ export async function redeemActivationCodeGrantTx(
           packSlug: opts.auditOrder.packSlug,
           facultyId: opts.facultyId,
           yearId: opts.yearId,
-          duration: "1m",
+          duration: auditDuration,
           paymentMethod: "activation_code",
-          originalPriceDzd: 0,
+          originalPriceDzd: roundedAmountDzd,
           discountDzd: 0,
-          finalPriceDzd: 0,
+          finalPriceDzd: roundedAmountDzd,
           discountReason: null,
           status: "approved",
           approvedAt: opts.now,
@@ -222,7 +255,7 @@ export async function redeemActivationCodeGrantTx(
     where: { id: granted.id },
     include: { plan: true },
   });
-  return { subscription, payment, order };
+  return { subscription, payment, order, grantedDays: grantDays };
 }
 
 const CHARGILY_TERMINAL_FAILURE_STATUSES: ReadonlySet<ChargilyCheckoutStatus> = new Set([

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { apiFetch, ApiError } from "@/lib/api";
+import { invalidateApiResourceCache } from "@/lib/useApiResource";
 import { useIsNativeApp } from "@/lib/capacitor";
 import { useLanguage } from "@/context/LanguageContext";
 import { useToast } from "@/components/Toast";
@@ -11,12 +12,14 @@ import { cx } from "@/lib/cx";
 interface UnlockedInfo {
   faculty: string;
   year: string;
+  grantedDays?: number;
+  currentPeriodEnd?: string;
 }
 
 /**
  * "Activer un code" — single-use activation-code redemption (FR-65/BR-18), shown
- * next to the upgrade prompt. Success shows the unlocked faculty-year; API error
- * messages (unknown code / already redeemed / expired) surface verbatim.
+ * next to the upgrade prompt. Success shows the unlocked faculty-year, granted
+ * duration, and new expiry date; API error messages surface verbatim.
  * `onRedeemed` lets the parent refresh its subscription state.
  */
 export interface ActivationContacts {
@@ -36,7 +39,7 @@ export function ActivationCodeCard({
   className?: string;
 }) {
   const toast = useToast();
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const isNative = useIsNativeApp();
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -49,12 +52,25 @@ export function ActivationCodeCard({
     setError(null);
     setSubmitting(true);
     try {
-      const data = await apiFetch<{ unlocked: UnlockedInfo; message: string }>("/activation-codes/redeem", {
+      const data = await apiFetch<{
+        unlocked: { faculty: string; year: string };
+        grantedDays?: number;
+        currentPeriodEnd?: string;
+        message: string;
+      }>("/activation-codes/redeem", {
         method: "POST",
         body: JSON.stringify({ code: normalized }),
       });
-      setUnlocked(data.unlocked);
+      setUnlocked({
+        faculty: data.unlocked.faculty,
+        year: data.unlocked.year,
+        grantedDays: data.grantedDays,
+        currentPeriodEnd: data.currentPeriodEnd,
+      });
       setCode("");
+      invalidateApiResourceCache("/packs");
+      invalidateApiResourceCache("/subscriptions/me");
+      invalidateApiResourceCache("/subscriptions/me/entitlements");
       toast.success({ title: t("activation.success") });
       onRedeemed?.();
     } catch (err) {
@@ -63,6 +79,11 @@ export function ActivationCodeCard({
       setSubmitting(false);
     }
   }
+
+  const locale = lang === "en" ? "en-GB" : "fr-FR";
+  const formattedEndDate = unlocked?.currentPeriodEnd
+    ? new Date(unlocked.currentPeriodEnd).toLocaleDateString(locale)
+    : null;
 
   return (
     <section
@@ -86,7 +107,14 @@ export function ActivationCodeCard({
           role="status"
           className="mt-3 rounded-panel border border-success/30 bg-success/10 px-3 py-2 text-body text-success"
         >
-          {t("activation.unlocked", { f: unlocked.faculty, y: unlocked.year })}
+          {unlocked.grantedDays && formattedEndDate
+            ? t("activation.unlockedDetails", {
+                f: unlocked.faculty,
+                y: unlocked.year,
+                days: String(unlocked.grantedDays),
+                date: formattedEndDate,
+              })
+            : t("activation.unlocked", { f: unlocked.faculty, y: unlocked.year })}
         </p>
       ) : (
         <div className="mt-3 flex flex-col gap-2 sm:flex-row">
@@ -144,10 +172,10 @@ export function ActivationCodeCard({
               </a>
             ))}
           <Link
-            href="/wallet"
-            className="inline-flex min-h-touch-target items-center text-meta font-semibold text-accent-primary hover:underline"
+            href="/offres"
+            className="inline-flex min-h-touch-target items-center text-meta font-semibold text-accent-soft hover:underline"
           >
-            {t("activation.orWallet")} →
+            {t("activation.orOffers")} →
           </Link>
         </div>
       )}

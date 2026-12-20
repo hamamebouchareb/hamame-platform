@@ -294,6 +294,59 @@ describe("redeemActivationCodeGrantTx", () => {
       (err: unknown) => err instanceof ApiError && err.code === "ACTIVATION_CODE_ALREADY_REDEEMED"
     );
   });
+
+  it("grants custom durationDays (e.g. 90 days) and records exact amountDzd on Payment and audit PackOrder", async () => {
+    const { tx, payments, packOrdersCreated } = fakeTx([]);
+    const res = await redeemActivationCodeGrantTx(tx, {
+      userId: "u1",
+      activationCodeId: "code-90d",
+      facultyId: "fac-setif",
+      yearId: "y1",
+      premiumPlanId: PREMIUM_PLAN,
+      now: NOW,
+      durationDays: 90,
+      amountDzd: new Prisma.Decimal(1500),
+      auditOrder: { orderRef: "HM-AC-90D", packSlug: "externat-y1" },
+    });
+
+    assert.equal(res.grantedDays, 90);
+    const expectedEnd = new Date(NOW);
+    expectedEnd.setDate(expectedEnd.getDate() + 90);
+    assert.equal(res.subscription.currentPeriodEnd.toISOString(), expectedEnd.toISOString());
+
+    assert.equal(payments.length, 1);
+    assert.equal(payments[0]!.amountDzd, 1500);
+
+    assert.equal(packOrdersCreated.length, 1);
+    assert.equal(packOrdersCreated[0]!.originalPriceDzd, 1500);
+    assert.equal(packOrdersCreated[0]!.finalPriceDzd, 1500);
+    assert.equal(packOrdersCreated[0]!.duration, "3m");
+  });
+
+  it("re-reads the code row when atomic claim fails to report ACTIVATION_CODE_EXPIRED or ACTIVATION_CODE_REVOKED", async () => {
+    const makeClaimLostTx = (row: { status: string; expiresAt: Date | null }) =>
+      ({
+        activationCode: {
+          updateMany: async () => ({ count: 0 }),
+          findUnique: async () => row,
+        },
+      }) as unknown as Prisma.TransactionClient;
+
+    await assert.rejects(
+      redeem(
+        makeClaimLostTx({ status: "active", expiresAt: new Date("2026-11-01T00:00:00.000Z") }),
+        "code-exp",
+        "fac-setif",
+        "y1"
+      ),
+      (err: unknown) => err instanceof ApiError && err.code === "ACTIVATION_CODE_EXPIRED"
+    );
+
+    await assert.rejects(
+      redeem(makeClaimLostTx({ status: "revoked", expiresAt: null }), "code-rev", "fac-setif", "y1"),
+      (err: unknown) => err instanceof ApiError && err.code === "ACTIVATION_CODE_REVOKED"
+    );
+  });
 });
 
 describe("isChargilyTerminalFailure", () => {

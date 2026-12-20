@@ -1926,7 +1926,7 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
 
     // Activation Code path: validate, redeem atomically, and record an approved PackOrder for Step 3 confirmation
     if (body.paymentMethod === "activation_code") {
-      const rawCode = body.activationCode?.trim().toUpperCase();
+      const rawCode = body.activationCode?.replace(/\s+/g, "").toUpperCase();
       if (!rawCode) {
         throw new ApiError(400, "ACTIVATION_CODE_REQUIRED", "Veuillez saisir votre code d'activation.");
       }
@@ -1963,7 +1963,7 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
         throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "Ce code d'activation a déjà été utilisé.");
       }
       const now = new Date();
-      if (activationCode.expiresAt && activationCode.expiresAt < now) {
+      if (activationCode.status === "expired" || (activationCode.expiresAt && activationCode.expiresAt < now)) {
         throw new ApiError(409, "ACTIVATION_CODE_EXPIRED", "Ce code d'activation a expiré.");
       }
       if (activationCode.status === "revoked") {
@@ -1985,6 +1985,8 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
             yearId: activationCode.yearId,
             premiumPlanId: premiumPlan.id,
             now,
+            durationDays: activationCode.durationDays,
+            amountDzd: activationCode.amountDzd,
             auditOrder: { orderRef, packSlug: codePack.packKey },
           }),
         { maxWait: 10000, timeout: 20000 }
@@ -1994,7 +1996,7 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
         userId,
         category: "prix",
         title: "Pack activé !",
-        body: `Votre pack ${activationCode.faculty.name} — ${activationCode.year.label} est actif jusqu'au ${result.subscription.currentPeriodEnd.toLocaleDateString("fr-FR")}.`,
+        body: `Votre accès Premium (${activationCode.faculty.name} — ${activationCode.year.label}) est actif pour ${result.grantedDays} jours (jusqu'au ${result.subscription.currentPeriodEnd.toLocaleDateString("fr-FR")}).`,
       });
 
       return res.status(201).json({
@@ -2002,6 +2004,7 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
           ...result.order!,
           facultyName: activationCode.faculty.name,
           yearLabel: activationCode.year.label,
+          grantedDays: result.grantedDays,
           currentPeriodEnd: result.subscription.currentPeriodEnd,
         },
       });
