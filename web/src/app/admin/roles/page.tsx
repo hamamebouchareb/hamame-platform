@@ -93,17 +93,17 @@ function avatarGradientClass(roles: string[]): string {
   const top = primaryRoleOf(roles);
   switch (top) {
     case "super_admin":
-      return "from-amber-500/25 via-emerald-500/20 to-teal-500/25 text-amber-800 dark:text-amber-200 ring-amber-500/35";
+      return "from-warning/25 via-success/20 to-accent-suivi/25 text-warning ring-warning/35";
     case "admin":
-      return "from-violet-500/25 to-purple-500/20 text-violet-800 dark:text-violet-200 ring-violet-500/35";
+      return "from-accent-secondary/25 to-accent-secondary/20 text-accent-soft ring-accent-secondary/35";
     case "support_agent":
-      return "from-blue-500/25 to-sky-500/20 text-blue-800 dark:text-blue-200 ring-blue-500/35";
+      return "from-accent-primary/25 to-accent-primary/20 text-accent-soft ring-accent-primary/35";
     case "moderator":
-      return "from-rose-500/25 to-pink-500/20 text-rose-800 dark:text-rose-200 ring-rose-500/35";
+      return "from-danger/25 to-danger/20 text-danger ring-danger/35";
     case "academic_reviewer":
-      return "from-teal-500/25 to-emerald-500/20 text-teal-800 dark:text-teal-200 ring-teal-500/35";
+      return "from-accent-suivi/25 to-success/20 text-accent-soft ring-accent-suivi/35";
     case "instructor":
-      return "from-indigo-500/25 to-blue-500/20 text-indigo-800 dark:text-indigo-200 ring-indigo-500/35";
+      return "from-accent-suivi/25 to-accent-primary/20 text-accent-soft ring-accent-suivi/35";
     default:
       return "from-surface-3 to-surface-2 text-text-secondary ring-border";
   }
@@ -112,17 +112,17 @@ function avatarGradientClass(roles: string[]): string {
 function rolePillClass(role: string): string {
   switch (role) {
     case "super_admin":
-      return "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300";
+      return "border-warning/40 bg-warning/15 text-warning";
     case "admin":
-      return "border-violet-500/40 bg-violet-500/15 text-violet-800 dark:text-violet-300";
+      return "border-accent-secondary/40 bg-accent-secondary/15 text-accent-soft";
     case "support_agent":
-      return "border-blue-500/40 bg-blue-500/15 text-blue-800 dark:text-blue-300";
+      return "border-accent-primary/40 bg-accent-primary/15 text-accent-soft";
     case "moderator":
-      return "border-rose-500/40 bg-rose-500/15 text-rose-800 dark:text-rose-300";
+      return "border-danger/40 bg-danger/15 text-danger";
     case "academic_reviewer":
-      return "border-teal-500/40 bg-teal-500/15 text-teal-800 dark:text-teal-300";
+      return "border-accent-suivi/40 bg-accent-suivi/15 text-accent-soft";
     case "instructor":
-      return "border-indigo-500/40 bg-indigo-500/15 text-indigo-800 dark:text-indigo-300";
+      return "border-accent-suivi/40 bg-accent-suivi/15 text-accent-soft";
     default:
       return "border-border bg-surface-2 text-text-secondary";
   }
@@ -130,21 +130,21 @@ function rolePillClass(role: string): string {
 
 function roleIconBgClass(role: StaffRole, active: boolean): string {
   if (active) {
-    return "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300";
+    return "bg-success/20 text-success";
   }
   switch (role) {
     case "super_admin":
-      return "bg-amber-500/15 text-amber-700 dark:text-amber-300";
+      return "bg-warning/15 text-warning";
     case "admin":
-      return "bg-violet-500/15 text-violet-700 dark:text-violet-300";
+      return "bg-accent-secondary/15 text-accent-soft";
     case "support_agent":
-      return "bg-blue-500/15 text-blue-700 dark:text-blue-300";
+      return "bg-accent-primary/15 text-accent-soft";
     case "moderator":
-      return "bg-rose-500/15 text-rose-700 dark:text-rose-300";
+      return "bg-danger/15 text-danger";
     case "academic_reviewer":
-      return "bg-teal-500/15 text-teal-700 dark:text-teal-300";
+      return "bg-accent-suivi/15 text-accent-soft";
     case "instructor":
-      return "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300";
+      return "bg-accent-suivi/15 text-accent-soft";
   }
 }
 
@@ -479,12 +479,12 @@ function AdminRolesPageContent() {
   }
 
   const filterPills: Array<{ key: FilterGroup; label: string; dotClass: string }> = [
-    { key: "all", label: t("admin.rolesFilterAll"), dotClass: "bg-emerald-500" },
-    { key: "admins", label: t("admin.rolesFilterAdmins"), dotClass: "bg-violet-500" },
-    { key: "support_agent", label: t("admin.rolesFilterSupport"), dotClass: "bg-blue-500" },
-    { key: "moderator", label: t("admin.rolesFilterModerators"), dotClass: "bg-rose-500" },
-    { key: "academic_reviewer", label: t("admin.rolesFilterReviewers"), dotClass: "bg-teal-500" },
-    { key: "instructor", label: t("admin.rolesFilterInstructors"), dotClass: "bg-indigo-500" },
+    { key: "all", label: t("admin.rolesFilterAll"), dotClass: "bg-success" },
+    { key: "admins", label: t("admin.rolesFilterAdmins"), dotClass: "bg-accent-secondary" },
+    { key: "support_agent", label: t("admin.rolesFilterSupport"), dotClass: "bg-accent-primary" },
+    { key: "moderator", label: t("admin.rolesFilterModerators"), dotClass: "bg-danger" },
+    { key: "academic_reviewer", label: t("admin.rolesFilterReviewers"), dotClass: "bg-accent-suivi" },
+    { key: "instructor", label: t("admin.rolesFilterInstructors"), dotClass: "bg-accent-suivi" },
   ];
 
   const visibleRoleCards = useMemo<StaffRole[]>(() => {
@@ -518,10 +518,10 @@ function AdminRolesPageContent() {
       ) : (
         <div className="space-y-section-gap">
           {/* 1. Hero Header Card */}
-          <Card className="relative overflow-hidden border-border bg-gradient-to-br from-surface-1 via-surface-1 to-emerald-500/[0.06]">
+          <Card className="relative overflow-hidden border-border bg-gradient-to-br from-surface-1 via-surface-1 to-success/[0.06]">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-start gap-3.5">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-card border border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-card border border-success/30 bg-success/15 text-success">
                   <svg
                     viewBox="0 0 24 24"
                     className="h-6 w-6"
@@ -546,7 +546,7 @@ function AdminRolesPageContent() {
                     <h1 className="font-display text-h2 font-bold text-text-primary">
                       {t("admin.rolesStudioTitle")}
                     </h1>
-                    <span className="rounded-pill border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-caption font-semibold text-emerald-700 tabular-nums dark:text-emerald-300">
+                    <span className="rounded-pill border border-success/30 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success tabular-nums">
                       {t("admin.rolesStaffCount", { count: String(staffMembers.length) })}
                     </span>
                   </div>
@@ -592,7 +592,7 @@ function AdminRolesPageContent() {
                   className={cx(
                     "inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-pill border px-3.5 py-1.5 text-caption font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                     active
-                      ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-800 shadow-sm dark:text-emerald-200"
+                      ? "border-success/50 bg-success/15 text-success shadow-sm"
                       : "border-border bg-surface-1 text-text-secondary hover:border-border-strong hover:bg-surface-2 hover:text-text-primary"
                   )}
                 >
@@ -602,7 +602,7 @@ function AdminRolesPageContent() {
                     className={cx(
                       "rounded-pill px-1.5 py-0.5 text-[11px] tabular-nums",
                       active
-                        ? "bg-emerald-500/20 text-emerald-900 dark:text-emerald-100"
+                        ? "bg-success/20 text-success"
                         : "bg-surface-2 text-text-tertiary"
                     )}
                   >
@@ -653,7 +653,7 @@ function AdminRolesPageContent() {
                       className={cx(
                         "flex flex-col justify-between gap-4 transition",
                         isSelected
-                          ? "border-emerald-500/50 ring-1 ring-emerald-500/25"
+                          ? "border-success/50 ring-1 ring-success/25"
                           : "hover:border-border-strong"
                       )}
                     >
@@ -675,7 +675,7 @@ function AdminRolesPageContent() {
                                 {displayName}
                               </p>
                               {isYou ? (
-                                <span className="rounded-pill border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                <span className="rounded-pill border border-success/35 bg-success/15 px-2 py-0.5 text-[11px] font-semibold text-success">
                                   {t("admin.rolesBadgeYou")}
                                 </span>
                               ) : null}
@@ -806,7 +806,7 @@ function AdminRolesPageContent() {
                   onChange={(e) => setSearchInput(e.target.value)}
                   placeholder={t("adminUsers.searchPh")}
                   aria-label={t("adminUsers.searchLabel")}
-                  className="w-full rounded-control border border-border bg-surface-1 py-2.5 pl-10 pr-3.5 text-base text-text-primary placeholder:text-text-tertiary transition focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 sm:text-body"
+                  className="w-full rounded-control border border-border bg-surface-1 py-2.5 pl-10 pr-3.5 text-base text-text-primary placeholder:text-text-tertiary transition focus:border-success focus:outline-none focus:ring-2 focus:ring-success/20 sm:text-body"
                 />
               </div>
 
@@ -837,7 +837,7 @@ function AdminRolesPageContent() {
                           className={cx(
                             "flex w-full items-center gap-3 rounded-control border p-3 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                             isPicked
-                              ? "border-emerald-500/50 bg-emerald-500/10"
+                              ? "border-success/50 bg-success/10"
                               : "border-border bg-surface-1 hover:border-border-strong hover:bg-surface-2/70"
                           )}
                         >
@@ -952,7 +952,7 @@ function AdminRolesPageContent() {
                         href={`/admin/users?search=${encodeURIComponent(
                           selectedUser.email || selectedUser.fullName || ""
                         )}`}
-                        className="shrink-0 text-caption font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-600 dark:text-emerald-300 dark:hover:text-emerald-200"
+                        className="shrink-0 text-caption font-semibold text-success underline underline-offset-2 hover:text-success"
                       >
                         {t("admin.rolesViewInUsers")}
                       </Link>
@@ -977,7 +977,7 @@ function AdminRolesPageContent() {
                             className={cx(
                               "group flex flex-col gap-2.5 rounded-card border p-4 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                               isActive
-                                ? "border-emerald-500/50 bg-emerald-500/[0.08] hover:bg-emerald-500/[0.12]"
+                                ? "border-success/50 bg-success/[0.08] hover:bg-success/[0.12]"
                                 : "border-border bg-surface-1 hover:border-border-strong hover:bg-surface-2/70",
                               isLocked ? "cursor-not-allowed opacity-75" : "cursor-pointer"
                             )}
@@ -1013,7 +1013,7 @@ function AdminRolesPageContent() {
                                     "inline-flex shrink-0 items-center gap-1 rounded-pill border px-2 py-0.5 text-[11px] font-semibold",
                                     isLocked
                                       ? "border-border bg-surface-2 text-text-secondary"
-                                      : "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                      : "border-success/40 bg-success/15 text-success"
                                   )}
                                 >
                                   {isLocked ? (

@@ -98,22 +98,22 @@ function getInitials(name: string | null, email: string | null): string {
 
 function avatarGradientClass(roles: string[]): string {
   if (roles.includes("super_admin")) {
-    return "from-amber-500/25 via-emerald-500/20 to-teal-500/25 text-amber-800 dark:text-amber-200 ring-amber-500/35";
+    return "from-warning/25 via-success/20 to-accent-suivi/25 text-warning ring-warning/35";
   }
   if (roles.includes("admin")) {
-    return "from-violet-500/25 to-purple-500/20 text-violet-800 dark:text-violet-200 ring-violet-500/35";
+    return "from-accent-secondary/25 to-accent-secondary/20 text-accent-soft ring-accent-secondary/35";
   }
   if (roles.includes("support_agent")) {
-    return "from-blue-500/25 to-sky-500/20 text-blue-800 dark:text-blue-200 ring-blue-500/35";
+    return "from-accent-primary/25 to-accent-primary/20 text-accent-soft ring-accent-primary/35";
   }
   if (roles.includes("moderator")) {
-    return "from-rose-500/25 to-pink-500/20 text-rose-800 dark:text-rose-200 ring-rose-500/35";
+    return "from-danger/25 to-danger/20 text-danger ring-danger/35";
   }
   if (roles.includes("academic_reviewer")) {
-    return "from-teal-500/25 to-emerald-500/20 text-teal-800 dark:text-teal-200 ring-teal-500/35";
+    return "from-accent-suivi/25 to-success/20 text-accent-soft ring-accent-suivi/35";
   }
   if (roles.includes("instructor")) {
-    return "from-indigo-500/25 to-blue-500/20 text-indigo-800 dark:text-indigo-200 ring-indigo-500/35";
+    return "from-accent-suivi/25 to-accent-primary/20 text-accent-soft ring-accent-suivi/35";
   }
   return "from-surface-3 to-surface-2 text-text-secondary ring-border";
 }
@@ -121,17 +121,17 @@ function avatarGradientClass(roles: string[]): string {
 function roleBadgeClass(role: string): string {
   switch (role) {
     case "super_admin":
-      return "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300";
+      return "border-warning/40 bg-warning/15 text-warning";
     case "admin":
-      return "border-violet-500/40 bg-violet-500/15 text-violet-800 dark:text-violet-300";
+      return "border-accent-secondary/40 bg-accent-secondary/15 text-accent-soft";
     case "support_agent":
-      return "border-blue-500/40 bg-blue-500/15 text-blue-800 dark:text-blue-300";
+      return "border-accent-primary/40 bg-accent-primary/15 text-accent-soft";
     case "moderator":
-      return "border-rose-500/40 bg-rose-500/15 text-rose-800 dark:text-rose-300";
+      return "border-danger/40 bg-danger/15 text-danger";
     case "academic_reviewer":
-      return "border-teal-500/40 bg-teal-500/15 text-teal-800 dark:text-teal-300";
+      return "border-accent-suivi/40 bg-accent-suivi/15 text-accent-soft";
     case "instructor":
-      return "border-indigo-500/40 bg-indigo-500/15 text-indigo-800 dark:text-indigo-300";
+      return "border-accent-suivi/40 bg-accent-suivi/15 text-accent-soft";
     default:
       return "border-border bg-surface-2 text-text-secondary";
   }
@@ -139,20 +139,20 @@ function roleBadgeClass(role: string): string {
 
 function statusBadgeClass(status: string): string {
   if (status === "active") {
-    return "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
+    return "border-success/40 bg-success/15 text-success";
   }
   if (status === "suspended") {
-    return "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300";
+    return "border-warning/40 bg-warning/15 text-warning";
   }
-  return "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300";
+  return "border-danger/40 bg-danger/15 text-danger";
 }
 
 function pillClass(active: boolean, tone: "default" | "danger" = "default"): string {
   if (active && tone === "danger") {
-    return "border-rose-500/50 bg-rose-500/15 text-rose-700 dark:text-rose-300";
+    return "border-danger/50 bg-danger/15 text-danger";
   }
   if (active) {
-    return "border-emerald-500/50 bg-emerald-500/15 text-emerald-800 shadow-sm dark:text-emerald-200";
+    return "border-success/50 bg-success/15 text-success shadow-sm";
   }
   return "border-border bg-surface-1 text-text-secondary hover:border-border-strong hover:bg-surface-2 hover:text-text-primary";
 }
@@ -357,14 +357,14 @@ function AdminUsersPageContent() {
       <div className="flex flex-wrap items-center gap-1.5 lg:justify-end">
         <Link
           href={`/admin/roles?userId=${row.id}`}
-          className="rounded-pill border border-border bg-surface-1 px-2.5 py-1 text-caption font-medium text-text-secondary transition hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300"
+          className="rounded-pill border border-border bg-surface-1 px-2.5 py-1 text-caption font-medium text-text-secondary transition hover:border-success/40 hover:bg-success/10 hover:text-success"
         >
           {t("adminUsers.linkRoles")}
         </Link>
         {canSuspend ? (
           <Link
             href={`/admin/reports?restrictUserId=${row.id}`}
-            className="rounded-pill border border-border bg-surface-1 px-2.5 py-1 text-caption font-medium text-text-secondary transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-700 dark:hover:text-rose-300"
+            className="rounded-pill border border-border bg-surface-1 px-2.5 py-1 text-caption font-medium text-text-secondary transition hover:border-danger/40 hover:bg-danger/10 hover:text-danger"
           >
             {t("adminUsers.linkRestrict")}
           </Link>
@@ -380,7 +380,7 @@ function AdminUsersPageContent() {
               className={cx(
                 "rounded-pill border px-2.5 py-1 text-caption font-medium transition disabled:opacity-50",
                 menuOpen
-                  ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                  ? "border-success/50 bg-success/15 text-success"
                   : "border-border bg-surface-2 text-text-primary hover:border-border-strong"
               )}
             >
@@ -410,7 +410,7 @@ function AdminUsersPageContent() {
                     type="button"
                     role="menuitem"
                     onClick={() => void handleToggleQcmBlock(row, false)}
-                    className="flex w-full items-center rounded-control px-3 py-2 text-left text-caption font-medium text-emerald-700 transition hover:bg-emerald-500/10 dark:text-emerald-300"
+                    className="flex w-full items-center rounded-control px-3 py-2 text-left text-caption font-medium text-success transition hover:bg-success/10"
                   >
                     {t("adminUsers.actionUnblockQcm")}
                   </button>
@@ -420,7 +420,7 @@ function AdminUsersPageContent() {
                     type="button"
                     role="menuitem"
                     onClick={() => void handleToggleQcmBlock(row, true)}
-                    className="flex w-full items-center rounded-control px-3 py-2 text-left text-caption font-medium text-amber-700 transition hover:bg-amber-500/10 dark:text-amber-300"
+                    className="flex w-full items-center rounded-control px-3 py-2 text-left text-caption font-medium text-warning transition hover:bg-warning/10"
                   >
                     {t("adminUsers.actionBlockQcm")}
                   </button>
@@ -434,7 +434,7 @@ function AdminUsersPageContent() {
                       setSuspendError(null);
                       setSuspendTarget(row);
                     }}
-                    className="flex w-full items-center rounded-control px-3 py-2 text-left text-caption font-medium text-rose-700 transition hover:bg-rose-500/10 dark:text-rose-300"
+                    className="flex w-full items-center rounded-control px-3 py-2 text-left text-caption font-medium text-danger transition hover:bg-danger/10"
                   >
                     {t("adminUsers.actionSuspend")}
                   </button>
@@ -444,7 +444,7 @@ function AdminUsersPageContent() {
                     type="button"
                     role="menuitem"
                     onClick={() => void handleReactivate(row)}
-                    className="flex w-full items-center rounded-control px-3 py-2 text-left text-caption font-medium text-emerald-700 transition hover:bg-emerald-500/10 dark:text-emerald-300"
+                    className="flex w-full items-center rounded-control px-3 py-2 text-left text-caption font-medium text-success transition hover:bg-success/10"
                   >
                     {t("adminUsers.actionReactivate")}
                   </button>
@@ -482,7 +482,7 @@ function AdminUsersPageContent() {
           href={`/admin/roles?userId=${row.id}`}
           className={cx(
             basePill,
-            "border-border bg-surface-1 text-text-secondary hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300"
+            "border-border bg-surface-1 text-text-secondary hover:border-success/40 hover:bg-success/10 hover:text-success"
           )}
         >
           {t("adminUsers.linkRoles")}
@@ -492,7 +492,7 @@ function AdminUsersPageContent() {
             href={`/admin/reports?restrictUserId=${row.id}`}
             className={cx(
               basePill,
-              "border-border bg-surface-1 text-text-secondary hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-700 dark:hover:text-rose-300"
+              "border-border bg-surface-1 text-text-secondary hover:border-danger/40 hover:bg-danger/10 hover:text-danger"
             )}
           >
             {t("adminUsers.linkRestrict")}
@@ -518,7 +518,7 @@ function AdminUsersPageContent() {
             onClick={() => void handleToggleQcmBlock(row, false)}
             className={cx(
               basePill,
-              "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
+              "border-success/40 bg-success/10 text-success hover:bg-success/15"
             )}
           >
             {t("adminUsers.actionUnblockQcm")}
@@ -531,7 +531,7 @@ function AdminUsersPageContent() {
             onClick={() => void handleToggleQcmBlock(row, true)}
             className={cx(
               basePill,
-              "border-amber-500/40 bg-amber-500/10 text-amber-800 hover:bg-amber-500/15 dark:text-amber-300"
+              "border-warning/40 bg-warning/10 text-warning hover:bg-warning/15"
             )}
           >
             {t("adminUsers.actionBlockQcm")}
@@ -547,7 +547,7 @@ function AdminUsersPageContent() {
             }}
             className={cx(
               basePill,
-              "border-rose-500/40 bg-rose-500/10 text-rose-700 hover:bg-rose-500/15 dark:text-rose-300"
+              "border-danger/40 bg-danger/10 text-danger hover:bg-danger/15"
             )}
           >
             {t("adminUsers.actionSuspend")}
@@ -560,7 +560,7 @@ function AdminUsersPageContent() {
             onClick={() => void handleReactivate(row)}
             className={cx(
               basePill,
-              "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
+              "border-success/40 bg-success/10 text-success hover:bg-success/15"
             )}
           >
             {t("adminUsers.actionReactivate")}
@@ -609,10 +609,10 @@ function AdminUsersPageContent() {
       ) : (
         <div className="space-y-section-gap">
           {/* Hero Header Card */}
-          <Card className="rounded-2xl border-border bg-gradient-to-br from-surface-1 via-surface-1 to-emerald-500/[0.06]">
+          <Card className="rounded-2xl border-border bg-gradient-to-br from-surface-1 via-surface-1 to-success/[0.06]">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-start gap-3.5">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-success/30 bg-success/15 text-success">
                   <svg
                     viewBox="0 0 24 24"
                     className="h-6 w-6"
@@ -633,7 +633,7 @@ function AdminUsersPageContent() {
                       {t("adminUsers.title")}
                     </h1>
                     {summary ? (
-                      <span className="rounded-pill border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-caption font-semibold text-emerald-700 tabular-nums dark:text-emerald-300">
+                      <span className="rounded-pill border border-success/30 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success tabular-nums">
                         {summary.totalActive.toLocaleString(localeFor(lang))}
                       </span>
                     ) : null}
@@ -670,7 +670,7 @@ function AdminUsersPageContent() {
               className={cx(
                 "flex flex-col gap-2 rounded-2xl border bg-surface-1 p-4 text-left transition hover:border-border-strong",
                 !suspiciousOnly && statusFilter === "all"
-                  ? "border-emerald-500/50 ring-1 ring-emerald-500/20"
+                  ? "border-success/50 ring-1 ring-success/20"
                   : "border-border"
               )}
             >
@@ -678,7 +678,7 @@ function AdminUsersPageContent() {
                 <span className="text-caption font-medium text-text-secondary">
                   {t("adminUsers.kpiActive")}
                 </span>
-                <span className="flex h-8 w-8 items-center justify-center rounded-control bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                <span className="flex h-8 w-8 items-center justify-center rounded-control bg-success/15 text-success">
                   <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden>
                     <circle cx="10" cy="6.5" r="3" />
                     <path d="M4.5 16.5c.8-2.8 2.8-4.2 5.5-4.2s4.7 1.4 5.5 4.2" strokeLinecap="round" />
@@ -711,7 +711,7 @@ function AdminUsersPageContent() {
               className={cx(
                 "flex flex-col gap-2 rounded-2xl border bg-surface-1 p-4 text-left transition hover:border-border-strong",
                 !suspiciousOnly && statusFilter === "active"
-                  ? "border-emerald-500/50 ring-1 ring-emerald-500/20"
+                  ? "border-success/50 ring-1 ring-success/20"
                   : "border-border"
               )}
             >
@@ -719,7 +719,7 @@ function AdminUsersPageContent() {
                 <span className="text-caption font-medium text-text-secondary">
                   {t("adminUsers.kpiVerified")}
                 </span>
-                <span className="flex h-8 w-8 items-center justify-center rounded-control bg-teal-500/15 text-teal-700 dark:text-teal-300">
+                <span className="flex h-8 w-8 items-center justify-center rounded-control bg-accent-suivi/15 text-accent-soft">
                   <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden>
                     <path d="m4.5 10.5 3.5 3.5 7.5-8" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
@@ -745,7 +745,7 @@ function AdminUsersPageContent() {
               className={cx(
                 "flex flex-col gap-2 rounded-2xl border bg-surface-1 p-4 text-left transition hover:border-border-strong",
                 !suspiciousOnly && statusFilter === "suspended"
-                  ? "border-amber-500/50 ring-1 ring-amber-500/20"
+                  ? "border-warning/50 ring-1 ring-warning/20"
                   : "border-border"
               )}
             >
@@ -753,7 +753,7 @@ function AdminUsersPageContent() {
                 <span className="text-caption font-medium text-text-secondary">
                   {t("adminUsers.kpiSuspended")}
                 </span>
-                <span className="flex h-8 w-8 items-center justify-center rounded-control bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                <span className="flex h-8 w-8 items-center justify-center rounded-control bg-warning/15 text-warning">
                   <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden>
                     <circle cx="10" cy="10" r="6.5" />
                     <path d="m6 6 8 8" strokeLinecap="round" />
@@ -785,7 +785,7 @@ function AdminUsersPageContent() {
               className={cx(
                 "flex flex-col gap-2 rounded-2xl border bg-surface-1 p-4 text-left transition hover:border-border-strong",
                 statusFilter === "qcm_blocked" || suspiciousOnly
-                  ? "border-rose-500/50 ring-1 ring-rose-500/20"
+                  ? "border-danger/50 ring-1 ring-danger/20"
                   : "border-border"
               )}
             >
@@ -793,7 +793,7 @@ function AdminUsersPageContent() {
                 <span className="text-caption font-medium text-text-secondary">
                   {t("adminUsers.kpiSafety")}
                 </span>
-                <span className="flex h-8 w-8 items-center justify-center rounded-control bg-rose-500/15 text-rose-700 dark:text-rose-300">
+                <span className="flex h-8 w-8 items-center justify-center rounded-control bg-danger/15 text-danger">
                   <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden>
                     <path d="M10 3 3.5 16h13L10 3Z" strokeLinejoin="round" />
                     <path d="M10 8v3.5m0 2.3h.01" strokeLinecap="round" />
@@ -806,7 +806,7 @@ function AdminUsersPageContent() {
                 <p
                   className={cx(
                     "font-display text-h2 font-bold tabular-nums",
-                    safetyAlertsTotal > 0 ? "text-rose-600 dark:text-rose-400" : "text-text-primary"
+                    safetyAlertsTotal > 0 ? "text-danger" : "text-text-primary"
                   )}
                 >
                   {safetyAlertsTotal.toLocaleString(localeFor(lang))}
@@ -826,15 +826,15 @@ function AdminUsersPageContent() {
                     setStatusFilter("qcm_blocked");
                     setPage(1);
                   }}
-                  className="flex flex-1 flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-left transition hover:bg-rose-500/15"
+                  className="flex flex-1 flex-wrap items-center justify-between gap-2 rounded-2xl border border-danger/40 bg-danger/10 px-4 py-3 text-left transition hover:bg-danger/15"
                 >
-                  <span className="flex items-center gap-2 text-meta font-medium text-rose-700 dark:text-rose-300">
-                    <span aria-hidden className="h-2 w-2 rounded-full bg-rose-500" />
+                  <span className="flex items-center gap-2 text-meta font-medium text-danger">
+                    <span aria-hidden className="h-2 w-2 rounded-full bg-danger" />
                     {t("adminUsers.qcmBlockedBanner", {
                       count: qcmBlockedCount.toLocaleString(localeFor(lang)),
                     })}
                   </span>
-                  <span className="text-caption font-semibold text-rose-700 underline underline-offset-2 dark:text-rose-300">
+                  <span className="text-caption font-semibold text-danger underline underline-offset-2">
                     {t("adminUsers.qcmBlockedBannerCta")}
                   </span>
                 </button>
@@ -847,15 +847,15 @@ function AdminUsersPageContent() {
                     setSuspiciousOnly(true);
                     setPage(1);
                   }}
-                  className="flex flex-1 flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-left transition hover:bg-rose-500/15"
+                  className="flex flex-1 flex-wrap items-center justify-between gap-2 rounded-2xl border border-danger/40 bg-danger/10 px-4 py-3 text-left transition hover:bg-danger/15"
                 >
-                  <span className="flex items-center gap-2 text-meta font-medium text-rose-700 dark:text-rose-300">
-                    <span aria-hidden className="h-2 w-2 rounded-full bg-rose-500" />
+                  <span className="flex items-center gap-2 text-meta font-medium text-danger">
+                    <span aria-hidden className="h-2 w-2 rounded-full bg-danger" />
                     {t("adminUsers.suspiciousBanner", {
                       count: suspiciousCount.toLocaleString(localeFor(lang)),
                     })}
                   </span>
-                  <span className="text-caption font-semibold text-rose-700 underline underline-offset-2 dark:text-rose-300">
+                  <span className="text-caption font-semibold text-danger underline underline-offset-2">
                     {t("adminUsers.suspiciousBannerCta")}
                   </span>
                 </button>
@@ -887,7 +887,7 @@ function AdminUsersPageContent() {
                   setManualSearch(e.target.value);
                   setPage(1);
                 }}
-                className="w-full rounded-control border border-border bg-surface-1 py-2.5 pl-10 pr-3.5 text-base text-text-primary placeholder:text-text-tertiary transition focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 sm:text-body"
+                className="w-full rounded-control border border-border bg-surface-1 py-2.5 pl-10 pr-3.5 text-base text-text-primary placeholder:text-text-tertiary transition focus:border-success focus:outline-none focus:ring-2 focus:ring-success/20 sm:text-body"
               />
             </div>
 
@@ -977,7 +977,7 @@ function AdminUsersPageContent() {
                       setPage(1);
                       router.replace("/admin/users");
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-pill border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-caption font-semibold text-emerald-800 transition hover:bg-emerald-500/20 dark:text-emerald-200"
+                    className="inline-flex items-center gap-1.5 rounded-pill border border-success/40 bg-success/15 px-3 py-1 text-caption font-semibold text-success transition hover:bg-success/20"
                     title={t("adminUsers.filteredByUserId")}
                   >
                     {t("adminUsers.clearUserFilter")}
@@ -1088,8 +1088,8 @@ function AdminUsersPageContent() {
                                       className={cx(
                                         "rounded-pill border px-2 py-0.5 text-[11px] font-medium",
                                         row.emailVerifiedAt
-                                          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                          : "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                                          ? "border-success/40 bg-success/15 text-success"
+                                          : "border-warning/40 bg-warning/15 text-warning"
                                       )}
                                     >
                                       {row.emailVerifiedAt
@@ -1107,7 +1107,7 @@ function AdminUsersPageContent() {
                                   >
                                     <span>{row.phone}</span>
                                     {isCopied ? (
-                                      <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
+                                      <span className="text-[11px] font-semibold text-success">
                                         {t("adminUsers.copiedShort")}
                                       </span>
                                     ) : null}
@@ -1126,7 +1126,7 @@ function AdminUsersPageContent() {
                                     {statusLabel(row.status)}
                                   </span>
                                   {row.status === "suspended" && row.suspendedUntil ? (
-                                    <span className="text-[11px] text-amber-700 tabular-nums dark:text-amber-300">
+                                    <span className="text-[11px] text-warning tabular-nums">
                                       {t("adminUsers.suspendedUntil", {
                                         date: formatShortDate(row.suspendedUntil, lang),
                                       })}
@@ -1135,7 +1135,7 @@ function AdminUsersPageContent() {
                                   {row.qcmBlockedAt ? (
                                     <span
                                       title={row.qcmBlockedReason ?? t("adminUsers.qcmBlockedBadge")}
-                                      className="rounded-pill border border-rose-500/50 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300"
+                                      className="rounded-pill border border-danger/50 bg-danger/15 px-2 py-0.5 text-[11px] font-semibold text-danger"
                                     >
                                       {t("adminUsers.qcmBlockedBadge")}
                                     </span>
@@ -1159,7 +1159,7 @@ function AdminUsersPageContent() {
                                   className={cx(
                                     "inline-block rounded-pill border px-2.5 py-0.5 text-caption font-medium",
                                     row.plan
-                                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                      ? "border-success/40 bg-success/15 text-success"
                                       : "border-border bg-surface-2 text-text-secondary"
                                   )}
                                 >
@@ -1173,14 +1173,14 @@ function AdminUsersPageContent() {
                                     className={cx(
                                       "font-semibold",
                                       row.isSuspicious
-                                        ? "text-rose-600 dark:text-rose-400"
+                                        ? "text-danger"
                                         : "text-text-primary"
                                     )}
                                   >
                                     {row.sessionsLast24h.toLocaleString(localeFor(lang))}
                                   </span>
                                   {row.isSuspicious ? (
-                                    <span className="rounded-pill border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                                    <span className="rounded-pill border border-danger/40 bg-danger/15 px-2 py-0.5 text-[11px] font-semibold text-danger">
                                       {t("adminUsers.suspiciousBadge")}
                                     </span>
                                   ) : null}
@@ -1267,7 +1267,7 @@ function AdminUsersPageContent() {
                               {statusLabel(row.status)}
                             </span>
                             {row.status === "suspended" && row.suspendedUntil ? (
-                              <span className="text-[11px] text-amber-700 tabular-nums dark:text-amber-300">
+                              <span className="text-[11px] text-warning tabular-nums">
                                 {t("adminUsers.suspendedUntil", {
                                   date: formatShortDate(row.suspendedUntil, lang),
                                 })}
@@ -1284,8 +1284,8 @@ function AdminUsersPageContent() {
                                 className={cx(
                                   "rounded-pill border px-2 py-0.5 text-[11px] font-medium",
                                   row.emailVerifiedAt
-                                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                    : "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                                    ? "border-success/40 bg-success/15 text-success"
+                                    : "border-warning/40 bg-warning/15 text-warning"
                                 )}
                               >
                                 {row.emailVerifiedAt
@@ -1304,7 +1304,7 @@ function AdminUsersPageContent() {
                             >
                               <span>{row.phone}</span>
                               {isCopied ? (
-                                <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
+                                <span className="text-[11px] font-semibold text-success">
                                   {t("adminUsers.copiedShort")}
                                 </span>
                               ) : null}
@@ -1328,7 +1328,7 @@ function AdminUsersPageContent() {
                             className={cx(
                               "rounded-pill border px-2 py-0.5 text-[11px] font-medium",
                               row.plan
-                                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                ? "border-success/40 bg-success/15 text-success"
                                 : "border-border bg-surface-2 text-text-secondary"
                             )}
                           >
@@ -1343,7 +1343,7 @@ function AdminUsersPageContent() {
                           {row.qcmBlockedAt ? (
                             <span
                               title={row.qcmBlockedReason ?? t("adminUsers.qcmBlockedBadge")}
-                              className="rounded-pill border border-rose-500/50 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300"
+                              className="rounded-pill border border-danger/50 bg-danger/15 px-2 py-0.5 text-[11px] font-semibold text-danger"
                             >
                               {t("adminUsers.qcmBlockedBadge")}
                             </span>

@@ -413,8 +413,8 @@ export default function PackCheckoutClient({
         title={packTitle}
         loadingLabel={t("common.loading")}
       >
-        <Card className="mt-section-gap flex flex-col gap-4 border-emerald-500/45 bg-emerald-500/[0.08]">
-          <span className="w-fit rounded-pill border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-caption font-bold text-emerald-700 dark:text-emerald-300">
+        <Card className="mt-section-gap flex flex-col gap-4 border-success/45 bg-success/[0.08]">
+          <span className="w-fit rounded-pill border border-success/40 bg-success/15 px-3 py-1 text-caption font-bold text-success">
             {t("freeMode.badge")}
           </span>
           <h2 className="font-display text-h2 font-bold text-text-primary">

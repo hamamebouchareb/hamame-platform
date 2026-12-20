@@ -1092,36 +1092,44 @@ export default function SettingsPage() {
                       >
                         {/* Miniature visual preview */}
                         {option.id === "light" ? (
-                          <div className="flex h-16 w-full flex-col justify-between rounded-control border border-slate-200 bg-slate-50 p-2" aria-hidden>
+                          <div
+                            data-theme="light"
+                            className="flex h-16 w-full flex-col justify-between rounded-control border border-border bg-background p-2"
+                            aria-hidden
+                          >
                             <div className="flex items-center gap-1.5">
-                              <span className="h-2 w-2 rounded-full bg-blue-600" />
-                              <span className="h-1.5 w-10 rounded bg-slate-300" />
+                              <span className="h-2 w-2 rounded-full bg-accent-primary" />
+                              <span className="h-1.5 w-10 rounded bg-border-strong" />
                             </div>
                             <div className="space-y-1">
-                              <span className="block h-1.5 w-full rounded bg-slate-200" />
-                              <span className="block h-1.5 w-2/3 rounded bg-blue-500/70" />
+                              <span className="block h-1.5 w-full rounded bg-surface-3" />
+                              <span className="block h-1.5 w-2/3 rounded bg-accent-primary/70" />
                             </div>
                           </div>
                         ) : option.id === "dark" ? (
-                          <div className="flex h-16 w-full flex-col justify-between rounded-control border border-slate-700 bg-slate-950 p-2" aria-hidden>
+                          <div
+                            data-theme="dark"
+                            className="flex h-16 w-full flex-col justify-between rounded-control border border-border bg-background p-2"
+                            aria-hidden
+                          >
                             <div className="flex items-center gap-1.5">
-                              <span className="h-2 w-2 rounded-full bg-violet-500" />
-                              <span className="h-1.5 w-10 rounded bg-slate-700" />
+                              <span className="h-2 w-2 rounded-full bg-accent-secondary" />
+                              <span className="h-1.5 w-10 rounded bg-border-strong" />
                             </div>
                             <div className="space-y-1">
-                              <span className="block h-1.5 w-full rounded bg-slate-800" />
-                              <span className="block h-1.5 w-2/3 rounded bg-blue-500/80" />
+                              <span className="block h-1.5 w-full rounded bg-surface-2" />
+                              <span className="block h-1.5 w-2/3 rounded bg-accent-primary/80" />
                             </div>
                           </div>
                         ) : (
                           <div className="grid h-16 w-full grid-cols-2 overflow-hidden rounded-control border border-border" aria-hidden>
-                            <div className="flex flex-col justify-between bg-slate-50 p-2">
-                              <span className="h-2 w-2 rounded-full bg-blue-600" />
-                              <span className="h-1.5 w-full rounded bg-slate-300" />
+                            <div data-theme="light" className="flex flex-col justify-between bg-background p-2">
+                              <span className="h-2 w-2 rounded-full bg-accent-primary" />
+                              <span className="h-1.5 w-full rounded bg-border-strong" />
                             </div>
-                            <div className="flex flex-col justify-between bg-slate-950 p-2">
-                              <span className="h-2 w-2 rounded-full bg-violet-500" />
-                              <span className="h-1.5 w-full rounded bg-slate-700" />
+                            <div data-theme="dark" className="flex flex-col justify-between bg-background p-2">
+                              <span className="h-2 w-2 rounded-full bg-accent-secondary" />
+                              <span className="h-1.5 w-full rounded bg-border-strong" />
                             </div>
                           </div>
                         )}

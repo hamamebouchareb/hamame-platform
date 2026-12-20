@@ -161,7 +161,7 @@ function formatDate(iso: string, lang: UiLanguage): string {
   return new Date(iso).toLocaleString(localeFor(lang), {
     dateStyle: "medium",
     timeStyle: "short",
-    hour12: lang === "fr" ? false : undefined,
+    hour12: lang === "en",
   });
 }
 
@@ -767,7 +767,7 @@ export default function DashboardPage() {
                         date: new Date(credits.data.resetAt).toLocaleString(localeFor(lang), {
                           dateStyle: "short",
                           timeStyle: "short",
-                          hour12: lang === "fr" ? false : undefined,
+                          hour12: lang === "en",
                         }),
                       })}
                     </p>
@@ -824,7 +824,7 @@ export default function DashboardPage() {
                         date: new Date(credits.data.resetAt).toLocaleString(localeFor(lang), {
                           timeStyle: "short",
                           dateStyle: "short",
-                          hour12: lang === "fr" ? false : undefined,
+                          hour12: lang === "en",
                         }),
                       })}
                     </p>

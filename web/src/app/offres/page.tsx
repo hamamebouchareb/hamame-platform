@@ -284,9 +284,9 @@ function OffersPageContent() {
         <>
           {/* Live Free-Mode Banner (when ALL visible packs are free) */}
           {allPacksFree ? (
-            <Card className="flex flex-wrap items-center justify-between gap-3 border-emerald-500/45 bg-emerald-500/[0.08]">
+            <Card className="flex flex-wrap items-center justify-between gap-3 border-success/45 bg-success/[0.08]">
               <div className="min-w-0 flex-1">
-                <span className="inline-flex items-center rounded-pill border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-caption font-bold text-emerald-700 dark:text-emerald-300">
+                <span className="inline-flex items-center rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-bold text-success">
                   {t("freeMode.badge")}
                 </span>
                 <p className="mt-1.5 font-display text-body font-bold text-text-primary">
@@ -603,17 +603,17 @@ function OffersPageContent() {
                         <Card className="flex flex-col gap-2.5">
                           <div className="flex items-center justify-between gap-2">
                             <h3 className="font-display text-h3 font-bold text-text-primary">{t("offers.free")}</h3>
-                            <span className="rounded-pill border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-0.5 text-caption font-bold text-emerald-600 dark:text-emerald-400">
+                            <span className="rounded-pill border border-success/40 bg-success/12 px-2.5 py-0.5 text-caption font-bold text-success">
                               0 DA
                             </span>
                           </div>
                           <ul className="flex flex-col gap-1.5 text-meta text-text-secondary">
                             <li className="flex items-start gap-2">
-                              <Icon name="check" size={16} className="mt-0.5 shrink-0 text-emerald-500" />
+                              <Icon name="check" size={16} className="mt-0.5 shrink-0 text-success" />
                               <span>{t("offers.freeQuestions")}</span>
                             </li>
                             <li className="flex items-start gap-2">
-                              <Icon name="check" size={16} className="mt-0.5 shrink-0 text-emerald-500" />
+                              <Icon name="check" size={16} className="mt-0.5 shrink-0 text-success" />
                               <span>{t("offers.aiPerDay", { n: freeAi })}</span>
                             </li>
                           </ul>
@@ -701,8 +701,8 @@ function OffersPageContent() {
       {tab === "mine" && isAuthed ? (
         <div className="flex flex-col gap-section-gap">
           {allPacksFree ? (
-            <Card className="border-emerald-500/45 bg-emerald-500/[0.08]">
-              <span className="inline-flex rounded-pill border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-caption font-bold text-emerald-700 dark:text-emerald-300">
+            <Card className="border-success/45 bg-success/[0.08]">
+              <span className="inline-flex rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-bold text-success">
                 {t("freeMode.badge")}
               </span>
               <p className="mt-2 font-display text-h3 font-bold text-text-primary">

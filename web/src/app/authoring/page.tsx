@@ -166,11 +166,11 @@ function extractPlainText(richtext: unknown): string {
 function statusBadgeStyle(status: string): string {
   switch (status) {
     case "approved":
-      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
+      return "border-success/30 bg-success/10 text-success";
     case "pending_review":
-      return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
+      return "border-warning/30 bg-warning/10 text-warning";
     case "rejected":
-      return "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300";
+      return "border-danger/30 bg-danger/10 text-danger";
     default:
       return "border-border bg-surface-2 text-text-secondary";
   }
@@ -264,7 +264,7 @@ function CurriculumUnitPicker({
     <div className="rounded-2xl border border-border bg-surface-2/60 p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+          <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-success/15 text-success">
             <svg viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
               <path d="M3 6.5L10 3l7 3.5-7 3.5-7-3.5z" strokeLinejoin="round" />
               <path d="M5 10.5V14c0 1.2 2.2 2.5 5 2.5s5-1.3 5-2.5v-3.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -274,12 +274,12 @@ function CurriculumUnitPicker({
         </div>
 
         {showKeepUnit && onKeepUnitChange && (
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-caption font-medium text-text-secondary transition hover:border-emerald-500/40">
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-caption font-medium text-text-secondary transition hover:border-success/40">
             <input
               type="checkbox"
               checked={Boolean(keepUnit)}
               onChange={(e) => onKeepUnitChange(e.target.checked)}
-              className="h-3.5 w-3.5 rounded accent-emerald-600"
+              className="h-3.5 w-3.5 rounded accent-success"
             />
             <span>{t("authoring.keepUnit")}</span>
           </label>
@@ -623,8 +623,8 @@ function QuestionStudio({
       {/* LEFT — 7 COLS EDITOR */}
       <div className="flex min-w-0 flex-col gap-5 lg:col-span-7">
         {isEditing && editingQuestion?.reviewComment && (
-          <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4">
-            <p className="text-caption font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+          <div className="rounded-2xl border border-warning/40 bg-warning/10 p-4">
+            <p className="text-caption font-semibold uppercase tracking-wide text-warning">
               {t("authoring.reviewerFeedback")}
             </p>
             <p className="mt-1 text-body text-text-primary">{editingQuestion.reviewComment}</p>
@@ -655,7 +655,7 @@ function QuestionStudio({
                     className={cx(
                       "rounded-lg px-3 py-2 text-meta font-semibold transition",
                       active
-                        ? "bg-emerald-600 text-white shadow-sm"
+                        ? "bg-success text-white shadow-sm"
                         : "text-text-secondary hover:bg-surface hover:text-text-primary"
                     )}
                   >
@@ -696,8 +696,8 @@ function QuestionStudio({
                   className={cx(
                     "rounded-full border px-2.5 py-0.5 text-caption font-semibold",
                     (type === "QCM" && correctCount >= 1) || (type === "QCS" && correctCount === 1)
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                      : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                      ? "border-success/30 bg-success/10 text-success"
+                      : "border-warning/30 bg-warning/10 text-warning"
                   )}
                 >
                   {type === "QCS"
@@ -715,7 +715,7 @@ function QuestionStudio({
                       className={cx(
                         "flex min-w-0 items-center gap-2.5 rounded-xl border p-2 transition",
                         row.isCorrect
-                          ? "border-emerald-500/60 bg-emerald-500/[0.06]"
+                          ? "border-success/60 bg-success/[0.06]"
                           : "border-border bg-surface-2/40 hover:border-border-strong"
                       )}
                     >
@@ -727,8 +727,8 @@ function QuestionStudio({
                         className={cx(
                           "flex h-9 w-9 shrink-0 items-center justify-center rounded-full border text-meta font-bold transition",
                           row.isCorrect
-                            ? "border-emerald-600 bg-emerald-600 text-white shadow-sm"
-                            : "border-border bg-surface text-text-secondary hover:border-emerald-500/60 hover:text-emerald-600"
+                            ? "border-success bg-success text-white shadow-sm"
+                            : "border-border bg-surface text-text-secondary hover:border-success/60 hover:text-success"
                         )}
                       >
                         {row.isCorrect ? (
@@ -754,7 +754,7 @@ function QuestionStudio({
                           type="button"
                           onClick={() => removeOption(index)}
                           aria-label={t("authoring.remove")}
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-tertiary transition hover:bg-rose-500/10 hover:text-rose-600"
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-tertiary transition hover:bg-danger/10 hover:text-danger"
                         >
                           <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
                             <path d="M6 6l8 8M14 6l-8 8" strokeLinecap="round" />
@@ -922,7 +922,7 @@ function QuestionStudio({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => submitQuestion("publish")}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-5 py-2.5 text-meta font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-success px-5 py-2.5 text-meta font-semibold text-white shadow-sm transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
                       <path d="M5 10.5l3.5 3.5L15 6.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -945,7 +945,7 @@ function QuestionStudio({
           className="mb-3 flex w-full items-center justify-between gap-2 rounded-2xl border border-border bg-surface px-4 py-3 text-meta font-semibold text-text-primary shadow-sm transition hover:border-border-strong lg:hidden"
         >
           <span className="inline-flex items-center gap-2">
-            <svg viewBox="0 0 20 20" className="h-4 w-4 text-emerald-600 dark:text-emerald-400" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+            <svg viewBox="0 0 20 20" className="h-4 w-4 text-success" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
               <path d="M2.5 10s2.8-5 7.5-5 7.5 5 7.5 5-2.8 5-7.5 5-7.5-5-7.5-5z" strokeLinejoin="round" />
               <circle cx="10" cy="10" r="2.2" />
             </svg>
@@ -966,12 +966,12 @@ function QuestionStudio({
         <div className={cx("overflow-hidden rounded-2xl border border-border bg-surface shadow-sm", !showMobilePreview && "hidden lg:block")}>
           <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2/70 px-4 py-3">
             <div className="flex min-w-0 items-center gap-2">
-              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+              <span className="h-2 w-2 shrink-0 rounded-full bg-success" />
               <p className="truncate text-caption font-semibold uppercase tracking-wide text-text-secondary">
                 {t("authoring.previewTitle")}
               </p>
             </div>
-            <span className="shrink-0 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-caption font-semibold text-emerald-700 dark:text-emerald-300">
+            <span className="shrink-0 rounded-full border border-success/30 bg-success/10 px-2.5 py-0.5 text-caption font-semibold text-success">
               {type}
             </span>
           </div>
@@ -990,7 +990,7 @@ function QuestionStudio({
                 </span>
               )}
               {(examYear || sittingLabel) && (
-                <span className="rounded-full border border-teal-500/30 bg-teal-500/10 px-2.5 py-0.5 text-caption font-medium text-teal-700 dark:text-teal-300">
+                <span className="rounded-full border border-accent-suivi/30 bg-accent-suivi/10 px-2.5 py-0.5 text-caption font-medium text-accent-soft">
                   {[examYear, sittingLabel].filter(Boolean).join(" · ")}
                 </span>
               )}
@@ -1023,7 +1023,7 @@ function QuestionStudio({
                       className={cx(
                         "flex items-start gap-2.5 rounded-xl border px-3 py-2.5 text-meta transition",
                         opt.isCorrect
-                          ? "border-emerald-500/50 bg-emerald-500/10 text-text-primary"
+                          ? "border-success/50 bg-success/10 text-text-primary"
                           : "border-border bg-surface-2/40 text-text-secondary"
                       )}
                     >
@@ -1031,7 +1031,7 @@ function QuestionStudio({
                         className={cx(
                           "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-caption font-bold",
                           opt.isCorrect
-                            ? "bg-emerald-600 text-white"
+                            ? "bg-success text-white"
                             : "border border-border bg-surface text-text-tertiary"
                         )}
                       >
@@ -1051,8 +1051,8 @@ function QuestionStudio({
             )}
 
             {/* Live Explanation */}
-            <div className="mt-5 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.05] p-3.5">
-              <p className="text-caption font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+            <div className="mt-5 rounded-xl border border-success/25 bg-success/[0.05] p-3.5">
+              <p className="text-caption font-semibold uppercase tracking-wide text-success">
                 {t("authoring.explanation")}
               </p>
               {explanation.trim() ? (
@@ -1178,7 +1178,7 @@ function DraftsTrackingTab({
                 className={cx(
                   "rounded-full border px-3.5 py-1.5 text-caption font-semibold transition",
                   statusFilter === pill.id
-                    ? "border-emerald-600 bg-emerald-600 text-white"
+                    ? "border-success bg-success text-white"
                     : "border-border bg-surface-2 text-text-secondary hover:border-border-strong hover:text-text-primary"
                 )}
               >
@@ -1286,8 +1286,8 @@ function DraftsTrackingTab({
                 </div>
 
                 {item.reviewComment && (
-                  <div className="mt-3 rounded-xl border border-rose-500/35 bg-rose-500/[0.08] px-3.5 py-2.5">
-                    <p className="text-caption font-semibold uppercase tracking-wide text-rose-700 dark:text-rose-300">
+                  <div className="mt-3 rounded-xl border border-danger/35 bg-danger/[0.08] px-3.5 py-2.5">
+                    <p className="text-caption font-semibold uppercase tracking-wide text-danger">
                       {t("authoring.reviewerFeedback")}
                     </p>
                     <p className="mt-0.5 text-meta text-text-primary">{item.reviewComment}</p>
@@ -1435,8 +1435,8 @@ function LessonStudio({
   return (
     <div className="flex flex-col gap-5">
       {isEditing && editingLesson?.version.reviewComment && (
-        <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4">
-          <p className="text-caption font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+        <div className="rounded-2xl border border-warning/40 bg-warning/10 p-4">
+          <p className="text-caption font-semibold uppercase tracking-wide text-warning">
             {t("authoring.reviewerFeedback")}
           </p>
           <p className="mt-1 text-body text-text-primary">{editingLesson.version.reviewComment}</p>
@@ -1542,7 +1542,7 @@ function LessonStudio({
                   type="button"
                   disabled={busyAction !== null}
                   onClick={() => submitLesson("publish")}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-5 py-2.5 text-meta font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-success px-5 py-2.5 text-meta font-semibold text-white shadow-sm transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
                     <path d="M5 10.5l3.5 3.5L15 6.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -1781,21 +1781,21 @@ export default function AuthoringPage() {
           label: t("authoring.statPending"),
           q: stats.questions.pending_review,
           l: stats.lessons.pending_review,
-          tone: "text-amber-600 dark:text-amber-400",
+          tone: "text-warning",
         },
         {
           key: "approved" as const,
           label: t("authoring.statApproved"),
           q: stats.questions.approved,
           l: stats.lessons.approved,
-          tone: "text-emerald-600 dark:text-emerald-400",
+          tone: "text-success",
         },
         {
           key: "rejected" as const,
           label: t("authoring.statRejected"),
           q: stats.questions.rejected,
           l: stats.lessons.rejected,
-          tone: "text-rose-600 dark:text-rose-400",
+          tone: "text-danger",
         },
       ]
     : null;
@@ -1809,10 +1809,10 @@ export default function AuthoringPage() {
       loadingLabel={t("billing.loading")}
     >
       {/* 1. Studio Hero Header & Live Stats Ribbon */}
-      <section className="rounded-2xl border border-border bg-gradient-to-br from-emerald-500/[0.09] via-teal-500/[0.04] to-transparent p-5 shadow-sm sm:p-6">
+      <section className="rounded-2xl border border-border bg-gradient-to-br from-success/[0.09] via-accent-suivi/[0.04] to-transparent p-5 shadow-sm sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3.5">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-emerald-500/25 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-success/25 bg-success/15 text-success">
               <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden>
                 <path d="M12 20h9" strokeLinecap="round" />
                 <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" strokeLinecap="round" strokeLinejoin="round" />
@@ -1887,7 +1887,7 @@ export default function AuthoringPage() {
           >
             <span>{t("authoring.tabMyDrafts")}</span>
             {submittableCount > 0 && (
-              <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-caption font-bold text-white">
+              <span className="rounded-full bg-success px-2 py-0.5 text-caption font-bold text-white">
                 {submittableCount}
               </span>
             )}
@@ -1927,7 +1927,7 @@ export default function AuthoringPage() {
           <button
             type="button"
             onClick={() => setEditingQuestion(null)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/10 px-3.5 py-1.5 text-caption font-semibold text-rose-700 transition hover:bg-rose-500/20 dark:text-rose-300"
+            className="inline-flex items-center gap-1.5 rounded-full border border-danger/35 bg-danger/10 px-3.5 py-1.5 text-caption font-semibold text-danger transition hover:bg-danger/20"
           >
             × {t("authoring.cancelEdit")}
           </button>
@@ -1936,7 +1936,7 @@ export default function AuthoringPage() {
           <button
             type="button"
             onClick={() => setEditingLesson(null)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/10 px-3.5 py-1.5 text-caption font-semibold text-rose-700 transition hover:bg-rose-500/20 dark:text-rose-300"
+            className="inline-flex items-center gap-1.5 rounded-full border border-danger/35 bg-danger/10 px-3.5 py-1.5 text-caption font-semibold text-danger transition hover:bg-danger/20"
           >
             × {t("authoring.cancelEdit")}
           </button>

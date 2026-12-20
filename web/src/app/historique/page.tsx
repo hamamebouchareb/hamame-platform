@@ -65,19 +65,19 @@ function scoreToneClass(pct: number | null): { text: string; badge: string } {
   }
   if (pct >= 80) {
     return {
-      text: "text-emerald-600 dark:text-emerald-400",
-      badge: "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+      text: "text-success",
+      badge: "border-success/35 bg-success/12 text-success",
     };
   }
   if (pct >= 50) {
     return {
-      text: "text-amber-600 dark:text-amber-400",
-      badge: "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300",
+      text: "text-warning",
+      badge: "border-warning/35 bg-warning/12 text-warning",
     };
   }
   return {
-    text: "text-rose-600 dark:text-rose-400",
-    badge: "border-rose-500/35 bg-rose-500/12 text-rose-700 dark:text-rose-300",
+    text: "text-danger",
+    badge: "border-danger/35 bg-danger/12 text-danger",
   };
 }
 
@@ -181,9 +181,9 @@ function ScoreSparklineCard({
           className={cx(
             "inline-flex items-center rounded-pill border px-2.5 py-0.5 text-caption font-bold tabular-nums",
             delta > 0
-              ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+              ? "border-success/35 bg-success/12 text-success"
               : delta < 0
-                ? "border-rose-500/35 bg-rose-500/12 text-rose-700 dark:text-rose-300"
+                ? "border-danger/35 bg-danger/12 text-danger"
                 : "border-border bg-surface-2 text-text-secondary"
           )}
         >
@@ -797,13 +797,13 @@ export default function HistoryPage() {
                               </span>
 
                               {completed ? (
-                                <span className="inline-flex items-center gap-1 rounded-pill border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                <span className="inline-flex items-center gap-1 rounded-pill border border-success/35 bg-success/10 px-2 py-0.5 text-[11px] font-semibold text-success">
                                   {t("history.done")}
                                 </span>
                               ) : (
-                                <span className="inline-flex items-center gap-1.5 rounded-pill border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                                <span className="inline-flex items-center gap-1.5 rounded-pill border border-warning/40 bg-warning/12 px-2 py-0.5 text-[11px] font-semibold text-warning">
                                   <span
-                                    className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500"
+                                    className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-warning"
                                     aria-hidden
                                   />
                                   {t("dashboard.inProgress")}

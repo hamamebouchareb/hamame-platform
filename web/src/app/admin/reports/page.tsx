@@ -98,28 +98,28 @@ function getInitials(name: string | null, email: string | null): string {
 
 function severityAccentBorder(severity: string): string {
   if (severity === "critical" || severity === "high") {
-    return "border-l-4 border-l-rose-500";
+    return "border-l-4 border-l-danger";
   }
   if (severity === "normal") {
-    return "border-l-4 border-l-amber-500";
+    return "border-l-4 border-l-warning";
   }
-  return "border-l-4 border-l-slate-400 dark:border-l-slate-500";
+  return "border-l-4 border-l-border-strong";
 }
 
 function severityBadgeClass(severity: string): string {
   if (severity === "critical" || severity === "high") {
-    return "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300";
+    return "border-danger/40 bg-danger/15 text-danger";
   }
   if (severity === "normal") {
-    return "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300";
+    return "border-warning/40 bg-warning/15 text-warning";
   }
   return "border-border bg-surface-2 text-text-secondary";
 }
 
 function statusBadgeClass(status: string): string {
-  if (status === "active") return "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
-  if (status === "suspended") return "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300";
-  return "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300";
+  if (status === "active") return "border-success/40 bg-success/15 text-success";
+  if (status === "suspended") return "border-warning/40 bg-warning/15 text-warning";
+  return "border-danger/40 bg-danger/15 text-danger";
 }
 
 function AdminReportsPageContent() {
@@ -345,10 +345,10 @@ function AdminReportsPageContent() {
       ) : (
         <div className="space-y-section-gap">
           {/* Hero Header Card + Segmented Status Tabs */}
-          <Card className="rounded-2xl border-border bg-gradient-to-br from-surface-1 via-surface-1 to-emerald-500/[0.06] space-y-5">
+          <Card className="rounded-2xl border-border bg-gradient-to-br from-surface-1 via-surface-1 to-success/[0.06] space-y-5">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-start gap-3.5">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-success/30 bg-success/15 text-success">
                   <svg
                     viewBox="0 0 24 24"
                     className="h-6 w-6"
@@ -370,7 +370,7 @@ function AdminReportsPageContent() {
                       {t("admin.reportsStudioTitle")}
                     </h1>
                     {counts && counts.highSeverityOpen > 0 ? (
-                      <span className="rounded-pill border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-caption font-semibold text-rose-700 tabular-nums dark:text-rose-300">
+                      <span className="rounded-pill border border-danger/40 bg-danger/15 px-2.5 py-0.5 text-caption font-semibold text-danger tabular-nums">
                         {t("admin.reportsHighAlertBadge", {
                           count: String(counts.highSeverityOpen),
                         })}
@@ -417,7 +417,7 @@ function AdminReportsPageContent() {
                       className={cx(
                         "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill px-3.5 py-1.5 text-caption font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                         active
-                          ? "bg-emerald-500/15 text-emerald-800 shadow-sm ring-1 ring-emerald-500/40 dark:text-emerald-200"
+                          ? "bg-success/15 text-success shadow-sm ring-1 ring-success/40"
                           : "text-text-secondary hover:text-text-primary"
                       )}
                     >
@@ -426,7 +426,7 @@ function AdminReportsPageContent() {
                         <span className="tabular-nums opacity-75">({tab.count})</span>
                       ) : null}
                       {tab.highAlert && tab.highAlert > 0 ? (
-                        <span className="rounded-pill bg-rose-500 px-1.5 py-0.5 text-[11px] font-bold text-white tabular-nums">
+                        <span className="rounded-pill bg-danger px-1.5 py-0.5 text-[11px] font-bold text-white tabular-nums">
                           {tab.highAlert}
                         </span>
                       ) : null}
@@ -588,7 +588,7 @@ function AdminReportsPageContent() {
                                 size="sm"
                                 variant="outline"
                                 onClick={() => prefillRestrictUser(item.targetUserId!)}
-                                className="border-rose-500/40 text-rose-700 hover:bg-rose-500/10 dark:text-rose-300"
+                                className="border-danger/40 text-danger hover:bg-danger/10"
                               >
                                 {t("admin.reportsRestrictGo")}
                               </Button>
@@ -629,7 +629,7 @@ function AdminReportsPageContent() {
                 className="rounded-2xl space-y-4"
               >
                 <div className="flex items-start gap-3">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-control border border-rose-500/30 bg-rose-500/15 text-rose-700 dark:text-rose-300">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-control border border-danger/30 bg-danger/15 text-danger">
                     <svg
                       viewBox="0 0 20 20"
                       className="h-5 w-5"
@@ -656,11 +656,11 @@ function AdminReportsPageContent() {
                 {pickerLookupRes.isLoading && !selectedTarget ? (
                   <LoadingSkeleton className="h-16 w-full rounded-control" />
                 ) : selectedTarget ? (
-                  <div className="flex items-center justify-between gap-3 rounded-control border border-emerald-500/40 bg-emerald-500/[0.08] p-3.5">
+                  <div className="flex items-center justify-between gap-3 rounded-control border border-success/40 bg-success/[0.08] p-3.5">
                     <div className="flex min-w-0 items-center gap-3">
                       <div
                         aria-hidden
-                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-rose-500/25 to-amber-500/20 text-caption font-bold text-rose-800 ring-1 ring-rose-500/35 dark:text-rose-200"
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-danger/25 to-warning/20 text-caption font-bold text-danger ring-1 ring-danger/35"
                       >
                         {getInitials(
                           selectedTarget.fullName || selectedTarget.name,
@@ -718,7 +718,7 @@ function AdminReportsPageContent() {
                         onChange={(e) => setPickerQuery(e.target.value)}
                         placeholder={t("adminUsers.searchPh")}
                         aria-label={t("admin.reportsPickUser")}
-                        className="w-full rounded-control border border-border bg-surface-1 py-2.5 pl-10 pr-3.5 text-base text-text-primary placeholder:text-text-tertiary transition focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 sm:text-body"
+                        className="w-full rounded-control border border-border bg-surface-1 py-2.5 pl-10 pr-3.5 text-base text-text-primary placeholder:text-text-tertiary transition focus:border-success focus:outline-none focus:ring-2 focus:ring-success/20 sm:text-body"
                       />
                     </div>
 
@@ -788,7 +788,7 @@ function AdminReportsPageContent() {
                           className={cx(
                             "rounded-pill border px-3 py-1.5 text-caption font-semibold transition",
                             active
-                              ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                              ? "border-success/50 bg-success/15 text-success"
                               : "border-border bg-surface-2 text-text-secondary hover:border-border-strong hover:text-text-primary"
                           )}
                         >
@@ -816,7 +816,7 @@ function AdminReportsPageContent() {
                   onChange={(e) => setRestrictReason(e.target.value)}
                 />
 
-                <p className="rounded-control border border-rose-500/25 bg-rose-500/[0.06] px-3 py-2 text-caption text-rose-700 dark:text-rose-300">
+                <p className="rounded-control border border-danger/25 bg-danger/[0.06] px-3 py-2 text-caption text-danger">
                   {t("admin.reportsRestrictWarning")}
                 </p>
 
@@ -827,7 +827,7 @@ function AdminReportsPageContent() {
                     setConfirmRestrict(true);
                   }}
                   disabled={working || !effectiveRestrictUserId || !restrictReason.trim()}
-                  className="inline-flex min-h-touch-target w-full items-center justify-center rounded-pill bg-rose-600 px-4 py-2.5 text-body font-semibold text-white transition hover:bg-rose-700 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-50"
+                  className="inline-flex min-h-touch-target w-full items-center justify-center rounded-pill bg-danger px-4 py-2.5 text-body font-semibold text-white transition hover:brightness-110 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-50"
                 >
                   {t("admin.reportsRestrictAccountBtn")}
                 </button>
