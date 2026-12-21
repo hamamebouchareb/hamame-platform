@@ -84,6 +84,14 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
+    "impeccable": {
+      "commit": "509ebf43a9540fce3ce67f904ce05768db76649d",
+      "computedHash": "b8aa2b17eacffd2d44122e1fe104c456d1998e3a8272a8ad33329980e9b2113a",
+      "installMode": "copy",
+      "skillPath": ".agents/skills/impeccable/SKILL.md",
+      "source": "pbakaus/impeccable",
+      "sourceType": "github"
+    },
     "implement": {
       "commit": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
       "computedHash": "abe188a500831f368a485445255512b072da7c136d9be3ff3bc20c23b6109ee8",
@@ -131,6 +139,22 @@
       "computedHash": "a66195583d0f9323004cdd4da169f93449071f29023671f3e31a916e740f6861",
       "skillPath": "skills/engineering/pr/SKILL.md",
       "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "prisma-cli": {
+      "commit": "76973cd0a86111a590b20fa3a2f7549b2eba0988",
+      "computedHash": "410b5b91579a3a5c7588089c2ab6b0d92b85afe925cf0f3dff21ff527d815adf",
+      "installMode": "copy",
+      "skillPath": "prisma-cli/SKILL.md",
+      "source": "prisma/skills",
+      "sourceType": "github"
+    },
+    "prisma-client-api": {
+      "commit": "76973cd0a86111a590b20fa3a2f7549b2eba0988",
+      "computedHash": "74f1588304b61af83b53ab51f6cf3b53b1661fdbdc5f38e7e2c6d0fc354c6e61",
+      "installMode": "copy",
+      "skillPath": "prisma-client-api/SKILL.md",
+      "source": "prisma/skills",
       "sourceType": "github"
     },
     "prototype": {
@@ -189,6 +213,14 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
+    "supabase-postgres-best-practices": {
+      "commit": "c9be0e931b7930f7d02126d04774d904c381e7d7",
+      "computedHash": "3eb972c2d7c818e544e35cc33ea8d7147d4d78ae08142ef40037b0fbac7a2505",
+      "installMode": "copy",
+      "skillPath": "skills/supabase-postgres-best-practices/SKILL.md",
+      "source": "supabase/agent-skills",
+      "sourceType": "github"
+    },
     "tdd": {
       "commit": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
       "computedHash": "bffd3030bb0bf970d839dbff3e643492a45932d2a33e61edc8f193f4f69159a1",
@@ -231,6 +263,14 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
+    "vercel-react-best-practices": {
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+      "computedHash": "5b2570ca07db182833ba721f0f2c4482370a91a2d4b494050c3388fb8efe6a05",
+      "installMode": "copy",
+      "skillPath": "skills/react-best-practices/SKILL.md",
+      "source": "vercel-labs/agent-skills",
+      "sourceType": "github"
+    },
     "wait-what": {
       "commit": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
       "computedHash": "70c9bf9f5a84b6849760f9492f569d5aa12307a0310323fde5f583144730c26c",
@@ -243,6 +283,14 @@
       "computedHash": "06a01b840b54691c52a158e4f6da070eb7442743c6c7bb202ad39b5ccf312c10",
       "skillPath": "skills/engineering/wayfinder/SKILL.md",
       "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "web-design-guidelines": {
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+      "computedHash": "5994e4cfd86144903d2ba750f862b9e36af15e3297aac983679e347b99f6cb71",
+      "installMode": "copy",
+      "skillPath": "skills/web-design-guidelines/SKILL.md",
+      "source": "vercel-labs/agent-skills",
       "sourceType": "github"
     },
     "wizard": {
