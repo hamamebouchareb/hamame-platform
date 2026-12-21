@@ -68,7 +68,13 @@ const AI_CREDIT_PRESETS = [
   { id: "launch", labelKey: "admin.limPresetLaunch" as const, free: 15, paid: 50 },
   { id: "standard", labelKey: "admin.limPresetStandard" as const, free: 10, paid: 40 },
   { id: "eco", labelKey: "admin.limPresetEco" as const, free: 5, paid: 30 },
+  { id: "exam", labelKey: "admin.limPresetExam" as const, free: 10, paid: 100 },
 ] as const;
+
+function planDailyAi(plan: PlanRow): number | null {
+  const daily = plan.features?.aiCredits?.dailyAllowance;
+  return typeof daily === "number" ? daily : null;
+}
 
 export default function AdminLimitsPage() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
@@ -78,16 +84,14 @@ export default function AdminLimitsPage() {
   const allowed = canManageLimits(user?.roles);
 
   const { data: plansData, error: plansError, isLoading: plansLoading, refetch: refetchPlans } =
-    useApiResource<{ plans: PlanRow[] }>(canFetch && allowed ? "/plans" : null);
+    useApiResource<{ plans: PlanRow[] }>(canFetch && allowed ? "/admin/plans" : null);
 
+  const activePlans = useMemo(() => (plansData?.plans ?? []).filter((p) => p.isActive), [plansData]);
   const freePlan = useMemo(
-    () => (plansData?.plans ?? []).find((p) => p.name === "free" || (p.priceDzd ?? 0) === 0) ?? null,
-    [plansData]
+    () => activePlans.find((p) => p.name === "free") ?? activePlans.find((p) => (p.priceDzd ?? 0) === 0) ?? null,
+    [activePlans]
   );
-  const paidPlan = useMemo(
-    () => (plansData?.plans ?? []).find((p) => (p.priceDzd ?? 0) > 0) ?? null,
-    [plansData]
-  );
+  const paidPlans = useMemo(() => activePlans.filter((p) => (p.priceDzd ?? 0) > 0), [activePlans]);
 
   const [freeAiInput, setFreeAiInput] = useState("5");
   const [premAiInput, setPremAiInput] = useState("30");
@@ -95,17 +99,15 @@ export default function AdminLimitsPage() {
 
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    if (freePlan?.features?.aiCredits && typeof freePlan.features.aiCredits.dailyAllowance === "number") {
-      setFreeAiInput(String(freePlan.features.aiCredits.dailyAllowance));
-    }
-    if (paidPlan?.features?.aiCredits && typeof paidPlan.features.aiCredits.dailyAllowance === "number") {
-      setPremAiInput(String(paidPlan.features.aiCredits.dailyAllowance));
-    }
-  }, [freePlan, paidPlan]);
+    const freeDaily = freePlan ? planDailyAi(freePlan) : null;
+    if (freeDaily !== null) setFreeAiInput(String(freeDaily));
+    const paidDailies = paidPlans.map(planDailyAi).filter((n): n is number => n !== null);
+    if (paidDailies.length > 0) setPremAiInput(String(Math.max(...paidDailies)));
+  }, [freePlan, paidPlans]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   async function handleSaveGlobalNumbers() {
-    if (!freePlan && !paidPlan) {
+    if (!freePlan && paidPlans.length === 0) {
       toast.error({ title: t("admin.limMissingPlans") });
       return;
     }
@@ -116,8 +118,8 @@ export default function AdminLimitsPage() {
       return;
     }
 
-    const premAi = paidPlan ? parseAiAllowance(premAiInput) : null;
-    if (paidPlan && premAi === null) {
+    const premAi = paidPlans.length > 0 ? parseAiAllowance(premAiInput) : null;
+    if (paidPlans.length > 0 && premAi === null) {
       toast.error({ title: t("admin.limInvalidAi") });
       return;
     }
@@ -134,17 +136,20 @@ export default function AdminLimitsPage() {
           }),
         });
       }
-      if (paidPlan && premAi !== null) {
-        await apiFetch(`/admin/plans/${paidPlan.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({
-            features: {
-              aiCredits: { dailyAllowance: premAi, monthlyAllowance: premAi * 30 },
-            },
-          }),
-        });
+      if (premAi !== null) {
+        for (const plan of paidPlans) {
+          await apiFetch(`/admin/plans/${plan.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              features: {
+                aiCredits: { dailyAllowance: premAi, monthlyAllowance: premAi * 30 },
+              },
+            }),
+          });
+        }
       }
       toast.success({ title: t("admin.limSaved") });
+      invalidateApiResourceCache("/admin/plans");
       invalidateApiResourceCache("/plans");
       refetchPlans();
     } catch (err) {
@@ -302,16 +307,43 @@ export default function AdminLimitsPage() {
                     value={freeAiInput}
                     onChange={(e) => setFreeAiInput(e.target.value)}
                   />
-                  <Input
-                    id="lim-prem-ai"
-                    label={t("admin.limPremiumDailyAi")}
-                    type="number"
-                    min={0}
-                    max={5000}
-                    disabled={!paidPlan}
-                    value={premAiInput}
-                    onChange={(e) => setPremAiInput(e.target.value)}
-                  />
+                  <div className="flex min-w-0 flex-col gap-2">
+                    <Input
+                      id="lim-prem-ai"
+                      label={t("admin.limPremiumDailyAi")}
+                      type="number"
+                      min={0}
+                      max={5000}
+                      disabled={paidPlans.length === 0}
+                      value={premAiInput}
+                      onChange={(e) => setPremAiInput(e.target.value)}
+                    />
+                    <div data-affected-paid-plans>
+                      <p className="text-caption font-semibold text-text-secondary">
+                        {paidPlans.length > 0
+                          ? t("admin.limAffectedPlans", { n: paidPlans.length })
+                          : t("admin.limNoPaidPlans")}
+                      </p>
+                      {paidPlans.length > 0 ? (
+                        <ul className="mt-1.5 flex flex-wrap gap-1.5">
+                          {paidPlans.map((plan) => {
+                            const daily = planDailyAi(plan);
+                            return (
+                              <li
+                                key={plan.id}
+                                className="inline-flex max-w-full items-center gap-1.5 rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-caption text-text-primary"
+                              >
+                                <span className="truncate font-medium">{plan.name}</span>
+                                <span className="shrink-0 tabular-nums text-text-tertiary">
+                                  {daily !== null ? t("admin.limPlanDaily", { n: daily }) : "—"}
+                                </span>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : null}
+                    </div>
+                  </div>
                 </div>
 
                 <Button

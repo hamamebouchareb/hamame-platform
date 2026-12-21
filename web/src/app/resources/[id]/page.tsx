@@ -225,7 +225,7 @@ function ResourceDetailContent() {
                     {walletRes.data && walletRes.data.balance < resource.priceJetons ? (
                       <>
                         <Button disabled>{t("wal.insufficient")}</Button>
-                        <ButtonLink href="/wallet" variant="outline">{t("wal.topUp")}</ButtonLink>
+                        <ButtonLink href="/offres" variant="outline">{t("aiUpgrade.viewPacks")}</ButtonLink>
                       </>
                     ) : (
                       <Button onClick={() => void handleBuy()} disabled={buying || !walletRes.data}>

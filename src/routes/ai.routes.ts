@@ -4,12 +4,15 @@ import { z } from "zod";
 import { requireAuth } from "../middleware/auth";
 import { limitAiCalls } from "../middleware/rateLimit";
 import {
+  computeLowBalance,
   getAiCreditBalance,
   refundAiCredit,
   reserveAiCredit,
   resolveAiCreditAllowances,
   ensureAiCreditBalance,
   findAiCreditUpgrade,
+  formatCreditsExhaustedDetails,
+  serializeReservationCredits,
 } from "../lib/ai/credits";
 import { GeminiError, isAnyAiProviderConfigured, redactKeyLike } from "../lib/ai/gemini";
 import {
@@ -70,21 +73,16 @@ router.use(requireAuth);
 async function getCredits(req: Request, res: Response, next: NextFunction) {
   try {
     const balance = await getAiCreditBalance(prisma, req.auth!.userId);
-    // Task 7(a): server-computed low-balance flag using the same <20% rule the
-    // dashboard previously computed client-side (since removed). Zero remaining
-    // is its own empty state, not "low" — the UI treats those separately.
-    const lowBalance =
-      balance.dailyAllowance > 0 &&
-      balance.remainingToday > 0 &&
-      balance.remainingToday / balance.dailyAllowance < 0.2;
-    const upgrade = await findAiCreditUpgrade(prisma, balance.dailyAllowance);
+    const upgrade = balance.isUnlimited ? null : await findAiCreditUpgrade(prisma, balance.dailyAllowance);
     res.status(200).json({
       dailyAllowance: balance.dailyAllowance,
       usedToday: balance.usedToday,
       remainingToday: balance.remainingToday,
       purchasedCredits: balance.purchasedCredits,
+      totalAvailable: balance.totalAvailable,
+      isUnlimited: balance.isUnlimited,
       resetAt: balance.resetAt.toISOString(),
-      lowBalance,
+      lowBalance: computeLowBalance(balance),
       upgrade,
     });
   } catch (err) {
@@ -161,7 +159,8 @@ async function studyChat(req: Request, res: Response, next: NextFunction) {
       throw new ApiError(
         429,
         "AI_CREDITS_EXHAUSTED",
-        `No AI credits remaining today (${reservation.dailyAllowance} per day on your plan). Your balance resets at ${reservation.resetAt.toISOString()}.`
+        `No AI credits remaining today (${reservation.dailyAllowance} per day on your plan). Your balance resets at ${reservation.resetAt.toISOString()}.`,
+        formatCreditsExhaustedDetails(reservation)
       );
     }
 
@@ -216,9 +215,7 @@ async function studyChat(req: Request, res: Response, next: NextFunction) {
 
     res.status(200).json({
       reply: result.replyText,
-      creditsRemainingToday: reservation.remainingToday,
-      dailyAllowance: reservation.dailyAllowance,
-      purchasedCredits: reservation.purchasedCredits,
+      ...serializeReservationCredits(reservation),
     });
   } catch (err) {
     next(err);
@@ -310,12 +307,14 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
         if (cachedRow) {
           const parsedCached = explanationResponseSchema.safeParse(cachedRow.explanationJson);
           if (parsedCached.success && parsedCached.data.directExplanation.length > 0) {
-            void prisma.aiExplanationCache
-              .update({
+            try {
+              await prisma.aiExplanationCache.update({
                 where: { id: cachedRow.id },
                 data: { hitCount: { increment: 1 } },
-              })
-              .catch(() => undefined);
+              });
+            } catch (err) {
+              console.warn(`[ai:explain-answer] cache hitCount update failed for question ${questionId}`, err);
+            }
             const balance = await getAiCreditBalance(prisma, userId);
             res.status(200).json({
               explanation: parsedCached.data,
@@ -323,6 +322,9 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
               creditsRemainingToday: balance.remainingToday,
               dailyAllowance: balance.dailyAllowance,
               purchasedCredits: balance.purchasedCredits,
+              isUnlimited: balance.isUnlimited,
+              resetAt: balance.resetAt.toISOString(),
+              creditSource: "cache",
             });
             return;
           }
@@ -359,7 +361,8 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
       throw new ApiError(
         429,
         "AI_CREDITS_EXHAUSTED",
-        `No AI credits remaining today (${reservation.dailyAllowance} per day on your plan). Your balance resets at ${reservation.resetAt.toISOString()}.`
+        `No AI credits remaining today (${reservation.dailyAllowance} per day on your plan). Your balance resets at ${reservation.resetAt.toISOString()}.`,
+        formatCreditsExhaustedDetails(reservation)
       );
     }
 
@@ -440,9 +443,7 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
     res.status(200).json({
       explanation: generation.explanation,
       cached: false,
-      creditsRemainingToday: reservation.remainingToday,
-      dailyAllowance: reservation.dailyAllowance,
-      purchasedCredits: reservation.purchasedCredits,
+      ...serializeReservationCredits(reservation),
     });
   } catch (err) {
     next(err);

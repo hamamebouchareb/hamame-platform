@@ -44,9 +44,11 @@ import {
 } from "../lib/ai/contextual-hint";
 import {
   ensureAiCreditBalance,
+  formatCreditsExhaustedDetails,
   refundAiCredit,
   reserveAiCredit,
   resolveAiCreditAllowances,
+  serializeReservationCredits,
 } from "../lib/ai/credits";
 
 // docs/hamame_api_contract.md — "Question Bank & Sessions" section (session lifecycle).
@@ -1267,7 +1269,8 @@ async function requestHint(req: Request, res: Response, next: NextFunction) {
       throw new ApiError(
         429,
         "AI_CREDITS_EXHAUSTED",
-        `No AI credits remaining today (${reservation.dailyAllowance} per day on your plan). Your balance resets at ${reservation.resetAt.toISOString()}.`
+        `No AI credits remaining today (${reservation.dailyAllowance} per day on your plan). Your balance resets at ${reservation.resetAt.toISOString()}.`,
+        formatCreditsExhaustedDetails(reservation)
       );
     }
 
@@ -1318,8 +1321,7 @@ async function requestHint(req: Request, res: Response, next: NextFunction) {
         // Lets the UI show "tailored to your recent work" honestly — false when the
         // student has too little history in this module to personalize on.
         personalized: personalization.band !== "unknown" || personalization.missedThisQuestionBefore,
-        creditsRemainingToday: reservation.remainingToday,
-        dailyAllowance: reservation.dailyAllowance,
+        ...serializeReservationCredits(reservation),
       },
     });
   } catch (err) {

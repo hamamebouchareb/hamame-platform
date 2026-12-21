@@ -5,6 +5,7 @@ import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { cx } from "@/lib/cx";
 import {
+  AiCreditsPill,
   AiUpgradePrompt,
   Button,
   Card,
@@ -40,7 +41,8 @@ export default function AiChatPage() {
   } = useAskHamame();
 
   const outOfCredits =
-    creditsExhausted || (credits !== null && credits.remainingToday === 0 && credits.purchasedCredits === 0);
+    creditsExhausted ||
+    (credits !== null && !credits.isUnlimited && credits.remainingToday === 0 && credits.purchasedCredits === 0);
 
   const [draft, setDraft] = useState("");
   const [studyMode, setStudyMode] = useState<StudyModeId | null>(null);
@@ -100,18 +102,7 @@ export default function AiChatPage() {
       loadingLabel={t("common.loading")}
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          {credits ? (
-            <span className="inline-flex items-center gap-1.5 rounded-pill border border-border bg-surface-1 px-3 py-1.5 text-caption font-semibold tabular-nums text-text-primary">
-              <span>
-                ✦ {credits.remainingToday} / {credits.dailyAllowance}
-              </span>
-              {credits.purchasedCredits > 0 ? (
-                <span className="rounded-pill bg-success/15 px-1.5 text-success">
-                  +{credits.purchasedCredits}
-                </span>
-              ) : null}
-            </span>
-          ) : null}
+          {credits ? <AiCreditsPill credits={credits} /> : null}
           {history.length > 0 ? (
             <Button type="button" variant="outline" size="sm" disabled={sending} onClick={reset}>
               {t("askHamame.newChat")}
@@ -238,7 +229,7 @@ export default function AiChatPage() {
           ) : null}
         </div>
       ) : null}
-      {outOfCredits ? <AiUpgradePrompt className="mt-3" /> : null}
+      {outOfCredits ? <AiUpgradePrompt className="mt-3" resetAt={credits?.resetAt} /> : null}
 
       {/* Study Mode Chips + Auto-growing multi-line textarea */}
       <form className="mt-4 flex flex-col gap-2" onSubmit={(e) => void handleSubmit(e)}>

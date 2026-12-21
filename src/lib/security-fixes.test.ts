@@ -1,22 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { PrismaClient } from "@prisma/client";
-import { resolveAiCreditAllowances } from "./ai/credits";
+import { invalidateActivePlansCache, resolveAiCreditAllowances } from "./ai/credits";
 import { isPrivateOrReservedIp, isSafePushEndpoint } from "./push/endpoint";
 import { verifyTelegramWebhookSecret } from "./telegram";
 import { consumeOAuthState, frontendLoginRedirect, mintOAuthState } from "./oauth-google";
 
-test("resolveAiCreditAllowances filters active non-expired subscriptions ordered by currentPeriodEnd desc", async () => {
+const freePlanRows = [{ name: "free", features: { aiCredits: { dailyAllowance: 5, monthlyAllowance: 150 } } }];
+
+test("resolveAiCreditAllowances filters active non-expired subscriptions across all packs", async () => {
+  invalidateActivePlansCache();
   let capturedArgs: Record<string, unknown> | null = null;
   const fakePrisma = {
     subscription: {
-      findFirst: async (args: Record<string, unknown>) => {
+      findMany: async (args: Record<string, unknown>) => {
         capturedArgs = args;
-        return null;
+        return [];
       },
     },
     plan: {
-      findFirst: async () => ({ features: { aiCredits: { dailyAllowance: 5, monthlyAllowance: 150 } } }),
+      findMany: async () => freePlanRows,
     },
     user: {
       findUnique: async () => ({ aiDailyAllowanceOverride: null }),
@@ -30,14 +33,14 @@ test("resolveAiCreditAllowances filters active non-expired subscriptions ordered
   assert.equal(where.userId, "user-123");
   assert.equal(where.status, "active");
   assert.ok(where.currentPeriodEnd && typeof (where.currentPeriodEnd as { gt?: unknown }).gt === "object");
-  assert.deepEqual((capturedArgs as { orderBy: unknown }).orderBy, { currentPeriodEnd: "desc" });
 });
 
 test("resolveAiCreditAllowances applies aiDailyAllowanceOverride and scales monthly allowance", async () => {
+  invalidateActivePlansCache();
   const fakePrisma = {
-    subscription: { findFirst: async () => null },
+    subscription: { findMany: async () => [] },
     plan: {
-      findFirst: async () => ({ features: { aiCredits: { dailyAllowance: 5, monthlyAllowance: 150 } } }),
+      findMany: async () => freePlanRows,
     },
     user: {
       findUnique: async () => ({ aiDailyAllowanceOverride: 50 }),

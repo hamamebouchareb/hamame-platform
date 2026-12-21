@@ -29,7 +29,7 @@ export const PRIMARY_NAV: NavKeyEntry[] = [
 ];
 
 export interface NavGroup {
-  id: "study" | "community" | "account";
+  id: "study" | "community";
   labelKey: I18nKey;
   items: NavKeyEntry[];
 }
@@ -59,13 +59,6 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/messages", labelKey: "nav.messages", icon: "messages" },
       { href: "/groups", labelKey: "nav.groups", icon: "groups" },
       { href: "/classement", labelKey: "nav.leaderboard", icon: "trophy" },
-    ],
-  },
-  {
-    id: "account",
-    labelKey: "nav.groupAccount",
-    items: [
-      { href: "/wallet", labelKey: "nav.wallet", icon: "wallet" },
     ],
   },
 ];

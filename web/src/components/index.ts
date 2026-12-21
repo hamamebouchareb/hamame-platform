@@ -49,6 +49,7 @@ export { NotesFlashcardModal } from "@/components/NotesFlashcardModal";
 export { AiExplainPanel } from "@/components/AiExplainPanel";
 export { AskHamameProvider, AskHamameButton, useAskHamame } from "@/components/AskHamame";
 export { AiUpgradePrompt } from "@/components/AiUpgradePrompt";
+export { AiCreditsPill } from "@/components/AiCreditsPill";
 export { DailyQuestionsBanner, isDailyLimitError } from "@/components/DailyQuestionsBanner";
 export { VerifyEmailBanner } from "@/components/VerifyEmailBanner";
 export { LanguageToggle } from "@/components/LanguageToggle";

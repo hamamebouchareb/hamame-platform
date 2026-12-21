@@ -84,37 +84,44 @@ async function getActivePlansCached(client: PrismaClient): Promise<CachedActiveP
   return plans;
 }
 
+// A student can hold several active packs at once (multi-pack subscriptions), so the
+// most generous aiCredits config across ALL of them wins — picking the one with the
+// latest end date would let a long free/lower pack mask a shorter premium one.
+export function pickHighestAiAllowances(
+  featureList: readonly (Prisma.JsonValue | undefined)[]
+): AiCreditAllowances | null {
+  let best: AiCreditAllowances | null = null;
+  for (const features of featureList) {
+    const allowances = parseAiCreditAllowances(features);
+    if (allowances && (!best || allowances.dailyAllowance > best.dailyAllowance)) {
+      best = allowances;
+    }
+  }
+  return best;
+}
+
+async function resolvePlanAllowances(client: PrismaClient, userId: string, now: Date): Promise<AiCreditAllowances> {
+  const subscriptions = await client.subscription.findMany({
+    where: { userId, status: "active", currentPeriodEnd: { gt: now } },
+    select: { plan: { select: { features: true } } },
+  });
+  const fromSubscriptions = pickHighestAiAllowances(subscriptions.map((s) => s.plan?.features));
+  if (fromSubscriptions) return fromSubscriptions;
+
+  const plans = await getActivePlansCached(client);
+  const freePlan = plans.find((p) => p.name === "free");
+  return parseAiCreditAllowances(freePlan?.features) ?? { ...FALLBACK_AI_CREDITS };
+}
+
 export async function resolveAiCreditAllowances(
   client: PrismaClient,
   userId: string
 ): Promise<AiCreditAllowances> {
-  const [subscription, user] = await Promise.all([
-    client.subscription.findFirst({
-      where: { userId, status: "active", currentPeriodEnd: { gt: new Date() } },
-      orderBy: { currentPeriodEnd: "desc" },
-      select: { plan: { select: { features: true } } },
-    }),
-    client.user.findUnique({
-      where: { id: userId },
-      select: { aiDailyAllowanceOverride: true },
-    }),
-  ]);
-
-  let planAllowances = parseAiCreditAllowances(subscription?.plan.features);
-  if (!planAllowances) {
-    if (typeof client.plan?.findMany === "function") {
-      const plans = await getActivePlansCached(client);
-      const freePlan = plans.find((p) => p.name === "free");
-      planAllowances = parseAiCreditAllowances(freePlan?.features) ?? { ...FALLBACK_AI_CREDITS };
-    } else {
-      const freePlan = await client.plan.findFirst({
-        where: { name: "free", isActive: true },
-        select: { features: true },
-      });
-      planAllowances = parseAiCreditAllowances(freePlan?.features) ?? { ...FALLBACK_AI_CREDITS };
-    }
-  }
-
+  const planAllowances = await resolvePlanAllowances(client, userId, new Date());
+  const user = await client.user.findUnique({
+    where: { id: userId },
+    select: { aiDailyAllowanceOverride: true },
+  });
   return applyAiAllowanceOverride(planAllowances, user?.aiDailyAllowanceOverride);
 }
 
@@ -179,6 +186,46 @@ export interface AiCreditReservation {
   // The reset boundary observed at reservation time. Passed back to refundAiCredit so a
   // refund can never cross a day boundary and eat a credit from a fresh day.
   resetAt: Date;
+  // Admin/staff bypass. The numeric fields are then 0 and must not be displayed as a quota.
+  isUnlimited: boolean;
+}
+
+export type AiCreditSource = "daily" | "purchased" | "unrestricted" | "cache";
+
+// Shared credit fields on every successful AI response, so the client can keep its
+// credit badges in sync without another GET /api/ai/credits.
+export function serializeReservationCredits(reservation: AiCreditReservation): {
+  creditsRemainingToday: number;
+  dailyAllowance: number;
+  purchasedCredits: number;
+  isUnlimited: boolean;
+  resetAt: string;
+  creditSource: AiCreditSource;
+} {
+  return {
+    creditsRemainingToday: reservation.remainingToday,
+    dailyAllowance: reservation.dailyAllowance,
+    purchasedCredits: reservation.purchasedCredits,
+    isUnlimited: reservation.isUnlimited,
+    resetAt: reservation.resetAt.toISOString(),
+    creditSource: reservation.source ?? "daily",
+  };
+}
+
+// The `details` payload of a 429 AI_CREDITS_EXHAUSTED, so clients can render the reset
+// countdown without a follow-up GET /api/ai/credits.
+export function formatCreditsExhaustedDetails(reservation: AiCreditReservation): {
+  resetAt: string;
+  dailyAllowance: number;
+  remainingToday: 0;
+  purchasedCredits: number;
+} {
+  return {
+    resetAt: reservation.resetAt.toISOString(),
+    dailyAllowance: reservation.dailyAllowance,
+    remainingToday: 0,
+    purchasedCredits: reservation.purchasedCredits,
+  };
 }
 
 interface ReserveRow {
@@ -218,10 +265,11 @@ export async function reserveAiCredit(client: PrismaClient, userId: string): Pro
       reserved: true,
       source: "unrestricted",
       usedToday: 0,
-      dailyAllowance: 1_000_000,
-      remainingToday: 1_000_000,
+      dailyAllowance: 0,
+      remainingToday: 0,
       purchasedCredits: 0,
       resetAt: nextUtcMidnight(new Date()),
+      isUnlimited: true,
     };
   }
 
@@ -266,6 +314,7 @@ export async function reserveAiCredit(client: PrismaClient, userId: string): Pro
       remainingToday: Math.max(row.daily_allowance - row.used_today, 0),
       purchasedCredits: row.purchased_credits,
       resetAt: row.reset_at,
+      isUnlimited: false,
     };
   }
 
@@ -273,14 +322,19 @@ export async function reserveAiCredit(client: PrismaClient, userId: string): Pro
   // exist — ensureAiCreditBalance runs first). Re-read purely to report an accurate
   // balance and reset time in the 429 response.
   const balance = await client.aiCreditBalance.findUnique({ where: { userId } });
+  const now = new Date();
+  // With a 0 allowance the UPDATE above matches no row, so the lazy reset never runs and
+  // reset_at can sit in the past — report the next real boundary instead of a stale one.
+  const staleZeroAllowance = balance !== null && balance.dailyAllowance === 0 && balance.resetAt <= now;
   return {
     reserved: false,
     source: null,
-    usedToday: balance?.usedToday ?? 0,
+    usedToday: staleZeroAllowance ? 0 : (balance?.usedToday ?? 0),
     dailyAllowance: balance?.dailyAllowance ?? 0,
     remainingToday: 0,
     purchasedCredits: balance?.purchasedCredits ?? 0,
-    resetAt: balance?.resetAt ?? nextUtcMidnight(new Date()),
+    resetAt: staleZeroAllowance || !balance ? nextUtcMidnight(now) : balance.resetAt,
+    isUnlimited: false,
   };
 }
 
@@ -316,7 +370,31 @@ export interface AiCreditBalanceView {
   usedToday: number;
   remainingToday: number;
   purchasedCredits: number;
+  // remainingToday + purchasedCredits — everything the next AI request can draw from.
+  totalAvailable: number;
+  monthlyAllowance: number;
   resetAt: Date;
+  isUnlimited: boolean;
+}
+
+function balanceView(row: {
+  dailyAllowance: number;
+  usedToday: number;
+  purchasedCredits: number;
+  monthlyAllowance: number;
+  resetAt: Date;
+}): AiCreditBalanceView {
+  const remainingToday = Math.max(row.dailyAllowance - row.usedToday, 0);
+  return {
+    dailyAllowance: row.dailyAllowance,
+    usedToday: row.usedToday,
+    remainingToday,
+    purchasedCredits: row.purchasedCredits,
+    totalAvailable: remainingToday + row.purchasedCredits,
+    monthlyAllowance: row.monthlyAllowance,
+    resetAt: row.resetAt,
+    isUnlimited: false,
+  };
 }
 
 // Read-only companion for GET /api/ai/credits (Section 4.14 designed this endpoint but
@@ -330,36 +408,25 @@ export async function getAiCreditBalance(
   userId: string
 ): Promise<AiCreditBalanceView> {
   const now = new Date();
-  const [unrestricted, subscription, user, existingBalance, activePlans] = await Promise.all([
-    hasUnrestrictedAccess(client, userId),
-    client.subscription.findFirst({
-      where: { userId, status: "active", currentPeriodEnd: { gt: now } },
-      orderBy: { currentPeriodEnd: "desc" },
-      select: { plan: { select: { features: true } } },
-    }),
-    client.user.findUnique({
-      where: { id: userId },
-      select: { aiDailyAllowanceOverride: true },
-    }),
-    client.aiCreditBalance.findUnique({ where: { userId } }),
-    getActivePlansCached(client),
-  ]);
-
-  if (unrestricted) {
+  if (await hasUnrestrictedAccess(client, userId)) {
     return {
-      dailyAllowance: 1_000_000,
+      dailyAllowance: 0,
       usedToday: 0,
-      remainingToday: 1_000_000,
+      remainingToday: 0,
       purchasedCredits: 0,
+      totalAvailable: 0,
+      monthlyAllowance: 0,
       resetAt: nextUtcMidnight(now),
+      isUnlimited: true,
     };
   }
 
-  let planAllowances = parseAiCreditAllowances(subscription?.plan.features);
-  if (!planAllowances) {
-    const freePlan = activePlans.find((p) => p.name === "free");
-    planAllowances = parseAiCreditAllowances(freePlan?.features) ?? { ...FALLBACK_AI_CREDITS };
-  }
+  const planAllowances = await resolvePlanAllowances(client, userId, now);
+  const user = await client.user.findUnique({
+    where: { id: userId },
+    select: { aiDailyAllowanceOverride: true },
+  });
+  const existingBalance = await client.aiCreditBalance.findUnique({ where: { userId } });
   const allowances = applyAiAllowanceOverride(planAllowances, user?.aiDailyAllowanceOverride);
 
   const needsAllowanceSync =
@@ -371,13 +438,7 @@ export async function getAiCreditBalance(
   // Fast path: row exists, allowance caps match, and resetAt is still in the future.
   // Execute zero writes on normal already-current GET /api/ai/credits requests.
   if (!needsAllowanceSync && !needsDailyReset && existingBalance) {
-    return {
-      dailyAllowance: existingBalance.dailyAllowance,
-      usedToday: existingBalance.usedToday,
-      remainingToday: Math.max(existingBalance.dailyAllowance - existingBalance.usedToday, 0),
-      purchasedCredits: existingBalance.purchasedCredits,
-      resetAt: existingBalance.resetAt,
-    };
+    return balanceView(existingBalance);
   }
 
   if (needsAllowanceSync) {
@@ -407,11 +468,13 @@ export async function getAiCreditBalance(
   }
 
   const balance = await client.aiCreditBalance.findUniqueOrThrow({ where: { userId } });
-  return {
-    dailyAllowance: balance.dailyAllowance,
-    usedToday: balance.usedToday,
-    remainingToday: Math.max(balance.dailyAllowance - balance.usedToday, 0),
-    purchasedCredits: balance.purchasedCredits,
-    resetAt: balance.resetAt,
-  };
+  return balanceView(balance);
+}
+
+// Server-computed low-balance flag: never for unlimited accounts, and purchased credits
+// count toward what is left. Zero remaining is still "low" here; the UI shows its own
+// exhausted state on top.
+export function computeLowBalance(balance: Pick<AiCreditBalanceView, "isUnlimited" | "totalAvailable" | "dailyAllowance">): boolean {
+  if (balance.isUnlimited) return false;
+  return balance.totalAvailable <= Math.max(1, Math.floor(balance.dailyAllowance * 0.2));
 }

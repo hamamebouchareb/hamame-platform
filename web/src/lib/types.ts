@@ -420,6 +420,9 @@ export interface ExplainAnswerResponse {
   creditsRemainingToday: number;
   dailyAllowance: number;
   purchasedCredits?: number;
+  isUnlimited?: boolean;
+  resetAt?: string;
+  creditSource?: "daily" | "purchased" | "unrestricted" | "cache";
 }
 
 /**
@@ -542,7 +545,11 @@ export interface AiCredits {
   /** Bought with jetons; never expire, spent after the daily allowance. */
   purchasedCredits?: number;
   resetAt: string;
-  /** Server-computed <20% flag (Task 7a) — replaces the former client computation. */
+  /** Staff bypass: numeric fields are 0 and must not be shown as a quota. */
+  isUnlimited?: boolean;
+  /** remainingToday + purchasedCredits. */
+  totalAvailable?: number;
+  /** Server-computed; always false when isUnlimited, counts purchased credits. */
   lowBalance: boolean;
 }
 

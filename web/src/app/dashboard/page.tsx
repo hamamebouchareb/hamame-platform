@@ -315,7 +315,10 @@ export default function DashboardPage() {
       ? Math.min(100, Math.round((dailyGoal.minutesStudiedToday / dailyGoal.dailyGoalMinutes) * 100))
       : 0;
 
-  const isUnlimitedCredits = Boolean(credits.data && credits.data.dailyAllowance >= 100_000);
+  const isUnlimitedCredits = Boolean(credits.data?.isUnlimited);
+  const creditsExhausted = Boolean(
+    credits.data && !isUnlimitedCredits && credits.data.remainingToday === 0 && !credits.data.purchasedCredits
+  );
   const creditsPct = isUnlimitedCredits
     ? 100
     : credits.data && credits.data.dailyAllowance > 0
@@ -719,7 +722,7 @@ export default function DashboardPage() {
             <article
               className={cx(
                 "rounded-card border bg-surface-1 p-card-padding shadow-card",
-                credits.data && credits.data.remainingToday === 0 && !credits.data.purchasedCredits
+                creditsExhausted
                   ? "border-danger"
                   : credits.data && credits.data.lowBalance
                     ? "border-warning"
@@ -749,8 +752,7 @@ export default function DashboardPage() {
               {!credits.isLoading &&
                 !credits.error &&
                 credits.data &&
-                credits.data.remainingToday === 0 &&
-                !credits.data.purchasedCredits && (
+                creditsExhausted && (
                   <div className="mt-2">
                     <p className="font-display text-h3 font-semibold text-danger">
                       {t("dashboard.noCredit")}
@@ -772,17 +774,17 @@ export default function DashboardPage() {
                       })}
                     </p>
                     <Link
-                      href="/wallet"
+                      href="/offres"
                       className="mt-3 inline-flex min-h-touch-target items-center justify-center rounded-control bg-danger px-3 text-meta font-medium text-background transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                     >
-                      {t("dashboard.recharge")}
+                      {t("aiUpgrade.viewPacks")}
                     </Link>
                   </div>
                 )}
               {!credits.isLoading &&
                 !credits.error &&
                 credits.data &&
-                (credits.data.remainingToday > 0 || !!credits.data.purchasedCredits) && (
+                !creditsExhausted && (
                   <div className="mt-2">
                     <p
                       className={cx(

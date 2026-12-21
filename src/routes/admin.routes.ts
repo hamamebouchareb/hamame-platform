@@ -15,7 +15,7 @@ import { generateContributorsLeaderboardSnapshots } from "../jobs/generateContri
 import { sendDailyPushReminders } from "../jobs/sendDailyPushReminders";
 import { awardBadgeIdempotent, notifyBadgeEarned } from "../lib/badge-awards";
 import { getDailyQuestionsView, parsePlanFeatures } from "../lib/entitlements";
-import { resolveAiCreditAllowances } from "../lib/ai/credits";
+import { ensureAiCreditBalance, invalidateActivePlansCache, resolveAiCreditAllowances } from "../lib/ai/credits";
 import { EXCLUDED_RESIDANAT_EXTERNAT_MODULES } from "../lib/question-filters";
 import {
   defaultAccessModeForPackKey,
@@ -797,6 +797,20 @@ const updatePlanSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+// GET /api/admin/plans — every plan (inactive included), uncached. The public GET /plans
+// sits behind a 5-minute cache, so an admin editing limits must not read from it.
+async function listAdminPlans(_req: Request, res: Response, next: NextFunction) {
+  try {
+    const plans = await prisma.plan.findMany({ orderBy: [{ priceDzd: "asc" }, { name: "asc" }] });
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).json({ plans: plans.map(serializePlan) });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get("/plans", requireAdmin, listAdminPlans);
+
 // PUT / PATCH /api/admin/plans/:id — BR-1, BR-6 to BR-9 monetization config.
 //
 // Can reconfigure pricing/plan features platform-wide — role-gated to Admins/Super
@@ -824,6 +838,7 @@ async function updatePlan(req: Request, res: Response, next: NextFunction) {
         isActive,
       },
     });
+    invalidateActivePlansCache();
 
     res.status(200).json({ plan: serializePlan(updated) });
   } catch (err) {
@@ -911,6 +926,7 @@ async function patchUserLimits(req: Request, res: Response, next: NextFunction) 
     });
     const dailyQuestions = await getDailyQuestionsView(prisma, id);
     const aiCredits = await resolveAiCreditAllowances(prisma, id);
+    await ensureAiCreditBalance(prisma, id, aiCredits);
     res.status(200).json({ user, effective: { dailyQuestions, aiCredits } });
   } catch (err) {
     next(err);

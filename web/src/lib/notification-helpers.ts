@@ -97,7 +97,7 @@ export function inferNotificationRoute(item: {
 
   // 7. Wallet / Recharge / Deposit
   if (/\b(recharge|versement|jeton|jetons|portefeuille|wallet|recu|receipt|paiement|payment)\b/.test(text)) {
-    return "/wallet";
+    return "/offres";
   }
 
   // 8. AI Credits

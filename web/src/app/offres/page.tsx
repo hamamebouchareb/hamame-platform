@@ -24,7 +24,6 @@ import {
 import { PackCard } from "@/components/PackCard";
 import { LegalBackRow } from "@/components/LegalBackRow";
 import type {
-  AiCreditPack,
   Entitlements,
   PackOrderSummary,
   PacksCatalogResponse,
@@ -35,10 +34,6 @@ import type {
 interface PlanRow {
   name: string;
   features: { aiCredits?: { dailyAllowance: number } };
-}
-
-interface Catalog {
-  aiCreditPacks: AiCreditPack[];
 }
 
 interface MyOrdersResponse {
@@ -113,7 +108,6 @@ function OffersPageContent() {
 
   const packsRes = useApiResource<PacksCatalogResponse>(packsEndpoint);
   const plans = useApiResource<{ plans: PlanRow[] }>("/plans");
-  const catalog = useApiResource<Catalog>("/wallet/catalog");
   const entitlementsRes = useApiResource<Entitlements>(
     isAuthed ? "/subscriptions/me/entitlements" : null
   );
@@ -647,31 +641,6 @@ function OffersPageContent() {
                           </ul>
                         </Card>
                       </div>
-                    </section>
-                  ) : null}
-
-                  {/* Optional Crédits IA Packs */}
-                  {!isNative && catalog.data && catalog.data.aiCreditPacks.length > 0 ? (
-                    <section aria-labelledby="offers-ai">
-                      <h2 id="offers-ai" className="font-display text-h3 font-bold text-text-primary">
-                        {t("wal.aiTitle")}
-                      </h2>
-                      <p className="mt-1 text-meta text-text-secondary">{t("wal.aiDesc")}</p>
-                      <ul className="mt-3 grid grid-cols-1 gap-card-gap sm:grid-cols-3">
-                        {catalog.data.aiCreditPacks.map((pack) => (
-                          <Card as="li" key={pack.id} className="flex flex-col gap-1">
-                            <p className="font-display text-h3 font-bold text-text-primary">
-                              {t("wal.aiCredits", { n: pack.credits })}
-                            </p>
-                            <p className="text-meta tabular-nums text-text-secondary">
-                              {formatNumber(pack.priceDzd, lang)} DA
-                            </p>
-                          </Card>
-                        ))}
-                      </ul>
-                      <ButtonLink href={isAuthed ? "/wallet" : "/register"} variant="outline" className="mt-4">
-                        {isAuthed ? t("offers.ctaWallet") : t("landing.ctaPrimary")}
-                      </ButtonLink>
                     </section>
                   ) : null}
 

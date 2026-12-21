@@ -6,6 +6,7 @@ import { cx } from "@/lib/cx";
 import { useLanguage } from "@/context/LanguageContext";
 import { saveOrAppendQuestionNote } from "@/lib/notes-sync";
 import type { AnswerExplanation, ExplainAnswerResponse } from "@/lib/types";
+import { dispatchAiCreditsSync, liveCreditsFromResponse } from "@/lib/ai-credits-ui";
 import { AiUpgradePrompt } from "@/components/AiUpgradePrompt";
 import { MarkdownContent } from "@/components/MarkdownContent";
 import { useToast } from "@/components/Toast";
@@ -59,6 +60,8 @@ export function AiExplainPanel({
   const [cached, setCached] = useState(false);
   const [creditsRemainingToday, setCreditsRemainingToday] = useState<number | null>(null);
   const [dailyAllowance, setDailyAllowance] = useState<number | null>(null);
+  const [isUnlimited, setIsUnlimited] = useState(false);
+  const [exhaustedResetAt, setExhaustedResetAt] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
@@ -78,9 +81,15 @@ export function AiExplainPanel({
       setCached(Boolean(data.cached));
       setCreditsRemainingToday(data.creditsRemainingToday);
       setDailyAllowance(data.dailyAllowance);
+      setIsUnlimited(Boolean(data.isUnlimited));
+      dispatchAiCreditsSync(liveCreditsFromResponse(data));
       setLoaded(true);
     } catch (err) {
       setErrorCode(err instanceof ApiError ? err.code : "UNKNOWN_ERROR");
+      if (err instanceof ApiError && err.code === "AI_CREDITS_EXHAUSTED") {
+        const resetAt = err.details?.resetAt;
+        setExhaustedResetAt(typeof resetAt === "string" ? resetAt : null);
+      }
       setOpen(false);
     } finally {
       setLoading(false);
@@ -180,7 +189,9 @@ export function AiExplainPanel({
           {errorText(errorCode)}
         </p>
       ) : null}
-      {errorCode === "AI_CREDITS_EXHAUSTED" ? <AiUpgradePrompt className="mt-3" /> : null}
+      {errorCode === "AI_CREDITS_EXHAUSTED" ? (
+        <AiUpgradePrompt className="mt-3" resetAt={exhaustedResetAt} />
+      ) : null}
 
       {/* Smooth shimmer skeleton while AI explanation is generating */}
       {loading ? (
@@ -223,8 +234,9 @@ export function AiExplainPanel({
                 {t("aiExplain.badge")}
               </span>
               {cached ? (
-                <span className="inline-flex items-center gap-1 rounded-pill border border-success/45 bg-success/12 px-2 py-0.5 text-[11px] font-semibold text-success">
-                  ⚡ {t("aiExplain.cachedBadge")}
+                <span className="inline-flex items-center gap-1 rounded-pill border border-success/30 bg-success/10 px-2 py-0.5 text-[11px] font-semibold text-success">
+                  <span aria-hidden>⚡</span>
+                  {t("aiExplain.cachedBadge")}
                 </span>
               ) : null}
             </div>
@@ -324,7 +336,7 @@ export function AiExplainPanel({
               </div>
             ) : null}
 
-            {creditsRemainingToday !== null && dailyAllowance !== null ? (
+            {!isUnlimited && creditsRemainingToday !== null && dailyAllowance !== null ? (
               <p className="border-t border-border/60 pt-2 text-caption text-text-tertiary">
                 {cached
                   ? t("aiExplain.creditNoteCached", { remaining: creditsRemainingToday, allowance: dailyAllowance })

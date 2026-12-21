@@ -20,19 +20,23 @@ import { useLanguage } from "@/context/LanguageContext";
 import type { I18nKey } from "@/lib/i18n";
 import { loadLocalNotes, saveLocalNotes, serializeNoteAccent } from "@/lib/notes-sync";
 import type { Note } from "@/lib/types";
+import {
+  dispatchAiCreditsSync,
+  liveCreditsFromResponse,
+  subscribeAiCreditsSync,
+  type AiCreditFields,
+  type LiveAiCredits,
+} from "@/lib/ai-credits-ui";
+import { AiCreditsPill } from "@/components/AiCreditsPill";
 import { AiUpgradePrompt } from "@/components/AiUpgradePrompt";
 import { MarkdownContent } from "@/components/MarkdownContent";
 import { useToast } from "@/components/Toast";
 
+export type { LiveAiCredits } from "@/lib/ai-credits-ui";
+
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
-}
-
-export interface LiveAiCredits {
-  remainingToday: number;
-  dailyAllowance: number;
-  purchasedCredits: number;
 }
 
 export type StudyModeId = "simple" | "mnemonic" | "traps" | "clinical";
@@ -124,7 +128,7 @@ function isAssistantBlocked(pathname: string): boolean {
   return /^\/sessions\/[^/]+\/?$/.test(pathname);
 }
 
-function isCreditsExhausted(err: unknown): boolean {
+function isCreditsExhausted(err: unknown): err is ApiError {
   return err instanceof ApiError && err.code === "AI_CREDITS_EXHAUSTED";
 }
 
@@ -231,15 +235,24 @@ export function AskHamameProvider({ children }: { children: ReactNode }) {
         remainingToday: number;
         dailyAllowance: number;
         purchasedCredits?: number;
+        isUnlimited?: boolean;
+        resetAt?: string;
       }>("/ai/credits");
       setCredits({
         remainingToday: data.remainingToday,
         dailyAllowance: data.dailyAllowance,
         purchasedCredits: data.purchasedCredits ?? 0,
+        isUnlimited: data.isUnlimited ?? false,
+        resetAt: data.resetAt ?? null,
       });
     } catch {
       // Non-blocking
     }
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId) return;
+    return subscribeAiCreditsSync(setCredits);
   }, [userId]);
 
   useEffect(() => {
@@ -268,28 +281,32 @@ export function AskHamameProvider({ children }: { children: ReactNode }) {
         const rawStart = nextHistory.length - MAX_HISTORY;
         const windowStart =
           rawStart > 0 && nextHistory[rawStart]?.role === "assistant" ? rawStart + 1 : Math.max(0, rawStart);
-        const data = await apiFetch<{
-          reply: string;
-          creditsRemainingToday: number;
-          dailyAllowance: number;
-          purchasedCredits?: number;
-        }>("/ai/study-chat", {
+        const data = await apiFetch<{ reply: string } & AiCreditFields>("/ai/study-chat", {
           method: "POST",
           body: JSON.stringify({ messages: nextHistory.slice(windowStart) }),
         });
         const finalMessages: ChatMessage[] = [...nextHistory, { role: "assistant", content: data.reply }];
         setConversation({ ownerId: userId, messages: finalMessages });
         writeStoredHistory(userId, finalMessages);
-        setCredits({
-          remainingToday: data.creditsRemainingToday,
-          dailyAllowance: data.dailyAllowance,
-          purchasedCredits: data.purchasedCredits ?? 0,
-        });
+        dispatchAiCreditsSync(liveCreditsFromResponse(data));
         return true;
       } catch (err) {
         setSendError(t(sendFailKey(err)));
         setLastFailedPrompt(content);
-        setCreditsExhausted(isCreditsExhausted(err));
+        const exhausted = isCreditsExhausted(err);
+        setCreditsExhausted(exhausted);
+        if (exhausted) {
+          const details = err.details ?? {};
+          const resetAt = typeof details.resetAt === "string" ? details.resetAt : null;
+          const dailyAllowance = typeof details.dailyAllowance === "number" ? details.dailyAllowance : null;
+          setCredits((prev) => ({
+            remainingToday: 0,
+            dailyAllowance: dailyAllowance ?? prev?.dailyAllowance ?? 0,
+            purchasedCredits: 0,
+            isUnlimited: false,
+            resetAt: resetAt ?? prev?.resetAt ?? null,
+          }));
+        }
         setConversation({ ownerId: userId, messages: history });
         return false;
       } finally {
@@ -481,18 +498,7 @@ function AskHamamePanel() {
           <h2 className="truncate font-display text-body font-semibold text-text-primary">
             {t("askHamame.cta")}
           </h2>
-          {credits ? (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums text-text-tertiary">
-              <span>
-                {credits.remainingToday} / {credits.dailyAllowance} {t("aiChat.creditsShort")}
-              </span>
-              {credits.purchasedCredits > 0 ? (
-                <span className="rounded-pill bg-success/15 px-1.5 font-semibold text-success">
-                  +{credits.purchasedCredits}
-                </span>
-              ) : null}
-            </div>
-          ) : null}
+          {credits ? <AiCreditsPill credits={credits} size="sm" /> : null}
         </div>
         <button type="button" onClick={reset} disabled={sending || history.length === 0} aria-label={t("askHamame.newChat")} title={t("askHamame.newChat")} className={iconButtonClasses}>
           <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
@@ -614,7 +620,7 @@ function AskHamamePanel() {
             ) : null}
           </div>
         ) : null}
-        {creditsExhausted ? <AiUpgradePrompt className="mt-3" /> : null}
+        {creditsExhausted ? <AiUpgradePrompt className="mt-3" resetAt={credits?.resetAt} /> : null}
         <div ref={bottomRef} />
       </div>
 

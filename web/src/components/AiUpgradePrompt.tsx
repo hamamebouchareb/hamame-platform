@@ -2,72 +2,58 @@
 
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
-import { useApiResource } from "@/lib/useApiResource";
-import { isAllPacksFree } from "@/lib/pack-free-mode";
 import { cx } from "@/lib/cx";
 import { useLanguage } from "@/context/LanguageContext";
+import { useResetCountdown, type LiveAiCredits } from "@/lib/ai-credits-ui";
 import { ButtonLink } from "@/components/Button";
-import type { PacksCatalogResponse } from "@/lib/types";
-
-interface AiCreditUpgrade {
-  planName: string;
-  dailyAllowance: number;
-}
-
-function capitalize(value: string): string {
-  return value.charAt(0).toUpperCase() + value.slice(1);
-}
 
 /**
- * Shown once the student's AI credits are spent. The plan upgrade comes from
- * GET /api/ai/credits (`upgrade`), so it follows the admin-edited plans and is
- * omitted on the top plan; buying extra credits with jetons is always offered.
+ * Shown once the student's AI credits are spent: when they come back (live countdown)
+ * and one way to get more (Packs). Pass `resetAt` or `credits` when the caller already
+ * knows the reset time (429 details, live sync) to skip the GET /api/ai/credits.
  */
-export function AiUpgradePrompt({ className }: { className?: string }) {
-  const { t } = useLanguage();
-  const packsRes = useApiResource<PacksCatalogResponse>("/packs");
-  const allPacksFree = isAllPacksFree(packsRes.data);
-  const [loaded, setLoaded] = useState(false);
-  const [upgrade, setUpgrade] = useState<AiCreditUpgrade | null>(null);
+export function AiUpgradePrompt({
+  className,
+  resetAt,
+  credits,
+}: {
+  className?: string;
+  resetAt?: string | null;
+  credits?: LiveAiCredits | null;
+}) {
+  const { t, lang } = useLanguage();
+  const knownResetAt = resetAt ?? credits?.resetAt ?? null;
+  const [fetchedResetAt, setFetchedResetAt] = useState<string | null>(null);
 
   useEffect(() => {
+    if (knownResetAt) return;
     let cancelled = false;
-    apiFetch<{ upgrade: AiCreditUpgrade | null }>("/ai/credits")
+    apiFetch<{ resetAt?: string }>("/ai/credits")
       .then((data) => {
-        if (cancelled) return;
-        setUpgrade(data.upgrade ?? null);
-        setLoaded(true);
+        if (!cancelled) setFetchedResetAt(data.resetAt ?? null);
       })
       .catch(() => {
-        // No offer is better than a broken one; the exhausted message still shows.
+        // The countdown is a nicety; the prompt still renders without it.
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [knownResetAt]);
 
-  if (!loaded) return null;
-  const plan = upgrade ? capitalize(upgrade.planName) : null;
+  const countdown = useResetCountdown(knownResetAt ?? fetchedResetAt, lang);
 
   return (
     <div className={cx("rounded-card border border-accent-secondary/40 bg-surface-2 p-4 shadow-glow-secondary", className)}>
       <p className="font-display text-body font-semibold text-text-primary">{t("aiUpgrade.title")}</p>
-      {upgrade && plan && (
-        <p className="mt-1 text-meta text-text-secondary">
-          {t("aiUpgrade.desc", { plan, count: upgrade.dailyAllowance })}
+      {countdown ? (
+        <p className="mt-1 text-meta font-medium tabular-nums text-accent-soft" aria-live="polite">
+          {t("aiUpgrade.resetsIn", { time: countdown })}
         </p>
-      )}
-      <p className="mt-1 text-meta text-text-secondary">{t("wal.aiDesc")}</p>
-      <div className="mt-3 flex flex-col gap-2">
-        {!allPacksFree && upgrade && plan && (
-          <ButtonLink href="/offres" accent="secondary" width="full">
-            {t("aiUpgrade.cta", { plan })}
-          </ButtonLink>
-        )}
-        <ButtonLink href="/wallet" variant="outline" width="full">
-          {t("aiUpgrade.buyCredits")}
-        </ButtonLink>
-      </div>
+      ) : null}
+      <p className="mt-1 text-meta text-text-secondary">{t("aiUpgrade.packsDesc")}</p>
+      <ButtonLink href="/offres" accent="secondary" width="full" className="mt-3">
+        {t("aiUpgrade.viewPacks")}
+      </ButtonLink>
     </div>
   );
 }
