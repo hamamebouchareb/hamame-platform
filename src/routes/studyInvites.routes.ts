@@ -105,19 +105,17 @@ async function listInvites(req: Request, res: Response, next: NextFunction) {
   try {
     const me = req.auth!.userId;
 
-    const [incoming, outgoing] = await Promise.all([
-      prisma.studyInvite.findMany({
-        where: { recipientId: me, status: "pending" },
-        orderBy: { createdAt: "desc" },
-        include: inviteInclude,
-      }),
-      prisma.studyInvite.findMany({
-        where: { senderId: me },
-        orderBy: { createdAt: "desc" },
-        take: 50,
-        include: inviteInclude,
-      }),
-    ]);
+    const incoming = await prisma.studyInvite.findMany({
+      where: { recipientId: me, status: "pending" },
+      orderBy: { createdAt: "desc" },
+      include: inviteInclude,
+    });
+    const outgoing = await prisma.studyInvite.findMany({
+      where: { senderId: me },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      include: inviteInclude,
+    });
 
     res.status(200).json({
       incoming: incoming.map((invite) => ({

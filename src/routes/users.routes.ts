@@ -10,6 +10,7 @@ import { uuidParam } from "../lib/common-schemas";
 import { profilePhotoUrlSchema } from "../lib/avatar";
 import { ensureUserReferralCode } from "../lib/pack-pricing";
 import { buildProgressSummary } from "./progress.routes";
+import { collectById } from "../jobs/batches";
 
 // docs/hamame_api_contract.md — "Auth & Account" section (profile-related endpoints).
 const router = Router();
@@ -414,25 +415,20 @@ async function updateCurrentPreferences(req: Request, res: Response, next: NextF
       });
     }
 
-    if (body.notificationPreferences !== undefined) {
-      for (const entry of body.notificationPreferences) {
-        await prisma.notificationPreference.upsert({
-          where: {
-            userId_category_channel: {
-              userId,
-              category: entry.category,
-              channel: entry.channel,
-            },
-          },
-          update: { enabled: entry.enabled },
-          create: {
-            userId,
-            category: entry.category,
-            channel: entry.channel,
-            enabled: entry.enabled,
-          },
-        });
-      }
+    if (body.notificationPreferences?.length) {
+      // Last duplicate wins, matching the previous sequential upserts. PostgreSQL
+      // cannot update the same conflict row twice in one INSERT ... ON CONFLICT.
+      const entries = [
+        ...new Map(body.notificationPreferences.map((entry) => [`${entry.category}:${entry.channel}`, entry])).values(),
+      ];
+      await prisma.$executeRaw`
+        INSERT INTO notification_preferences (user_id, category, channel, enabled)
+        VALUES ${Prisma.join(
+          entries.map(
+            (entry) => Prisma.sql`(${userId}::uuid, ${entry.category}, ${entry.channel}, ${entry.enabled})`
+          )
+        )}
+        ON CONFLICT (user_id, category, channel) DO UPDATE SET enabled = EXCLUDED.enabled`;
     }
 
     const user = await prisma.user.findUnique({
@@ -477,46 +473,72 @@ async function exportCurrentUserData(req: Request, res: Response, next: NextFunc
 
     const profile = await prisma.user.findUnique({ where: { id: userId }, select: safeUserSelect });
 
-    const studySessions = await prisma.studySession.findMany({
-      where: { userId },
-      include: { sessionQuestions: { include: { attempts: true } } },
-      orderBy: { createdAt: "desc" },
-    });
+    // Exports must stay complete. Keyset batches cap each query's result size;
+    // an id tie-breaker keeps equal timestamps on a stable cursor.
+    const studySessions = await collectById(
+      (page) =>
+        prisma.studySession.findMany({
+          ...page,
+          where: { userId },
+          include: { sessionQuestions: { include: { attempts: true } } },
+          orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+        }),
+      50
+    );
 
-    const notes = await prisma.note.findMany({ where: { userId }, orderBy: { createdAt: "desc" } });
+    const notes = await collectById((page) =>
+      prisma.note.findMany({ ...page, where: { userId }, orderBy: [{ createdAt: "desc" }, { id: "asc" }] })
+    );
 
-    const progress = await prisma.progress.findMany({ where: { userId }, orderBy: { lastStudiedAt: "desc" } });
+    const progress = await collectById((page) =>
+      prisma.progress.findMany({ ...page, where: { userId }, orderBy: [{ lastStudiedAt: "desc" }, { id: "asc" }] })
+    );
 
     const streak = await prisma.streak.findUnique({ where: { userId } });
 
-    const subscriptions = await prisma.subscription.findMany({
-      where: { userId },
-      include: { payments: true },
-      orderBy: { startedAt: "desc" },
-    });
+    const subscriptions = await collectById((page) =>
+      prisma.subscription.findMany({
+        ...page,
+        where: { userId },
+        include: { payments: true },
+        orderBy: [{ startedAt: "desc" }, { id: "asc" }],
+      })
+    );
 
     // Authored content: only identity/status fields + title (via lesson relation) —
     // deliberately no reviewer-only fields (reviewedBy/reviewedAt/reviewComment).
-    const authoredLessonVersions = await prisma.lessonVersion.findMany({
-      where: { authoredBy: userId },
-      select: {
-        id: true,
-        lesson: { select: { title: true } },
-        status: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: "desc" },
-    });
+    const authoredLessonVersions = await collectById((page) =>
+      prisma.lessonVersion.findMany({
+        ...page,
+        where: { authoredBy: userId },
+        select: {
+          id: true,
+          lesson: { select: { title: true } },
+          status: true,
+          createdAt: true,
+        },
+        orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      })
+    );
 
     // Same shape as lesson versions: identity + status fields. Questions have no title,
     // so type/source stand in as the identifying label.
-    const authoredQuestions = await prisma.question.findMany({
-      where: { authoredBy: userId },
-      select: { id: true, type: true, source: true, status: true, createdAt: true },
-      orderBy: { createdAt: "desc" },
-    });
+    const authoredQuestions = await collectById((page) =>
+      prisma.question.findMany({
+        ...page,
+        where: { authoredBy: userId },
+        select: { id: true, type: true, source: true, status: true, createdAt: true },
+        orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      })
+    );
 
-    const reports = await prisma.report.findMany({ where: { reporterUserId: userId }, orderBy: { createdAt: "desc" } });
+    const reports = await collectById((page) =>
+      prisma.report.findMany({
+        ...page,
+        where: { reporterUserId: userId },
+        orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      })
+    );
 
     const notificationPreferences = await prisma.notificationPreference.findMany({ where: { userId } });
 

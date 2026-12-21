@@ -113,16 +113,14 @@ async function listNotes(req: Request, res: Response, next: NextFunction) {
     if (questionId) where.questionId = questionId;
     if (lessonId) where.lessonId = lessonId;
 
-    const [total, notes] = await Promise.all([
-      prisma.note.count({ where }),
-      prisma.note.findMany({
-        where,
-        orderBy: { createdAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
-        include: noteInclude,
-      }),
-    ]);
+    const total = await prisma.note.count({ where });
+    const notes = await prisma.note.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * limit,
+      take: limit,
+      include: noteInclude,
+    });
 
     res.status(200).json({
       notes: notes.map(serializeNote),

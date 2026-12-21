@@ -1,6 +1,33 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
-import { startOfUtcDay, getDailyGoalProgress } from "../lib/daily-goal";
+import {
+  computeDailyGoalProgress,
+  DEFAULT_DAILY_GOAL_MINUTES,
+  getDailyGoalProgress,
+  startOfUtcDay,
+} from "../lib/daily-goal";
 import { sendPushToUser } from "../lib/push/send";
+import { dailyGoalSessions } from "./dailyGoalSessions";
+
+const USER_BATCH = 100;
+
+async function loadProgressInputs(userIds: string[], today: Date) {
+  const tomorrow = new Date(today.getTime() + 86_400_000);
+  const sessions = await dailyGoalSessions(userIds, today, tomorrow);
+  // In-progress time counts all attempts (including retries), unlike the cap
+  // on completed untimed sessions. Match getDailyGoalProgress's UTC window.
+  const counts = await prisma.$queryRaw<{ userId: string; attempts: number }[]>`
+    SELECT s.user_id AS "userId", COUNT(*)::int AS attempts
+    FROM study_sessions s
+    JOIN session_questions sq ON sq.session_id = s.id
+    JOIN attempts a ON a.session_question_id = sq.id
+    WHERE s.user_id IN (${Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`))})
+      AND s.completed_at IS NULL
+      AND a.answered_at >= ${today}
+      AND a.answered_at < ${tomorrow}
+    GROUP BY s.user_id`;
+  return { sessions, attempts: new Map(counts.map((row) => [row.userId, row.attempts])) };
+}
 
 // V1 push feature — the two cron-driven reminder types (daily goal reminder,
 // streak-at-risk). The third type (badgeEarned) is event-triggered, not scheduled — see
@@ -25,42 +52,56 @@ import { sendPushToUser } from "../lib/push/send";
 // process (same contract as every job in this directory).
 export async function sendDailyPushReminders(): Promise<{ dailyGoalReminders: number; streakAtRiskWarnings: number } | null> {
   try {
-    const subscribedUserIds = await prisma.pushSubscription.findMany({
-      distinct: ["userId"],
-      select: { userId: true },
-    });
-
     let dailyGoalReminders = 0;
     let streakAtRiskWarnings = 0;
     const today = startOfUtcDay(new Date());
-
-    for (const { userId } of subscribedUserIds) {
-      try {
-        const progress = await getDailyGoalProgress(userId);
-        if (!progress.goalMet) {
-          const result = await sendPushToUser(userId, "daily_goal_reminder", {
-            title: "Don't lose today's progress",
-            body: `You've studied ${progress.minutesStudiedToday}/${progress.dailyGoalMinutes} minutes today — finish your daily goal.`,
-          });
-          if (result.sent) {
-            dailyGoalReminders += 1;
+    let after: string | undefined;
+    for (;;) {
+      // One row per subscriber even if they have multiple devices.
+      const users = await prisma.user.findMany({
+        where: { pushSubscriptions: { some: {} }, ...(after ? { id: { gt: after } } : {}) },
+        select: {
+          id: true,
+          streak: { select: { currentStreakDays: true, lastActiveDate: true, dailyGoalMinutes: true } },
+        },
+        orderBy: { id: "asc" },
+        take: USER_BATCH,
+      });
+      if (!users.length) break;
+      const inputs = await loadProgressInputs(users.map((user) => user.id), today).catch((err) => {
+        // No pushes have been sent for this page; isolate failed reads per user.
+        console.error("[cron] Reminder batch read failed; retrying individually:", err);
+        return null;
+      });
+      for (const { id: userId, streak } of users) {
+        try {
+          const progress = inputs
+            ? computeDailyGoalProgress(
+                streak?.dailyGoalMinutes ?? DEFAULT_DAILY_GOAL_MINUTES,
+                inputs.sessions.get(userId) ?? [],
+                inputs.attempts.get(userId) ?? 0
+              )
+            : await getDailyGoalProgress(userId, streak);
+          if (!progress.goalMet) {
+            const result = await sendPushToUser(userId, "daily_goal_reminder", {
+              title: "Don't lose today's progress",
+              body: `You've studied ${progress.minutesStudiedToday}/${progress.dailyGoalMinutes} minutes today — finish your daily goal.`,
+            });
+            if (result.sent) dailyGoalReminders += 1;
           }
-        }
-
-        const streak = await prisma.streak.findUnique({ where: { userId } });
-        const activeToday = streak ? streak.lastActiveDate.getTime() >= today.getTime() : false;
-        if (streak && streak.currentStreakDays > 0 && !activeToday) {
-          const result = await sendPushToUser(userId, "streak_at_risk", {
-            title: "Your streak is at risk!",
-            body: `Your ${streak.currentStreakDays}-day streak will reset if you don't study today.`,
-          });
-          if (result.sent) {
-            streakAtRiskWarnings += 1;
+          if (streak && streak.currentStreakDays > 0 && streak.lastActiveDate < today) {
+            const result = await sendPushToUser(userId, "streak_at_risk", {
+              title: "Your streak is at risk!",
+              body: `Your ${streak.currentStreakDays}-day streak will reset if you don't study today.`,
+            });
+            if (result.sent) streakAtRiskWarnings += 1;
           }
+        } catch (err) {
+          console.error(`[cron] sendDailyPushReminders failed for user ${userId}:`, err);
         }
-      } catch (err) {
-        console.error(`[cron] sendDailyPushReminders failed for user ${userId}:`, err);
       }
+      if (users.length < USER_BATCH) break;
+      after = users[users.length - 1].id;
     }
 
     console.log(

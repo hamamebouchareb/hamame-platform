@@ -99,15 +99,13 @@ async function listLedger(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
     const { page, limit } = req.query as unknown as { page: number; limit: number };
-    const [rows, total] = await Promise.all([
-      prisma.pointsLedger.findMany({
-        where: { userId },
-        orderBy: { createdAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-      prisma.pointsLedger.count({ where: { userId } }),
-    ]);
+    const rows = await prisma.pointsLedger.findMany({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * limit,
+      take: limit,
+    });
+    const total = await prisma.pointsLedger.count({ where: { userId } });
     res.json({
       ledger: rows.map((row) => ({
         id: row.id,
@@ -268,16 +266,14 @@ async function listMyRedemptions(req: Request, res: Response, next: NextFunction
   try {
     const userId = req.auth!.userId;
     const { page, limit } = req.query as unknown as { page: number; limit: number };
-    const [rows, total] = await Promise.all([
-      prisma.pointsRedemption.findMany({
-        where: { userId },
-        orderBy: { grantedAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
-        include: { item: { select: { name: true, kind: true } } },
-      }),
-      prisma.pointsRedemption.count({ where: { userId } }),
-    ]);
+    const rows = await prisma.pointsRedemption.findMany({
+      where: { userId },
+      orderBy: { grantedAt: "desc" },
+      skip: (page - 1) * limit,
+      take: limit,
+      include: { item: { select: { name: true, kind: true } } },
+    });
+    const total = await prisma.pointsRedemption.count({ where: { userId } });
     res.json({
       redemptions: rows.map((row) => ({
         id: row.id,
@@ -448,19 +444,17 @@ async function listAdminRedemptions(req: Request, res: Response, next: NextFunct
   try {
     const { page, limit, userId } = req.query as unknown as { page: number; limit: number; userId?: string };
     const where = userId ? { user: { id: userId } } : {};
-    const [rows, total] = await Promise.all([
-      prisma.pointsRedemption.findMany({
-        where,
-        orderBy: { grantedAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
-        include: {
-          item: { select: { name: true, kind: true } },
-          user: { select: { id: true, email: true, fullName: true } },
-        },
-      }),
-      prisma.pointsRedemption.count({ where }),
-    ]);
+    const rows = await prisma.pointsRedemption.findMany({
+      where,
+      orderBy: { grantedAt: "desc" },
+      skip: (page - 1) * limit,
+      take: limit,
+      include: {
+        item: { select: { name: true, kind: true } },
+        user: { select: { id: true, email: true, fullName: true } },
+      },
+    });
+    const total = await prisma.pointsRedemption.count({ where });
     res.json({
       redemptions: rows.map((row) => ({
         id: row.id,

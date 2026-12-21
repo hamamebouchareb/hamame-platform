@@ -6,6 +6,7 @@ import { uuidParam } from "../lib/common-schemas";
 import { requireAuth } from "../middleware/auth";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
+import { pageCollector } from "../jobs/batches";
 import { createNotificationBestEffort } from "./notifications.routes";
 import { isOnline } from "../lib/presence";
 
@@ -22,6 +23,10 @@ import { isOnline } from "../lib/presence";
 const router = Router();
 
 router.use(requireAuth);
+
+const collectFriendships = pageCollector(({ userIdA, userIdB }: { userIdA: string; userIdB: string }) => ({
+  userIdA_userIdB: { userIdA, userIdB },
+}));
 
 const sendRequestSchema = z.object({ userId: z.string().uuid() });
 
@@ -161,16 +166,17 @@ async function listFriends(req: Request, res: Response, next: NextFunction) {
   try {
     const me = req.auth!.userId;
 
-    const friendships = await prisma.friendship.findMany({
-      where: {
-        status: "accepted",
-        OR: [{ userIdA: me }, { userIdB: me }],
-      },
-      include: {
-        userA: { select: { id: true, fullName: true, profilePhotoUrl: true, lastActiveAt: true } },
-        userB: { select: { id: true, fullName: true, profilePhotoUrl: true, lastActiveAt: true } },
-      },
-    });
+    const friendships = await collectFriendships((page) =>
+      prisma.friendship.findMany({
+        ...page,
+        where: { status: "accepted", OR: [{ userIdA: me }, { userIdB: me }] },
+        orderBy: [{ userIdA: "asc" }, { userIdB: "asc" }],
+        include: {
+          userA: { select: { id: true, fullName: true, profilePhotoUrl: true, lastActiveAt: true } },
+          userB: { select: { id: true, fullName: true, profilePhotoUrl: true, lastActiveAt: true } },
+        },
+      })
+    );
 
     res.status(200).json({
       friends: friendships.map((row) => {
@@ -197,11 +203,14 @@ async function listFriendRequests(req: Request, res: Response, next: NextFunctio
   try {
     const me = req.auth!.userId;
 
-    const requests = await prisma.friendship.findMany({
-      where: { userIdB: me, status: "pending" },
-      orderBy: { userIdA: "asc" },
-      include: { userA: { select: { id: true, fullName: true, profilePhotoUrl: true } } },
-    });
+    const requests = await collectFriendships((page) =>
+      prisma.friendship.findMany({
+        ...page,
+        where: { userIdB: me, status: "pending" },
+        orderBy: { userIdA: "asc" },
+        include: { userA: { select: { id: true, fullName: true, profilePhotoUrl: true } } },
+      })
+    );
 
     res.status(200).json({
       requests: requests.map((row) => ({
@@ -221,28 +230,23 @@ router.get("/requests", listFriendRequests);
 async function listOutgoingRequests(req: Request, res: Response, next: NextFunction) {
   try {
     const me = req.auth!.userId;
-    const requests = await prisma.friendship.findMany({
-      where: { userIdA: me, status: "pending" },
-      orderBy: { userIdB: "asc" },
-      include: { userB: { select: { id: true, fullName: true, profilePhotoUrl: true } } },
+    // The composite PK means only a reverse accepted row can coexist with a
+    // pending request. Clean those pairs without loading the entire friend list.
+    await prisma.friendship.deleteMany({
+      where: {
+        userIdA: me,
+        status: "pending",
+        userB: { friendshipsInitiated: { some: { userIdB: me, status: "accepted" } } },
+      },
     });
-    // A pending row must not survive once the pair is already friends (a second
-    // row in the other direction). Those leftovers are why "En attente" stayed
-    // on the card after the request had been accepted.
-    const accepted = await prisma.friendship.findMany({
-      where: { status: "accepted", OR: [{ userIdA: me }, { userIdB: me }] },
-      select: { userIdA: true, userIdB: true },
-    });
-    const friendIds = new Set(accepted.map((row) => (row.userIdA === me ? row.userIdB : row.userIdA)));
-    const stale = requests.filter((row) => friendIds.has(row.userB.id));
-    if (stale.length > 0) {
-      await prisma.friendship.deleteMany({
-        where: {
-          OR: stale.map((row) => ({ userIdA: row.userIdA, userIdB: row.userIdB, status: "pending" })),
-        },
-      });
-    }
-    const live = requests.filter((row) => !friendIds.has(row.userB.id));
+    const live = await collectFriendships((page) =>
+      prisma.friendship.findMany({
+        ...page,
+        where: { userIdA: me, status: "pending" },
+        orderBy: { userIdB: "asc" },
+        include: { userB: { select: { id: true, fullName: true, profilePhotoUrl: true } } },
+      })
+    );
     res.status(200).json({
       requests: live.map((row) => ({
         userId: row.userB.id,

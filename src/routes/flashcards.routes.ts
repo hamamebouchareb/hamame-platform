@@ -11,8 +11,8 @@ import {
   FLASHCARD_TEXT_MAX_LENGTH,
   createFlashcardFromQuestion,
 } from "../lib/flashcard-from-question";
-import { canAccessQuestion, getUserEntitlements, resolvePremiumScope } from "../lib/entitlements";
-import { loadPackConfigsMap } from "../lib/pack-scope";
+import { loadQuestionAccess, requireStudyQuestion, sourceSelect, studyVisibility } from "../lib/study-content";
+import { limitQcmBurst, requireQcmAccess, triggerQcmAbuseCheck } from "../middleware/qcmGuard";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 
 // Flashcard content type (prisma/schema.prisma's Flashcard model) — user-generated
@@ -150,88 +150,18 @@ async function createFromQuestion(req: Request, res: Response, next: NextFunctio
     const userId = req.auth!.userId;
     const { questionId } = req.params;
 
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
-
-    const source = await prisma.question.findFirst({
-      where: {
-        id: questionId,
-        status: "approved",
-        unit: { module: { year: { faculty: { rolloutStatus: { in: ["beta", "live"] } } } } },
-        AND: [universityScopeFilter(viewerUniversityId)],
-      },
-      select: {
-        id: true,
-        bodyRichtext: true,
-        explanationRichtext: true,
-        examYear: true,
-        category: true,
-        sittingLabel: true,
-        unit: {
-          select: {
-            moduleId: true,
-            module: {
-              select: {
-                yearId: true,
-                year: {
-                  select: {
-                    label: true,
-                    facultyId: true,
-                    faculty: { select: { slug: true } },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-    if (!source) {
-      throw new ApiError(404, "QUESTION_NOT_FOUND", "No approved question exists with this id.");
-    }
-
-    // Prevent harvesting explanations via arbitrary unseen/unentitled questionIds:
-    // enforce the same entitlement + prior-attempt gate as POST /api/reviews/enqueue.
-    const userEnt = await getUserEntitlements(prisma, userId);
-    const premiumScope = await resolvePremiumScope(prisma, userId);
-    const configsMap = await loadPackConfigsMap(prisma);
-    const entitled = canAccessQuestion({
-      userEnt,
-      premiumScope,
-      configsMap,
-      q: {
-        yearId: source.unit.module.yearId,
-        yearLabel: source.unit.module.year.label,
-        moduleId: source.unit.moduleId,
-        facultyId: source.unit.module.year.facultyId,
-        facultySlug: source.unit.module.year.faculty.slug,
-        examYear: source.examYear,
-        sittingLabel: source.sittingLabel,
-        category: source.category,
-      },
-    });
-    if (!entitled) {
-      const priorAttempt = await prisma.attempt.findFirst({
-        where: { sessionQuestion: { questionId, session: { userId } } },
-        select: { id: true },
-      });
-      if (!priorAttempt) {
-        throw new ApiError(
-          403,
-          "PACK_REQUIRED",
-          "Vous ne pouvez créer une flashcard qu'à partir des questions déjà tentées ou incluses dans votre pack actif."
-        );
-      }
-    }
+    const source = await requireStudyQuestion(prisma, userId, questionId);
 
     const { flashcard, created } = await createFlashcardFromQuestion(prisma, userId, source);
 
     res.status(created ? 201 : 200).json({ flashcard: toFlashcardResponse(flashcard) });
+    triggerQcmAbuseCheck(req, 1);
   } catch (err) {
     next(err);
   }
 }
 
-router.post("/from-question/:questionId", validateParams(uuidParam("questionId")), createFromQuestion);
+router.post("/from-question/:questionId", validateParams(uuidParam("questionId")), requireQcmAccess, limitQcmBurst, createFromQuestion);
 
 // GET /api/flashcards — list the caller's flashcards, most recent first, paginated.
 async function listFlashcards(req: Request, res: Response, next: NextFunction) {
@@ -240,24 +170,44 @@ async function listFlashcards(req: Request, res: Response, next: NextFunction) {
     const { page, limit } = req.query as unknown as z.infer<typeof paginationQuery>;
 
     // Sequential awaits (avoid parallel queries over Supabase Session Pooler).
-    const total = await prisma.flashcard.count({ where: { userId } });
+    const { flashcard: where } = await studyVisibility(prisma, userId);
+    const total = await prisma.flashcard.count({ where });
     const flashcards = await prisma.flashcard.findMany({
-      where: { userId },
-      orderBy: { createdAt: "desc" },
+      where,
+      include: { sourceQuestion: { select: sourceSelect } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       skip: (page - 1) * limit,
       take: limit,
     });
 
+    const linked = flashcards.filter((card) => card.sourceQuestion).length;
+    const allowed = linked ? await loadQuestionAccess(prisma, userId) : null;
     res.status(200).json({
-      flashcards: flashcards.map(toFlashcardResponse),
+      flashcards: flashcards.map((card) => card.sourceQuestion && !allowed?.(card.sourceQuestion)
+        ? { ...toFlashcardResponse(card), front: "", back: "", locked: true }
+        : toFlashcardResponse(card)),
       pagination: { page, limit, total },
     });
+    if (linked) triggerQcmAbuseCheck(req, linked);
   } catch (err) {
     next(err);
   }
 }
 
-router.get("/", validateQuery(paginationQuery), listFlashcards);
+router.get("/", validateQuery(paginationQuery), requireQcmAccess, limitQcmBurst, listFlashcards);
+
+async function readableFlashcard(id: string, userId: string) {
+  const { flashcard: where } = await studyVisibility(prisma, userId);
+  const card = await prisma.flashcard.findFirst({
+    where: { ...where, id }, include: { sourceQuestion: { select: sourceSelect } },
+  });
+  if (!card) throw new ApiError(404, "FLASHCARD_NOT_FOUND", "No flashcard exists with this id.");
+  if (card.sourceQuestion) {
+    const allowed = await loadQuestionAccess(prisma, userId);
+    if (!allowed(card.sourceQuestion)) throw new ApiError(403, "PACK_REQUIRED", "This card requires an active pack.");
+  }
+  return card;
+}
 
 // GET /api/flashcards/:id — single flashcard. Anti-probe: a row that exists but belongs
 // to someone else is indistinguishable from a missing row (404, not 403) — matching the
@@ -267,10 +217,7 @@ async function getFlashcard(req: Request, res: Response, next: NextFunction) {
     const userId = req.auth!.userId;
     const { id } = req.params;
 
-    const flashcard = await prisma.flashcard.findFirst({ where: { id, userId } });
-    if (!flashcard) {
-      throw new ApiError(404, "FLASHCARD_NOT_FOUND", "No flashcard exists with this id.");
-    }
+    const flashcard = await readableFlashcard(id, userId);
 
     res.status(200).json({ flashcard: toFlashcardResponse(flashcard) });
   } catch (err) {
@@ -278,7 +225,7 @@ async function getFlashcard(req: Request, res: Response, next: NextFunction) {
   }
 }
 
-router.get("/:id", validateParams(uuidParam("id")), getFlashcard);
+router.get("/:id", validateParams(uuidParam("id")), requireQcmAccess, limitQcmBurst, getFlashcard);
 
 // PUT /api/flashcards/:id — update front/back. Ownership is explicit here (403, not the
 // generic 404): a mutating action on someone else's card should be visible as forbidden
@@ -304,16 +251,9 @@ async function updateFlashcard(req: Request, res: Response, next: NextFunction) 
     const { id } = req.params;
     const { front, back } = req.body as z.infer<typeof updateFlashcardSchema>;
 
-    const flashcard = await prisma.flashcard.findUnique({ where: { id } });
-    if (!flashcard) {
-      throw new ApiError(404, "FLASHCARD_NOT_FOUND", "No flashcard exists with this id.");
-    }
-    if (flashcard.userId !== userId) {
-      throw new ApiError(403, "FLASHCARD_FORBIDDEN", "This flashcard does not belong to you.");
-    }
-
+    await readableFlashcard(id, userId);
     const updated = await prisma.flashcard.update({
-      where: { id },
+      where: { id, userId },
       data: { front, back },
     });
 
@@ -323,7 +263,7 @@ async function updateFlashcard(req: Request, res: Response, next: NextFunction) 
   }
 }
 
-router.put("/:id", validateParams(uuidParam("id")), validateBody(updateFlashcardSchema), updateFlashcard);
+router.put("/:id", validateParams(uuidParam("id")), validateBody(updateFlashcardSchema), requireQcmAccess, updateFlashcard);
 
 // DELETE /api/flashcards/:id — ownership-checked (403 for someone else's card). Any
 // ReviewQueueItem rows referencing this flashcard cascade-delete via the

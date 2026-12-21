@@ -11,6 +11,7 @@ import { Textarea } from "@/components/Field";
 export interface ReviewCardProps {
   item: ReviewQueueItem;
   isSubmitting?: boolean;
+  disabled?: boolean;
   error?: string | null;
   onApprove: () => void;
   onRejectStart: () => void;
@@ -21,16 +22,11 @@ export interface ReviewCardProps {
   onRejectCommentChange: (value: string) => void;
 }
 
-function itemTitle(item: ReviewQueueItem): string {
-  if (item.contentType === "lesson") return item.lessonTitle;
-  if (item.contentType === "internship_review") return item.title;
-  return `${item.type} question`;
-}
-
 /** Review-queue item card with approve, inline reject (comment required), and per-item error. */
 export function ReviewCard({
   item,
   isSubmitting = false,
+  disabled = isSubmitting,
   error,
   onApprove,
   onRejectStart,
@@ -41,26 +37,40 @@ export function ReviewCard({
   onRejectCommentChange,
 }: ReviewCardProps) {
   const { lang, t } = useLanguage();
-  const textareaId = `reject-comment-${item.id}`;
+  const textareaId = `reject-comment-${item.contentType}-${item.id}`;
+  const category = item.contentType === "internship_review" ? item.category : null;
+  const categoryLabel = category === "stage" || category === "garde" || category === "ecos"
+    ? t(`intern.category.${category}`)
+    : category;
 
   return (
-    <Card as="li" padded={false} className="px-card-padding py-4">
-      <p className="text-caption font-medium uppercase tracking-wide text-text-tertiary">{item.contentType}</p>
-      <p className="mt-1 text-body font-medium text-text-primary">{itemTitle(item)}</p>
-      {item.contentType === "internship_review" ? (
-        <p className="mt-1 text-caption text-text-tertiary">{item.category} · {"★".repeat(item.rating)}</p>
-      ) : null}
+    <Card as="li" className="min-w-0 [overflow-wrap:anywhere]">
+      <p className="text-caption font-semibold text-accent-soft">
+        {item.contentType === "question" ? t("authoring.badgeQuestion")
+          : item.contentType === "lesson" ? t("authoring.badgeLesson")
+          : t("nav.internships")}
+      </p>
+      <h2 className="mt-1 text-body font-semibold text-text-primary">
+        {item.contentType === "lesson" ? item.lessonTitle
+          : item.contentType === "internship_review" ? item.title
+          : item.type === "CLINICAL_CASE" ? t("qcard.caseLabel") : item.type}
+      </h2>
+      {item.contentType === "internship_review" && (
+        <p className="mt-1 text-caption text-text-secondary">
+          {categoryLabel} · {t("intern.rating")} {item.rating}/5
+        </p>
+      )}
       {item.snippet ? <p className="mt-1 text-meta text-text-secondary">{item.snippet}</p> : null}
       <p className="mt-2 text-caption text-text-tertiary">
         {item.authorFullName ?? t("modcard.unknownAuthor")} · {new Date(item.createdAt).toLocaleString(localeFor(lang), { dateStyle: "medium", timeStyle: "short" })}
       </p>
 
       {!rejecting ? (
-        <div className="mt-3 flex gap-2">
-          <Button size="sm" onClick={onApprove} disabled={isSubmitting} className="flex-1">
+        <div className="mt-3 grid grid-cols-2 gap-2 sm:flex sm:justify-end">
+          <Button size="sm" onClick={onApprove} disabled={disabled}>
             {isSubmitting ? t("modcard.approving") : t("modcard.approve")}
           </Button>
-          <Button size="sm" variant="outline" onClick={onRejectStart} disabled={isSubmitting} className="flex-1">
+          <Button size="sm" variant="outline" onClick={onRejectStart} disabled={disabled}>
             {t("modcard.reject")}
           </Button>
         </div>
@@ -70,22 +80,24 @@ export function ReviewCard({
             id={textareaId}
             label={t("modcard.rejectReason")}
             rows={3}
+            className="min-h-touch-target resize-y text-base"
+            maxLength={2000}
+            required
             value={rejectComment}
             onChange={(event) => onRejectCommentChange(event.target.value)}
-            disabled={isSubmitting}
+            disabled={disabled}
             hint={rejectComment.trim().length === 0 && !isSubmitting ? t("modcard.commentRequired") : undefined}
           />
-          <div className="mt-2 flex gap-2">
+          <div className="mt-2 grid gap-2 sm:flex sm:justify-end">
             <Button
               size="sm"
               variant="danger"
               onClick={onRejectConfirm}
-              disabled={isSubmitting || rejectComment.trim().length === 0}
-              className="flex-1"
+              disabled={disabled || rejectComment.trim().length === 0}
             >
               {isSubmitting ? t("modcard.rejecting") : t("modcard.confirmReject")}
             </Button>
-            <Button size="sm" variant="outline" onClick={onRejectCancel} disabled={isSubmitting} className="flex-1">
+            <Button size="sm" variant="outline" onClick={onRejectCancel} disabled={disabled}>
               {t("modcard.cancel")}
             </Button>
           </div>

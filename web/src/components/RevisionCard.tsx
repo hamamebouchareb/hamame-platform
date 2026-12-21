@@ -1,13 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useState } from "react";
 import Link from "next/link";
 import { cx } from "@/lib/cx";
 import { useLanguage } from "@/context/LanguageContext";
-import type { I18nKey } from "@/lib/i18n";
+import { revisionCopy, type RevisionKey, type RevisionLanguage } from "@/lib/i18n";
 import { extractRichContent } from "@/lib/richtext";
 import type { DueReviewItem } from "@/lib/types";
-import { Button } from "@/components/Button";
+import { Button, ButtonLink } from "@/components/Button";
 import { Card } from "@/components/Card";
 import { ErrorState } from "@/components/ErrorState";
 import { ExplanationBody } from "@/components/ExplanationBody";
@@ -20,8 +20,8 @@ export type RevisionOutcome = "correct" | "partial" | "wrong" | "revealed";
 
 export interface QualityOption {
   value: number;
-  labelKey: I18nKey;
-  descriptionKey: I18nKey;
+  labelKey: RevisionKey;
+  descriptionKey: RevisionKey;
   tone: "danger" | "warning" | "primary" | "success";
 }
 
@@ -47,36 +47,36 @@ const toneRecommended: Record<QualityOption["tone"], string> = {
   success: "border-success bg-success/12 ring-2 ring-success/40",
 };
 
-/**
- * Mirrors backend SM-2 interval math (src/routes/reviews.routes.ts) so the
- * next-interval hint on each rating button accurately reflects what will happen.
- */
-function estimateNextIntervalDays(
+// Keep in sync with src/lib/srs.ts. Turbopack's root is web/, so the server
+// module isn't importable here. Only round for display, never during scheduling.
+export function estimateNextIntervalDays(
   item: DueReviewItem,
   quality: number,
   nowMs: number
 ): number {
   if (quality < 3) return 1;
-  const currentEf = Number(item.easeFactor) || 2.5;
+  const currentEf = Number(item.easeFactor);
   const newEf = Math.max(
     1.3,
     currentEf + (0.1 - (5 - quality) * (0.08 + (5 - quality) * 0.02))
   );
-  if (!item.lastReviewedAt) {
-    // First success on backend schedules 1 day; differentiate Easy slightly as visual hint? No, keep honest!
-    return 1;
-  }
-  const daysSince = (nowMs - new Date(item.lastReviewedAt).getTime()) / DAY_MS;
-  const raw = Math.max(1, daysSince * newEf);
-  return Math.max(1, Math.round(Math.min(raw, 180)));
+  if (!item.lastReviewedAt) return quality === 3 ? 1 : quality === 4 ? 3 : 6;
+  const daysSince = Math.max(1, (nowMs - Date.parse(item.lastReviewedAt)) / DAY_MS);
+  const raw = quality === 3 ? daysSince * 1.2
+    : quality === 4 ? daysSince * newEf : daysSince * newEf * 1.3;
+  return Math.min(Math.max(1, raw), 180);
 }
 
-type TargetT = (key: "rcard.lesson" | "rcard.element" | "rcard.review") => string;
+export function isReviewLocked(item: DueReviewItem): boolean {
+  return item.locked || !!item.question?.explanationLocked ||
+    !!item.question?.options.some((option) => typeof option.isCorrect !== "boolean") ||
+    !!(item.flashcard && (item.flashcard.front == null || item.flashcard.back == null));
+}
 
-function itemTargetType(item: DueReviewItem, t: TargetT): string {
+function itemTargetType(item: DueReviewItem, t: ReturnType<typeof revisionCopy>["t"]): string {
   if (item.lesson) return t("rcard.lesson");
-  if (item.flashcard) return "Flashcard";
-  if (item.question) return `Question ${item.question.type}`;
+  if (item.flashcard || item.flashcardId) return t("revision.flashcard");
+  if (item.question) return t("revision.question", { type: item.question.type });
   return t("rcard.element");
 }
 
@@ -101,6 +101,10 @@ function formatDueDate(iso: string, t: DueDateT): string {
 
 export interface RevisionCardProps {
   item: DueReviewItem;
+  language?: RevisionLanguage;
+  retrying?: boolean;
+  onSkip: () => void;
+  onAgain: () => void;
   isSubmitting?: boolean;
   error?: string | null;
   onRate: (quality: number, outcome?: RevisionOutcome) => void;
@@ -114,35 +118,23 @@ export interface RevisionCardProps {
  * - Keeps a secondary "Révéler directement" button for fast flashcard-style review.
  * - Highlights the recommended SM-2 rating button with next-interval hints.
  */
-export function RevisionCard({ item, isSubmitting = false, error, onRate, className }: RevisionCardProps) {
-  const { t } = useLanguage();
+export function RevisionCard({
+  item, language, retrying, isSubmitting = false, error, onRate, onSkip, onAgain, className,
+}: RevisionCardProps) {
+  const { lang } = useLanguage();
+  const { t, locale } = revisionCopy(language ?? lang);
+  const locked = isReviewLocked(item);
   const [mountedAt] = useState(() => Date.now());
-  // Scope local interaction state to `item.id` so navigating to the next card resets cleanly.
-  const [cardState, setCardState] = useState<{
-    itemId: string;
-    selectedIds: string[];
-    revealed: boolean;
-    validated: boolean;
-  }>({
-    itemId: item.id,
-    selectedIds: [],
-    revealed: false,
-    validated: false,
-  });
-
-  const active =
-    cardState.itemId === item.id
-      ? cardState
-      : { itemId: item.id, selectedIds: [], revealed: false, validated: false };
-
-  const selectedIds = active.selectedIds;
-  const revealed = active.revealed;
-  const validated = active.validated;
+  // The parent keys each presentation, including a one-card retry.
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [answer, setAnswer] = useState<"hidden" | "validated" | "revealed">("hidden");
+  const revealed = answer !== "hidden";
+  const validated = answer === "validated";
 
   const type = itemTargetType(item, t);
-  const question = item.question;
-  const flashcard = item.flashcard;
-  const lesson = item.lesson;
+  const question = locked ? null : item.question;
+  const flashcard = locked ? null : item.flashcard;
+  const lesson = locked ? null : item.lesson;
 
   const isChoiceQuestion = Boolean(
     question && (question.type === "QCM" || question.type === "QCS") && question.options.length > 0
@@ -183,64 +175,88 @@ export function RevisionCard({ item, isSubmitting = false, error, onRate, classN
   const recommendedQuality: number | null =
     outcome === "wrong" ? 1 : outcome === "partial" ? 3 : outcome === "correct" ? 4 : null;
 
-  const intervalHints = useMemo(() => {
-    const map: Record<number, string> = {};
-    for (const opt of QUALITY_OPTIONS) {
-      const days = estimateNextIntervalDays(item, opt.value, mountedAt);
-      map[opt.value] = t("rcard.intervalShort", { n: days });
-    }
-    return map;
-  }, [item, mountedAt, t]);
+  function intervalHint(quality: number) {
+    const days = estimateNextIntervalDays(item, quality, mountedAt);
+    return t("rcard.intervalShort", { n: days.toLocaleString(locale, { maximumFractionDigits: 2 }) });
+  }
 
   function toggleOption(optionId: string) {
     if (revealed || isSubmitting || !isChoiceQuestion) return;
-    setCardState((prev) => {
-      const base =
-        prev.itemId === item.id
-          ? prev
-          : { itemId: item.id, selectedIds: [], revealed: false, validated: false };
-      if (isSingleChoice) {
-        return {
-          ...base,
-          selectedIds: base.selectedIds.includes(optionId) ? [] : [optionId],
-        };
-      }
-      return {
-        ...base,
-        selectedIds: base.selectedIds.includes(optionId)
-          ? base.selectedIds.filter((id) => id !== optionId)
-          : [...base.selectedIds, optionId],
-      };
+    setSelectedIds((prev) => {
+      if (prev.includes(optionId)) return prev.filter((id) => id !== optionId);
+      return isSingleChoice ? [optionId] : [...prev, optionId];
     });
   }
 
   function handleValidate() {
     if (!isChoiceQuestion || selectedIds.length === 0) return;
-    setCardState({
-      itemId: item.id,
-      selectedIds,
-      revealed: true,
-      validated: true,
-    });
+    setAnswer("validated");
   }
 
   function handleRevealDirectly() {
-    setCardState({
-      itemId: item.id,
-      selectedIds,
-      revealed: true,
-      validated: false,
-    });
+    setAnswer("revealed");
   }
 
   const needsReveal = Boolean(question || flashcard);
-  const canRate = !needsReveal || revealed;
+  const canRate = !locked && (!needsReveal || revealed);
+
+  function rate(quality: number) {
+    if (!canRate || isSubmitting) return;
+    if (quality === 1) onAgain();
+    else onRate(quality, outcome ?? "revealed");
+  }
+
+  const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (locked || isSubmitting || event.repeat || event.defaultPrevented || event.isComposing ||
+        event.ctrlKey || event.metaKey || event.altKey) return;
+    const target = event.target;
+    if (target instanceof HTMLElement && (
+      target.isContentEditable ||
+      target.closest("input, textarea, select, [role='textbox'], [role='dialog'], a, summary") ||
+      (target.closest("button") && !target.closest("[data-review-controls]"))
+    )) return;
+    const key = event.key.toUpperCase();
+    if (canRate && /^[1-4]$/.test(key)) {
+      event.preventDefault();
+      rate(QUALITY_OPTIONS[Number(key) - 1].value);
+    } else if (!canRate && isChoiceQuestion && /^[A-E]$/.test(key)) {
+      const option = question?.options[LETTERS.indexOf(key)];
+      if (!option) return;
+      event.preventDefault();
+      toggleOption(option.id);
+    } else if (!canRate && (key === " " || key === "ENTER")) {
+      if (target instanceof HTMLElement && target.closest("button")) return;
+      event.preventDefault();
+      if (selectedIds.length) handleValidate();
+      else handleRevealDirectly();
+    }
+  });
+
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => handleShortcut(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
+  if (locked) {
+    return (
+      <Card as="article" className={cx("wrap-anywhere", className)}>
+        <h2 className="font-semibold text-text-primary">{type} {item.moduleName}</h2>
+        <p className="my-3 text-body text-text-secondary">{t("revision.locked")}</p>
+        <div className="flex flex-wrap gap-2">
+          <ButtonLink href="/offres">{t("revision.offers")}</ButtonLink>
+          <Button variant="outline" disabled={isSubmitting} onClick={onSkip}>{t("revision.skip")}</Button>
+        </div>
+        {error ? <ErrorState message={error} className="mt-3" /> : null}
+      </Card>
+    );
+  }
 
   return (
     <Card
       as="article"
       padded={false}
-      className={cx("px-4 py-5 sm:px-card-padding sm:py-6", className)}
+      className={cx("wrap-anywhere px-4 py-5 sm:px-card-padding sm:py-6", className)}
     >
       {/* Item type badge */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -248,6 +264,7 @@ export function RevisionCard({ item, isSubmitting = false, error, onRate, classN
           <span className="rounded-pill border border-accent-revision/40 bg-accent-revision/15 px-2.5 py-0.5 text-caption font-medium text-accent-soft">
             {type}
           </span>
+          {item.moduleName && <span className="text-caption text-text-secondary">{item.moduleName}</span>}
           {question?.category ? (
             <span className="rounded-pill border border-border bg-surface-2 px-2 py-0.5 text-caption font-medium text-text-secondary">
               {question.category}
@@ -260,7 +277,7 @@ export function RevisionCard({ item, isSubmitting = false, error, onRate, classN
           ) : null}
         </div>
         <span className="text-caption text-text-tertiary">
-          {t("rcard.scheduled", { date: formatDueDate(item.dueAt, t) })}
+          {retrying ? t("revision.retrying") : t("rcard.scheduled", { date: formatDueDate(item.dueAt, t) })}
         </span>
       </div>
 
@@ -286,7 +303,7 @@ export function RevisionCard({ item, isSubmitting = false, error, onRate, classN
                     {isSingleChoice ? t("rcard.pickOneHint") : t("rcard.pickManyHint")}
                   </p>
                 ) : null}
-                <ul className="flex flex-col gap-1.5" role="group" aria-label={t("qcard.optionsAria")}>
+                <ul data-review-controls className="flex flex-col gap-1.5" role="group" aria-label={t("qcard.optionsAria")}>
                   {question.options.map((opt, idx) => {
                     const letter = LETTERS[idx] ?? String(idx + 1);
                     const isSelected = selectedIds.includes(opt.id);
@@ -332,7 +349,7 @@ export function RevisionCard({ item, isSubmitting = false, error, onRate, classN
                           aria-pressed={isSelected}
                           onClick={() => toggleOption(opt.id)}
                           className={cx(
-                            "flex min-h-touch-target w-full items-start gap-3 rounded-input border px-3 py-2.5 text-left text-body transition duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-default",
+                            "flex min-h-touch-target w-full items-start gap-3 rounded-input border px-3 py-2.5 text-start text-body transition duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-default",
                             stateClasses
                           )}
                         >
@@ -431,7 +448,7 @@ export function RevisionCard({ item, isSubmitting = false, error, onRate, classN
             <p className="text-body font-medium text-text-primary">{lesson.title}</p>
             <Link
               href={`/lessons/${lesson.id}`}
-              className="text-meta font-medium text-accent-soft underline underline-offset-2 hover:text-text-primary"
+              className="inline-flex min-h-touch-target items-center text-meta font-medium text-accent-soft underline underline-offset-2 hover:text-text-primary"
             >
               {t("rcard.openLesson")}
             </Link>
@@ -443,7 +460,7 @@ export function RevisionCard({ item, isSubmitting = false, error, onRate, classN
 
       {/* Pre-reveal action buttons */}
       {needsReveal && !revealed ? (
-        <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+        <div data-review-controls className="mt-4 flex flex-col gap-2 sm:flex-row">
           {isChoiceQuestion ? (
             <>
               <Button
@@ -487,15 +504,16 @@ export function RevisionCard({ item, isSubmitting = false, error, onRate, classN
             ) : null}
           </div>
 
-          <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {QUALITY_OPTIONS.map((opt) => {
+          <div data-review-controls className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {QUALITY_OPTIONS.map((opt, index) => {
               const isRecommended = recommendedQuality === opt.value;
               return (
                 <button
                   key={opt.value}
                   type="button"
                   disabled={isSubmitting}
-                  onClick={() => onRate(opt.value, outcome ?? "revealed")}
+                  aria-keyshortcuts={String(index + 1)}
+                  onClick={() => rate(opt.value)}
                   className={cx(
                     "relative flex min-h-touch-target flex-col items-center justify-center gap-0.5 rounded-panel border px-2.5 py-3 text-center transition duration-200 active:scale-[0.97] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-50",
                     isRecommended ? toneRecommended[opt.tone] : toneBorder[opt.tone]
@@ -507,17 +525,28 @@ export function RevisionCard({ item, isSubmitting = false, error, onRate, classN
                       {t("rcard.recommended")}
                     </span>
                   ) : null}
-                  <span className="text-meta font-semibold text-text-primary">{t(opt.labelKey)}</span>
+                  <span className="text-meta font-semibold text-text-primary">
+                    <kbd className="me-1 hidden text-caption sm:inline">{index + 1}</kbd>{t(opt.labelKey)}
+                  </span>
                   <span className="text-caption font-medium tabular-nums text-text-tertiary">
-                    {intervalHints[opt.value]}
+                    {opt.value === 1 ? t("revision.again") : intervalHint(opt.value)}
                   </span>
                 </button>
               );
             })}
           </div>
+          {retrying && (
+            <Button variant="outline" width="full" className="mt-3" disabled={isSubmitting}
+              onClick={() => onRate(1, outcome ?? "revealed")}>
+              {t("revision.tomorrow", { interval: intervalHint(1) })}
+            </Button>
+          )}
         </>
       ) : null}
 
+      <p className="mt-3 hidden text-center text-caption text-text-tertiary sm:block">
+        {t(canRate ? "revision.keysGrade" : isChoiceQuestion ? "revision.keysChoice" : "revision.keysReveal")}
+      </p>
       {error ? <ErrorState message={error} className="mt-3" /> : null}
     </Card>
   );

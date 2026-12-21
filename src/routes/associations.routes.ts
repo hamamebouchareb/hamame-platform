@@ -49,15 +49,13 @@ async function listAssociations(req: Request, res: Response, next: NextFunction)
     const base = baseWhere(wilaya, type);
     if (verifiedOnly || unverifiedOnly) {
       const where = { ...base, ...(verifiedOnly ? { verifiedAt: { not: null } } : { verifiedAt: null }) };
-      const [rows, total] = await Promise.all([
-        prisma.studentAssociation.findMany({
-          where,
-          orderBy: verifiedOnly ? { verifiedAt: "desc" } : { updatedAt: "desc" },
-          skip: (page - 1) * limit,
-          take: limit,
-        }),
-        prisma.studentAssociation.count({ where }),
-      ]);
+      const rows = await prisma.studentAssociation.findMany({
+        where,
+        orderBy: verifiedOnly ? { verifiedAt: "desc" } : { updatedAt: "desc" },
+        skip: (page - 1) * limit,
+        take: limit,
+      });
+      const total = await prisma.studentAssociation.count({ where });
       res.json({
         associations: rows.map((row) => ({ ...row, verified: row.verifiedAt !== null })),
         pagination: { page, limit, total },

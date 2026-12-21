@@ -1,202 +1,227 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { useAuth } from "@/context/AuthContext";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import { useLanguage } from "@/context/LanguageContext";
-import { useRequireAuth } from "@/lib/useRequireAuth";
+import { useAuthedPage } from "@/lib/useAuthedPage";
 import { apiFetch, ApiError } from "@/lib/api";
-import { AppHeader, EmptyState, Footer, ReviewCard, useToast } from "@/components";
+import { canReviewContent } from "@/lib/nav";
+import { EmptyState, ErrorState, PageShell, PaginationControls, ReviewCard, useToast } from "@/components";
 import type { ReviewQueueItem, ReviewQueueResponse } from "@/lib/types";
 
 const PAGE_LIMIT = 20;
+const TABS = [
+  { type: "all", label: "authoring.typeAll" },
+  { type: "question", label: "authoring.typeQuestions" },
+  { type: "lesson", label: "authoring.typeLessons" },
+  { type: "internship_review", label: "nav.internships" },
+] as const;
 
-interface ItemActionState {
-  isSubmitting: boolean;
-  error: string | null;
+type Filter = "all" | ReviewQueueItem["contentType"];
+type QueueRequest = { filter: Filter; page: number };
+type QueueData = ReviewQueueResponse & { counts: Record<ReviewQueueItem["contentType"], number> };
+
+function pageCount(data: QueueData) {
+  return Math.max(1, Math.ceil(data.pagination.total / data.pagination.limit));
+}
+
+function itemKey(item: ReviewQueueItem) {
+  return `${item.contentType}-${item.id}`;
 }
 
 export default function ReviewPage() {
-  const router = useRouter();
-  const { logout } = useAuth();
-  const { user, isHydrated } = useRequireAuth();
+  const { user, isHydrated, handleLogout } = useAuthedPage();
   const { success } = useToast();
   const { t } = useLanguage();
-  const canFetch = isHydrated && !!user;
-
-  function handleLogout() {
-    logout();
-    router.push("/login");
-  }
-
-  const [items, setItems] = useState<ReviewQueueItem[]>([]);
-  const [isLoaded, setIsLoaded] = useState(false);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [errorCode, setErrorCode] = useState<string | null>(null);
-
-  const [actionState, setActionState] = useState<Record<string, ItemActionState>>({});
-  const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const allowed = isHydrated && canReviewContent(user?.roles);
+  const [request, setRequest] = useState<QueueRequest>({ filter: "all", page: 1 });
+  const { filter, page } = request;
+  const [result, setResult] = useState<{
+    request: QueueRequest;
+    data?: QueueData;
+    error?: ApiError | null;
+  }>();
+  const [submitting, setSubmitting] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<{ key: string; message: string } | null>(null);
+  const [rejecting, setRejecting] = useState<string | null>(null);
   const [rejectComment, setRejectComment] = useState("");
 
-  const loadQueue = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    setErrorCode(null);
-    try {
-      const data = await apiFetch<ReviewQueueResponse>(`/review/queue?page=1&limit=${PAGE_LIMIT}`);
-      setItems(data.items);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : t("player.submitError"));
-      setErrorCode(err instanceof ApiError ? err.code : null);
-    } finally {
-      setIsLoading(false);
-      setIsLoaded(true);
-    }
-  }, [t]);
-
   useEffect(() => {
-    if (canFetch && !isLoaded) {
-      loadQueue();
-    }
-  }, [canFetch, isLoaded, loadQueue]);
+    if (!allowed) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const params = new URLSearchParams({ page: String(request.page), limit: String(PAGE_LIMIT) });
+    if (request.filter !== "all") params.set("contentType", request.filter);
 
-  function removeItem(id: string) {
-    setItems((prev) => prev.filter((item) => item.id !== id));
-    setActionState((prev) => {
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
-  }
-
-  async function handleApprove(item: ReviewQueueItem) {
-    setActionState((prev) => ({ ...prev, [item.id]: { isSubmitting: true, error: null } }));
-    try {
-      await apiFetch(`/review/${item.contentType}/${item.id}/approve`, { method: "POST" });
-      removeItem(item.id);
-      success({ title: t("review.approved") });
-    } catch (err) {
-      setActionState((prev) => ({ ...prev, [item.id]: { isSubmitting: false, error: err instanceof ApiError ? err.message : t("player.submitError") } }));
-    }
-  }
-
-  function startReject(id: string) {
-    setRejectingId(id);
-    setRejectComment("");
-  }
-
-  function cancelReject() {
-    setRejectingId(null);
-    setRejectComment("");
-  }
-
-  async function handleConfirmReject(item: ReviewQueueItem) {
-    if (rejectComment.trim().length === 0) return;
-    setActionState((prev) => ({ ...prev, [item.id]: { isSubmitting: true, error: null } }));
-    try {
-      await apiFetch(`/review/${item.contentType}/${item.id}/reject`, {
-        method: "POST",
-        body: JSON.stringify({ reviewComment: rejectComment.trim() }),
+    apiFetch<QueueData>(`/review/queue?${params}`, { signal })
+      .then((data) => {
+        if (signal.aborted) return;
+        // A decision here or by another reviewer can empty the last page.
+        const lastPage = pageCount(data);
+        if (request.page > lastPage) {
+          setRequest({ ...request, page: lastPage });
+          return;
+        }
+        setResult({ request, data });
+      })
+      .catch((err) => {
+        if (!signal.aborted) setResult({ request, error: err instanceof ApiError ? err : null });
       });
-      setRejectingId(null);
-      setRejectComment("");
-      removeItem(item.id);
-      success({ title: t("review.rejected") });
+    return () => controller.abort();
+  }, [allowed, request]);
+
+  function editRejection(key: string | null) {
+    setActionError(null);
+    setRejecting(key);
+    setRejectComment("");
+  }
+
+  function changeView(nextFilter: Filter, nextPage = 1) {
+    if (submitting || (nextFilter === filter && nextPage === page)) return;
+    editRejection(null);
+    setRequest({ filter: nextFilter, page: nextPage });
+    document.getElementById(`review-tab-${nextFilter}`)?.focus();
+  }
+
+  function handleTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const direction = getComputedStyle(event.currentTarget).direction === "rtl" ? -1 : 1;
+    let next: number;
+    switch (event.key) {
+      case "ArrowRight": next = index + direction; break;
+      case "ArrowLeft": next = index - direction; break;
+      case "Home": next = 0; break;
+      case "End": next = TABS.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    changeView(TABS[(next + TABS.length) % TABS.length].type);
+  }
+
+  async function decide(item: ReviewQueueItem, decision: "approve" | "reject") {
+    const reviewComment = rejectComment.trim();
+    if (submitting || (decision === "reject" && !reviewComment)) return;
+    const key = itemKey(item);
+    setSubmitting(key);
+    setActionError(null);
+    try {
+      await apiFetch(`/review/${item.contentType}/${item.id}/${decision}`, {
+        method: "POST",
+        body: decision === "reject" ? JSON.stringify({ reviewComment }) : undefined,
+      });
+      if (rejecting === key) editRejection(null);
+      success({ title: t(decision === "approve" ? "review.approved" : "review.rejected") });
+      // Reload the page to replenish its rows and get exact counts for every tab.
+      setRequest({ filter, page });
     } catch (err) {
-      setActionState((prev) => ({ ...prev, [item.id]: { isSubmitting: false, error: err instanceof ApiError ? err.message : t("player.submitError") } }));
+      setActionError({ key, message: err instanceof ApiError ? err.message : t("auth.genericError") });
+    } finally {
+      setSubmitting(null);
     }
   }
 
-  if (!isHydrated || !user) {
-    return (
-      <main className="flex min-h-dvh items-center justify-center px-card-padding">
-        <p className="text-meta text-text-secondary">{t("common.loadingMore")}</p>
-      </main>
-    );
-  }
-
-  // AuthContext roles (from GET /users/me) — same gate as the dashboard link.
-  // The 403 FORBIDDEN path covers the API rejecting the call regardless.
-  const canReview =
-    user.roles.includes("academic_reviewer") ||
-    user.roles.includes("admin") ||
-    user.roles.includes("super_admin");
-
-  if (!canReview || errorCode === "FORBIDDEN") {
-    return (
-      <>
-        <AppHeader user={user} onLogout={handleLogout} />
-        <main className="mx-auto w-full max-w-md flex-1 px-card-padding py-section-gap">
-          <h1 className="font-display text-h2 font-bold text-text-primary sm:text-h1">{t("review.title")}</h1>
-          <div className="mt-4">
-            <EmptyState
-              title={t("review.denied")}
-              description={t("review.deniedDesc")}
-              action={{ label: t("classement.backToDashboard"), href: "/dashboard" }}
-            />
-          </div>
-        </main>
-        <Footer />
-      </>
-    );
-  }
+  // Keep the scroll position on refresh, but never show a different view's rows.
+  const loading = result?.request !== request;
+  const data = result?.data;
+  const sameView = result?.request.page === page && result.request.filter === filter;
+  const totalPages = data ? pageCount(data) : 1;
+  const counts = data?.counts;
+  const total = counts ? counts.question + counts.lesson + counts.internship_review : undefined;
+  const back = { label: t("classement.backToDashboard"), href: "/dashboard" };
 
   return (
-    <>
-      <AppHeader user={user} onLogout={handleLogout} />
-      <main className="mx-auto w-full max-w-md flex-1 px-card-padding py-section-gap">
-        <h1 className="font-display text-h2 font-bold text-text-primary sm:text-h1">{t("review.title")}</h1>
-
-        {isLoading && !isLoaded && <p className="mt-4 text-meta text-text-secondary">{t("review.loading")}</p>}
-        {error && !isLoaded && (
-          <div className="mt-4 rounded-card border border-danger bg-surface-1 p-card-padding">
-            <p className="text-body text-danger">{error}</p>
-            <button
-              type="button"
-              onClick={loadQueue}
-              className="mt-3 inline-flex min-h-touch-target items-center justify-center rounded-control border border-border px-4 text-body font-medium text-text-primary transition hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:bg-surface-2"
-            >
-              {t("common.retry")}
-            </button>
+    <PageShell
+      user={user}
+      isHydrated={isHydrated}
+      onLogout={handleLogout}
+      width="narrow"
+      title={t("review.title")}
+    >
+      {!allowed || result?.error?.status === 403 || result?.error?.code === "FORBIDDEN" ? (
+        <EmptyState className="mt-4" title={t("review.denied")} description={t("review.deniedDesc")} action={back} />
+      ) : (
+        <>
+          <div role="tablist" aria-label={t("review.title")} className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {TABS.map(({ type, label }, index) => {
+              const active = filter === type;
+              const count = type === "all" ? total : counts?.[type];
+              return (
+                <button
+                  key={type}
+                  type="button"
+                  role="tab"
+                  id={`review-tab-${type}`}
+                  aria-controls="review-panel"
+                  aria-selected={active}
+                  tabIndex={active ? 0 : -1}
+                  disabled={!!submitting}
+                  onKeyDown={(event) => handleTabKey(event, index)}
+                  onClick={() => changeView(type)}
+                  className="flex min-h-touch-target min-w-0 flex-wrap items-center justify-center gap-2 rounded-control border border-border bg-surface-1 px-2 py-1 text-meta font-medium text-text-secondary transition hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring aria-selected:border-accent-primary aria-selected:bg-accent-primary aria-selected:text-on-accent"
+                >
+                  {t(label)}
+                  <span className="rounded-pill bg-surface-2 px-2 py-0.5 text-caption font-semibold text-text-primary tabular-nums">
+                    {count ?? "—"}
+                  </span>
+                </button>
+              );
+            })}
           </div>
-        )}
-
-        {isLoaded && !error && items.length === 0 && (
-          <div className="mt-4">
-            <EmptyState
-              title={t("review.empty")}
-              description={t("review.emptyDesc")}
-              action={{ label: t("classement.backToDashboard"), href: "/dashboard" }}
-            />
-          </div>
-        )}
-
-        <ul className="mt-4 flex flex-col gap-3">
-          {items.map((item) => {
-            const state = actionState[item.id];
-            const isSubmitting = state?.isSubmitting ?? false;
-            const isRejecting = rejectingId === item.id;
-
-            return (
-              <ReviewCard
-                key={item.id}
-                item={item}
-                isSubmitting={isSubmitting}
-                error={state?.error}
-                onApprove={() => handleApprove(item)}
-                onRejectStart={() => startReject(item.id)}
-                onRejectCancel={cancelReject}
-                onRejectConfirm={() => handleConfirmReject(item)}
-                rejecting={isRejecting}
-                rejectComment={rejectComment}
-                onRejectCommentChange={setRejectComment}
+          <div
+            id="review-panel"
+            role="tabpanel"
+            aria-labelledby={`review-tab-${filter}`}
+            aria-busy={loading}
+            className="mt-4 space-y-4"
+          >
+            {loading && !(sameView && data) ? (
+              <p role="status" className="text-meta text-text-secondary">{t("review.loading")}</p>
+            ) : !data ? (
+              <ErrorState
+                message={result?.error?.message ?? t("auth.genericError")}
+                onRetry={() => setRequest({ filter, page })}
               />
-            );
-          })}
-        </ul>
-      </main>
-      <Footer />
-    </>
+            ) : data.items.length === 0 ? (
+              <EmptyState
+                title={t("review.empty")}
+                description={t(total ? "authoring.draftsEmpty" : "review.emptyDesc")}
+                action={total ? { label: t("authoring.typeAll"), onClick: () => changeView("all") } : back}
+              />
+            ) : (
+              <>
+                <ul className="flex min-w-0 flex-col gap-3">
+                  {data.items.map((item) => {
+                    const key = itemKey(item);
+                    return (
+                      <ReviewCard
+                        key={key}
+                        item={item}
+                        isSubmitting={submitting === key}
+                        disabled={loading || !!submitting}
+                        error={actionError?.key === key ? actionError.message : null}
+                        onApprove={() => decide(item, "approve")}
+                        onRejectStart={() => editRejection(key)}
+                        onRejectCancel={() => editRejection(null)}
+                        onRejectConfirm={() => decide(item, "reject")}
+                        rejecting={rejecting === key}
+                        rejectComment={rejectComment}
+                        onRejectCommentChange={setRejectComment}
+                      />
+                    );
+                  })}
+                </ul>
+                {totalPages > 1 && (
+                  <PaginationControls
+                    idPrefix="review"
+                    page={page}
+                    totalPages={totalPages}
+                    disabled={loading || !!submitting}
+                    onPageChange={(next) => changeView(filter, next)}
+                  />
+                )}
+              </>
+            )}
+          </div>
+        </>
+      )}
+    </PageShell>
   );
 }

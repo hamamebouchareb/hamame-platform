@@ -4,6 +4,7 @@ import { uuidParam } from "../lib/common-schemas";
 import { requireAuth } from "../middleware/auth";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
+import { dailyGoalSessions } from "../jobs/dailyGoalSessions";
 import {
   computeDailyGoalProgress,
   computeLiveStreakDays,
@@ -156,21 +157,7 @@ export async function buildProgressSummary(userId: string) {
     select: { lessonId: true, lastStudiedAt: true, lesson: { select: { title: true } } },
   });
 
-  const todaySessions = await prisma.studySession.findMany({
-    where: { userId, completedAt: { gte: dayStart, lt: dayEnd } },
-    select: {
-      startedAt: true,
-      completedAt: true,
-      timeLimitSeconds: true,
-      _count: {
-        select: {
-          sessionQuestions: {
-            where: { attempts: { some: {} } },
-          },
-        },
-      },
-    },
-  });
+  const todaySessions = await dailyGoalSessions([userId], dayStart, dayEnd);
 
   const totalCompletedSessions = summary?.completed_sessions ?? 0;
   const totalGradableAttempts = summary?.gradable_total ?? 0;
@@ -182,12 +169,7 @@ export async function buildProgressSummary(userId: string) {
 
   const dailyGoal = computeDailyGoalProgress(
     summary?.daily_goal_minutes ?? DEFAULT_DAILY_GOAL_MINUTES,
-    todaySessions.map((s) => ({
-      startedAt: s.startedAt,
-      completedAt: s.completedAt,
-      timeLimitSeconds: s.timeLimitSeconds,
-      answeredCount: s._count.sessionQuestions,
-    })),
+    todaySessions.get(userId) ?? [],
     inProgressAttemptsToday
   );
 
@@ -323,24 +305,6 @@ async function getExamReadiness(req: Request, res: Response, next: NextFunction)
         },
       });
 
-      const lessonScope = {
-        unit: { module: { yearId: user.yearId } },
-        currentVersionId: { not: null },
-        AND: [universityScopeFilter(viewerUniversityId)],
-      };
-
-      const lessonsInCurriculum = await prisma.lesson.count({ where: lessonScope });
-
-      const attemptedLessons = await prisma.progress.findMany({
-        where: {
-          userId,
-          lessonId: { not: null },
-          lesson: lessonScope,
-        },
-        select: { lessonId: true },
-        distinct: ["lessonId"],
-      });
-
       const unitRow = firstRecentMiss
         ? await prisma.unit.findFirst({
             where: {
@@ -354,8 +318,19 @@ async function getExamReadiness(req: Request, res: Response, next: NextFunction)
 
       if (activeQcmUnits > 0) {
         curriculumCoverage = Math.round((practicedUnits / activeQcmUnits) * 100);
-      } else if (lessonsInCurriculum > 0) {
-        curriculumCoverage = Math.round((attemptedLessons.length / lessonsInCurriculum) * 100);
+      } else {
+        const lessonScope = {
+          unit: { module: { yearId: user.yearId } },
+          currentVersionId: { not: null },
+          AND: [universityScopeFilter(viewerUniversityId)],
+        };
+        const lessonsInCurriculum = await prisma.lesson.count({ where: lessonScope });
+        if (lessonsInCurriculum > 0) {
+          const attemptedLessons = await prisma.lesson.count({
+            where: { ...lessonScope, progress: { some: { userId } } },
+          });
+          curriculumCoverage = Math.round((attemptedLessons / lessonsInCurriculum) * 100);
+        }
       }
 
       if (firstRecentMiss && unitRow) {
@@ -511,13 +486,10 @@ async function getModuleProgress(req: Request, res: Response, next: NextFunction
 
     const totalLessons = await prisma.lesson.count({ where: { unit: { moduleId: id } } });
 
-    const completedLessons = await prisma.progress.findMany({
-      where: { userId, lesson: { unit: { moduleId: id } } },
-      select: { lessonId: true },
-      distinct: ["lessonId"],
+    const completedCount = await prisma.lesson.count({
+      where: { unit: { moduleId: id }, progress: { some: { userId } } },
     });
 
-    const completedCount = completedLessons.length;
     const percentage = totalLessons > 0 ? Math.round((completedCount / totalLessons) * 100) : 0;
 
     res.status(200).json({

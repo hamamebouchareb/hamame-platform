@@ -96,25 +96,23 @@ async function listApproved(req: Request, res: Response, next: NextFunction) {
       ...(wilaya ? { wilaya } : {}),
       ...(category ? { category } : {}),
     };
-    const [rows, total] = await Promise.all([
-      prisma.internshipReview.findMany({
-        where,
-        orderBy: { reviewedAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
-        select: {
-          id: true,
-          category: true,
-          wilaya: true,
-          hospitalName: true,
-          serviceName: true,
-          rating: true,
-          content: true,
-          reviewedAt: true,
-        },
-      }),
-      prisma.internshipReview.count({ where }),
-    ]);
+    const rows = await prisma.internshipReview.findMany({
+      where,
+      orderBy: { reviewedAt: "desc" },
+      skip: (page - 1) * limit,
+      take: limit,
+      select: {
+        id: true,
+        category: true,
+        wilaya: true,
+        hospitalName: true,
+        serviceName: true,
+        rating: true,
+        content: true,
+        reviewedAt: true,
+      },
+    });
+    const total = await prisma.internshipReview.count({ where });
     res.json({
       reviews: rows,
       pagination: { page, limit, total },
@@ -129,15 +127,13 @@ async function mine(req: Request, res: Response, next: NextFunction) {
   try {
     const { page, limit } = req.query as unknown as { page: number; limit: number };
     const userId = req.auth!.userId;
-    const [rows, total] = await Promise.all([
-      prisma.internshipReview.findMany({
-        where: { userId },
-        orderBy: { createdAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-      prisma.internshipReview.count({ where: { userId } }),
-    ]);
+    const rows = await prisma.internshipReview.findMany({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * limit,
+      take: limit,
+    });
+    const total = await prisma.internshipReview.count({ where: { userId } });
     res.json({
       reviews: rows.map((row) => ({
         id: row.id,

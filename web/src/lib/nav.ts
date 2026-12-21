@@ -138,6 +138,11 @@ export function groupAdminNav(entries: NavKeyEntry[]): AdminNavGroup[] {
 
 const ADMIN_FAMILY = ["admin", "super_admin"];
 
+/** Same gate for the queue request, sidebar, drawer and search. */
+export function canReviewContent(roles: string[] | undefined): boolean {
+  return roles?.some((role) => role === "academic_reviewer" || ADMIN_FAMILY.includes(role)) ?? false;
+}
+
 /**
  * Visible admin entries for a role list (roles from GET /api/users/me via
  * AuthContext — client-side UX gating only; every endpoint re-checks
@@ -152,8 +157,11 @@ export function adminNavForRoles(roles: string[] | undefined): NavKeyEntry[] {
     hrefs.add("/admin/wallet");
   }
   if (roles.includes("moderator")) hrefs.add("/admin/reports");
-  if (roles.includes("academic_reviewer")) hrefs.add("/review");
-  if (roles.includes("content_author") || roles.includes("instructor")) hrefs.add("/authoring");
+  const reviewer = canReviewContent(roles);
+  if (reviewer) hrefs.add("/review");
+  if (reviewer || roles.includes("content_author") || roles.includes("instructor")) {
+    hrefs.add("/authoring");
+  }
   return ADMIN_NAV.filter((e) => hrefs.has(e.href));
 }
 

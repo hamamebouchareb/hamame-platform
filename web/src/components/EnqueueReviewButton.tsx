@@ -1,125 +1,77 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { apiFetch, ApiError } from "@/lib/api";
+import { useState } from "react";
+import { ApiError } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { useToast } from "@/components/Toast";
-import type { DueReviewItem } from "@/lib/types";
-
-type EnqueueTarget =
-  | { lessonId: string; questionId?: never }
-  | { questionId: string; lessonId?: never };
+import { useQueuedReview, type EnqueueTarget } from "@/lib/review-queue";
 
 type EnqueueReviewButtonProps = EnqueueTarget & {
-  /**
-   * "full" renders a text CTA (lesson detail page); "icon" renders an
-   * icon-only header button matching the player header controls.
-   */
-  variant?: "full" | "icon";
+  /** On a linked note, clarify that the question or lesson is queued, not the note. */
+  variant?: "full" | "icon" | "linked";
 };
 
-/**
- * F1 compromise — optional manual revision enrollment.
- *
- * MedSparkDZ lets students manually enroll course topics into revision
- * ("Activer révision"); Hamame only auto-enqueues on session submit.
- * Decision: keep auto-enqueue as the default and ADD this opt-in button
- * wherever a lesson or question is browsable.
- *
- * Reuses the existing POST /reviews/enqueue endpoint with zero backend
- * changes: the endpoint is already idempotent (201 newly queued, 200
- * already queued — enforced database-side by ON CONFLICT DO NOTHING on
- * the unique (user_id, lesson_id)/(user_id, question_id) indexes, so a
- * double-click can never duplicate a row). The initial queued state is
- * read from the existing GET /reviews/due because apiFetch does not
- * surface the 200-vs-201 distinction and the shared helper is
- * deliberately left untouched.
- *
- * Resources are intentionally NOT supported: a Resource row carries no
- * lessonId/questionId, so the enqueue schema (exactly one of
- * lessonId/questionId, FK-guarded) cannot accept one. Queuing a resource
- * would need a new endpoint or schema column — out of scope by decision.
- */
-export function EnqueueReviewButton({ variant = "full", ...target }: EnqueueReviewButtonProps) {
+export function EnqueueReviewButton(props: EnqueueReviewButtonProps) {
+  const { user, isHydrated } = useAuth();
+  if (!isHydrated || !user) return null;
+
+  // Reset local feedback when the player changes question during a write.
+  return (
+    <ReviewButton
+      key={`${user.id}:${props.questionId ?? props.lessonId}`}
+      userId={user.id}
+      {...props}
+    />
+  );
+}
+
+function ReviewButton({
+  userId,
+  variant = "full",
+  ...target
+}: EnqueueReviewButtonProps & { userId: string }) {
   const toast = useToast();
   const { t } = useLanguage();
-  const lessonId = target.lessonId;
-  const questionId = target.questionId;
-  const [queued, setQueued] = useState(false);
-  const [checking, setChecking] = useState(true);
-  const [adding, setAdding] = useState(false);
+  const { status, enqueue } = useQueuedReview(userId, target);
+  const queued = status === "queued";
+  const checking = status === "checking";
+  const adding = status === "adding";
   const [error, setError] = useState<string | null>(null);
 
-  /* eslint-disable react-hooks/set-state-in-effect -- initial queued-state probe from GET /reviews/due, results fan out to setState */
-  useEffect(() => {
-    let cancelled = false;
-    setChecking(true);
-    setError(null);
-    apiFetch<{ items: DueReviewItem[] }>("/reviews/due")
-      .then((data) => {
-        if (cancelled) return;
-        const found = data.items.some((item) =>
-          lessonId !== undefined ? item.lessonId === lessonId : item.questionId === questionId
-        );
-        setQueued(found);
-      })
-      .catch(() => {
-        // Fail open: the POST below is idempotent, so a failed membership
-        // check can never corrupt state — worst case the button offers an
-        // add that resolves to "already queued".
-        if (!cancelled) setQueued(false);
-      })
-      .finally(() => {
-        if (!cancelled) setChecking(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [lessonId, questionId]);
-  /* eslint-enable react-hooks/set-state-in-effect */
-
-  const handleAdd = useCallback(async () => {
-    if (queued || adding || checking) return;
-    setAdding(true);
+  async function handleAdd() {
     setError(null);
     try {
-      await apiFetch("/reviews/enqueue", {
-        method: "POST",
-        body: JSON.stringify(lessonId !== undefined ? { lessonId } : { questionId }),
-      });
-      setQueued(true);
-      toast.success({ title: t("enqueue.added") });
+      if (await enqueue()) toast.success({ title: t("enqueue.added") });
     } catch (err) {
       const message =
         err instanceof ApiError ? err.message : t("enqueue.addFail");
       setError(message);
       toast.error({ title: message });
-    } finally {
-      setAdding(false);
     }
-  }, [queued, adding, checking, lessonId, questionId, toast, t]);
+  }
+
+  const title = checking
+    ? t("enqueue.checkingLong")
+    : adding
+      ? t("enqueue.adding")
+      : target.questionId
+        ? t(queued ? "enqueue.alreadyIn" : "enqueue.addQuestion")
+        : t(queued ? "enqueue.lessonQueued" : "enqueue.lessonAdd");
 
   if (variant === "icon") {
     return (
       <button
         type="button"
         onClick={handleAdd}
-        disabled={queued || checking || adding}
-        title={
-          queued
-            ? t("enqueue.alreadyIn")
-            : checking
-              ? t("enqueue.checkingLong")
-              : t("enqueue.addShort")
-        }
-        aria-label={
-          queued ? t("enqueue.alreadyIn") : t("enqueue.addQuestion")
-        }
+        disabled={status !== "idle"}
+        title={title}
+        aria-label={title}
         aria-pressed={queued}
         className={[
           "inline-flex min-h-touch-target w-11 shrink-0 items-center justify-center rounded-control border transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:bg-surface-2",
           queued
-            ? "border-accent-qcm bg-accent-qcm/15 text-accent-soft"
+            ? "border-accent-revision bg-accent-revision/15 text-text-primary"
             : "border-border text-text-secondary hover:bg-surface-2 hover:text-text-primary",
         ].join(" ")}
       >
@@ -141,28 +93,28 @@ export function EnqueueReviewButton({ variant = "full", ...target }: EnqueueRevi
   }
 
   return (
-    <div>
+    <div className="min-w-0 max-w-full">
       <button
         type="button"
         onClick={handleAdd}
-        disabled={queued || checking || adding}
-        title={
-          queued
-            ? t("enqueue.lessonQueued")
-            : t("enqueue.lessonAdd")
-        }
+        disabled={status !== "idle"}
+        title={title}
         aria-pressed={queued}
         className={[
-          "inline-flex min-h-touch-target w-full items-center justify-center gap-2 rounded-control border px-5 text-body font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:w-auto",
+          "inline-flex min-h-touch-target w-full max-w-full items-center justify-center gap-2 rounded-control border px-4 py-1.5 text-body font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:w-auto",
           queued
-            ? "border-accent-qcm bg-accent-qcm/15 text-accent-soft"
+            ? "border-accent-revision bg-accent-revision/15 text-text-primary"
             : "border-border text-text-primary hover:bg-surface-2 active:bg-surface-2",
         ].join(" ")}
       >
-        {checking ? t("enqueue.checking") : adding ? t("enqueue.adding") : queued ? t("enqueue.inReviews") : t("enqueue.addShort")}
+        {checking ? t("enqueue.checking")
+          : adding ? t("enqueue.adding")
+          : queued ? t("enqueue.inReviews")
+          : variant === "linked" ? title
+          : t("enqueue.addShort")}
       </button>
-      {error ? (
-        <p role="alert" className="mt-2 text-meta text-danger">
+      {error && status === "idle" ? (
+        <p role="alert" className="mt-2 break-words text-meta text-danger">
           {error}
         </p>
       ) : null}

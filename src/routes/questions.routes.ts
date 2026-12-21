@@ -180,40 +180,38 @@ async function listQuestions(req: Request, res: Response, next: NextFunction) {
       ? { AND: [baseWhere, entitlementFilter] }
       : baseWhere;
 
-    const [total, questions] = await Promise.all([
-      prisma.question.count({ where }),
-      prisma.question.findMany({
-        where,
-        orderBy: { createdAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
-        select: {
-          id: true,
-          unitId: true,
-          type: true,
-          source: true,
-          difficulty: true,
-          bodyRichtext: true,
-          createdAt: true,
-          examYear: true,
-          sittingLabel: true,
-          category: true,
-          subcategory: true,
-          period: true,
-          // isCorrect intentionally omitted — never reveal the answer in a browse view.
-          options: {
-            orderBy: { orderIndex: "asc" },
-            select: { id: true, bodyText: true, orderIndex: true },
-          },
-          // expectedAnswerText intentionally omitted for the same reason as isCorrect
-          // above — it's the QROC/clinical-case grading reference, i.e. the answer.
-          clinicalCaseParts: {
-            orderBy: { partOrder: "asc" },
-            select: { id: true, partOrder: true, promptText: true },
-          },
+    const total = await prisma.question.count({ where });
+    const questions = await prisma.question.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * limit,
+      take: limit,
+      select: {
+        id: true,
+        unitId: true,
+        type: true,
+        source: true,
+        difficulty: true,
+        bodyRichtext: true,
+        createdAt: true,
+        examYear: true,
+        sittingLabel: true,
+        category: true,
+        subcategory: true,
+        period: true,
+        // isCorrect intentionally omitted — never reveal the answer in a browse view.
+        options: {
+          orderBy: { orderIndex: "asc" },
+          select: { id: true, bodyText: true, orderIndex: true },
         },
-      }),
-    ]);
+        // expectedAnswerText intentionally omitted for the same reason as isCorrect
+        // above — it's the QROC/clinical-case grading reference, i.e. the answer.
+        clinicalCaseParts: {
+          orderBy: { partOrder: "asc" },
+          select: { id: true, partOrder: true, promptText: true },
+        },
+      },
+    });
 
     res.status(200).json({ questions, pagination: { page, limit, total } });
     triggerQcmAbuseCheck(req, questions.length);
@@ -1031,38 +1029,30 @@ async function getAnswerStats(req: Request, res: Response, next: NextFunction) {
       );
     }
 
-    // Sequential awaits (pooler guidance: no large Promise.all).
-    const sessionQuestions = await prisma.sessionQuestion.findMany({
-      where: { questionId: id },
-      select: { id: true },
-    });
-    let attempts: Array<{ selectedOptionIds: Prisma.JsonValue }> = [];
-    if (sessionQuestions.length > 0) {
-      const rows = await prisma.attempt.findMany({
-        where: { sessionQuestionId: { in: sessionQuestions.map((sq) => sq.id) } },
-        orderBy: { answeredAt: "desc" },
-        select: { sessionQuestionId: true, selectedOptionIds: true },
-      });
-      const seen = new Set<string>();
-      for (const row of rows) {
-        if (!seen.has(row.sessionQuestionId)) {
-          seen.add(row.sessionQuestionId);
-          attempts.push(row);
-        }
-      }
-    }
-
-    const total = attempts.length;
+    // Aggregate newest choices in Postgres; never load every attempt payload.
+    const [summary] = await prisma.$queryRaw<Array<{ total: number; picks: Record<string, number> | null }>>`
+      WITH latest AS (
+        SELECT DISTINCT ON (a.session_question_id) a.selected_option_ids
+        FROM attempts a
+        JOIN session_questions sq ON sq.id = a.session_question_id
+        WHERE sq.question_id = ${id}::uuid
+        ORDER BY a.session_question_id, a.answered_at DESC, a.id DESC
+      ), picks AS (
+        SELECT choice, COUNT(*)::int AS n
+        FROM latest, LATERAL jsonb_array_elements_text(
+          CASE WHEN jsonb_typeof(selected_option_ids) = 'array' THEN selected_option_ids ELSE '[]'::jsonb END
+        ) choice
+        GROUP BY choice
+      )
+      SELECT (SELECT COUNT(*)::int FROM latest) AS total,
+             (SELECT jsonb_object_agg(choice, n) FROM picks) AS picks`;
+    const total = summary?.total ?? 0;
     if (total === 0) {
       res.status(200).json({ questionId: id, attempts: 0, options: [] });
       return;
     }
     const options = question.options.map((option) => {
-      let picked = 0;
-      for (const attempt of attempts) {
-        const selected = attempt.selectedOptionIds;
-        if (Array.isArray(selected) && (selected as unknown[]).includes(option.id)) picked += 1;
-      }
+      const picked = summary?.picks?.[option.id] ?? 0;
       return { optionId: option.id, percentage: Math.round((picked / total) * 100) };
     });
 

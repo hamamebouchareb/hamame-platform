@@ -66,15 +66,13 @@ async function listMine(req: Request, res: Response, next: NextFunction) {
   try {
     const { page, limit } = req.query as unknown as { page?: number; limit?: number };
     const userId = req.auth!.userId;
-    const [rows, total] = await Promise.all([
-      prisma.payoutRequest.findMany({
-        where: { userId },
-        orderBy: { createdAt: "desc" },
-        skip: ((page ?? 1) - 1) * (limit ?? 20),
-        take: limit ?? 20,
-      }),
-      prisma.payoutRequest.count({ where: { userId } }),
-    ]);
+    const rows = await prisma.payoutRequest.findMany({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+      skip: ((page ?? 1) - 1) * (limit ?? 20),
+      take: limit ?? 20,
+    });
+    const total = await prisma.payoutRequest.count({ where: { userId } });
     res.json({ requests: rows, pagination: { page: page ?? 1, limit: limit ?? 20, total } });
   } catch (err) {
     next(err);
@@ -96,19 +94,17 @@ async function listAdmin(req: Request, res: Response, next: NextFunction) {
     const where = {
       ...(status ? { status } : {}),
     };
-    const [rows, total] = await Promise.all([
-      prisma.payoutRequest.findMany({
-        where,
-        orderBy: { createdAt: "asc" },
-        skip: (page - 1) * limit,
-        take: limit,
-        include: {
-          user: { select: { id: true, fullName: true, university: true } },
-          decidedByUser: { select: { fullName: true } },
-        },
-      }),
-      prisma.payoutRequest.count({ where }),
-    ]);
+    const rows = await prisma.payoutRequest.findMany({
+      where,
+      orderBy: { createdAt: "asc" },
+      skip: (page - 1) * limit,
+      take: limit,
+      include: {
+        user: { select: { id: true, fullName: true, university: true } },
+        decidedByUser: { select: { fullName: true } },
+      },
+    });
+    const total = await prisma.payoutRequest.count({ where });
     res.json({
       requests: rows.map((r) => ({
         id: r.id,

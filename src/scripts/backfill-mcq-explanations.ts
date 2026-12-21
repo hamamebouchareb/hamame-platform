@@ -26,14 +26,10 @@ import {
 //   --dry-run              generate and print, write nothing (use this to judge quality)
 //   --limit=N              process at most N questions
 //   --question-id=<uuid>   process exactly one question
-//   --concurrency=N        parallel Anthropic calls (default 3)
-//
-// Concurrency note: N controls outbound HTTP, and each worker issues at most one database
-// query at a time (load, then write), so peak database concurrency is N. Keep it well
-// under the Supabase session pooler's ~10 simultaneous-query ceiling.
+//   --concurrency=1        each worker also uses Prisma; serialize for the pooler
 
-const DEFAULT_CONCURRENCY = 3;
-const MAX_CONCURRENCY = 6;
+const DEFAULT_CONCURRENCY = 1;
+const MAX_CONCURRENCY = 1;
 
 // Reasons a question can never succeed, so it is reported as skipped rather than as a
 // failure to retry on the next run.
@@ -96,16 +92,8 @@ function buildWhere(options: Options): Prisma.QuestionWhereInput {
   };
 }
 
-async function runPool<T>(items: T[], concurrency: number, worker: (item: T, index: number) => Promise<void>) {
-  let cursor = 0;
-  const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    for (;;) {
-      const index = cursor++;
-      if (index >= items.length) return;
-      await worker(items[index], index);
-    }
-  });
-  await Promise.all(runners);
+async function runSequentially<T>(items: T[], worker: (item: T, index: number) => Promise<void>) {
+  for (const [index, item] of items.entries()) await worker(item, index);
 }
 
 function printDryRun(question: ExplainableQuestion, payload: Awaited<ReturnType<typeof generateMcqExplanation>>["payload"]) {
@@ -161,7 +149,7 @@ async function main() {
   let estimatedUsd = 0;
   const failuresByReason = new Map<GenerationFailureReason | "UNKNOWN", number>();
 
-  await runPool(targets, options.concurrency, async (target) => {
+  await runSequentially(targets, async (target) => {
     if (stopping) return;
     const position = `[${++processed}/${total}]`;
 

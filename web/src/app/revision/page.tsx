@@ -1,18 +1,20 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
-import { localeFor, type UiLanguage } from "@/lib/i18n";
+import { revisionCopy, type RevisionLanguage } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { apiFetch } from "@/lib/api";
-import { useApiResource } from "@/lib/useApiResource";
+import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { cx } from "@/lib/cx";
 import { AppHeader, EmptyState, Footer, LoadingSkeleton, ProgressBar } from "@/components";
-import { RevisionCard, type RevisionOutcome } from "@/components/RevisionCard";
+import { Button } from "@/components/Button";
+import { Card } from "@/components/Card";
+import { RevisionCard, isReviewLocked, type RevisionOutcome } from "@/components/RevisionCard";
 import { accentVar } from "@/components/FeatureCard";
-import type { DueReviewItem, ReviewCompleteResponse, ReviewSettings } from "@/lib/types";
+import type { DueReviewItem, DueReviewsResponse, ReviewCompleteResponse, ReviewSettings } from "@/lib/types";
 
 const ESTIMATED_SECONDS_PER_ITEM = 20;
 
@@ -28,15 +30,128 @@ function formatDuration(seconds: number, t: DurationT): string {
   return t("revision.minutes", { count: minutes });
 }
 
-function formatDate(iso: string, lang: UiLanguage): string {
-  return new Date(iso).toLocaleDateString(localeFor(lang), { dateStyle: "long" });
+function MemorySummary({ stats, language }: { stats: DueReviewsResponse["stats"]; language: RevisionLanguage }) {
+  const { t, locale } = revisionCopy(language);
+  const peak = Math.max(1, ...stats.forecast.map((day) => day.count));
+  const weekday = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "Africa/Algiers" });
+  const dateLabel = new Intl.DateTimeFormat(locale, { dateStyle: "long", timeZone: "Africa/Algiers" });
+  return (
+    <Card as="section" aria-label={t("revision.memory")}>
+      <h2 className="font-display text-h3 font-bold text-text-primary">{t("revision.memory")}</h2>
+      <dl className="mt-3 grid grid-cols-2 gap-3">
+        <div>
+          <dt className="text-meta text-text-secondary">{t("revision.queued")}</dt>
+          <dd className="text-h2 font-bold tabular-nums text-text-primary">{stats.totalQueued}</dd>
+        </div>
+        <div>
+          <dt className="text-meta text-text-secondary">{t("revision.mastered")}</dt>
+          <dd className="text-h2 font-bold tabular-nums text-success">{stats.masteredCount}</dd>
+        </div>
+      </dl>
+      <p className="mt-1 text-caption text-text-secondary">{t("revision.masteryHint")}</p>
+      <h3 className="mt-4 border-t border-border pt-4 text-meta font-semibold text-text-primary">
+        {t("revision.forecast")}
+      </h3>
+      <ol className="mt-2 grid grid-cols-7 gap-1 text-center text-caption">
+        {stats.forecast.map(({ date, count }) => {
+          const day = new Date(date);
+          return (
+            <li key={date} className="flex min-w-0 flex-col gap-1 wrap-anywhere text-text-secondary">
+              <span className="font-semibold tabular-nums text-text-primary">{count}</span>
+              <span aria-hidden className="mx-auto flex h-12 w-3 items-end rounded-pill bg-surface-3">
+                <span className="w-full rounded-pill bg-accent-revision" style={{ height: `${100 * count / peak}%` }} />
+              </span>
+              <time dateTime={date} title={dateLabel.format(day)} aria-label={dateLabel.format(day)}>
+                {weekday.format(day)}
+              </time>
+            </li>
+          );
+        })}
+      </ol>
+    </Card>
+  );
 }
 
-type View = "landing" | "reviewing" | "summary";
+function ReviewPreferences({ language }: { language: RevisionLanguage }) {
+  const { t, locale } = revisionCopy(language);
+  const resource = useApiResource<{ settings: ReviewSettings }>("/reviews/settings");
+  const [draft, setDraft] = useState<ReviewSettings | null>(null);
+  const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const values = draft ?? resource.data?.settings;
+  const weekday = new Intl.DateTimeFormat(locale, { weekday: "long", timeZone: "UTC" });
+
+  function change(patch: Partial<ReviewSettings>) {
+    if (!values) return;
+    setDraft({ ...values, ...patch });
+    setStatus("idle");
+  }
+
+  async function save() {
+    if (!values || status === "saving") return;
+    const { isEnabled, notificationsEnabled, scheduleDays } = values;
+    setStatus("saving");
+    try {
+      const response = await apiFetch<{ settings: ReviewSettings }>("/reviews/settings", {
+        method: "PUT",
+        body: JSON.stringify({ isEnabled, notificationsEnabled, scheduleDays }),
+      });
+      invalidateApiResourceCache("/reviews/settings");
+      setDraft(response.settings);
+      setStatus("saved");
+    } catch {
+      setStatus("error");
+    }
+  }
+
+  return (
+    <details className="rounded-card border border-border bg-surface-1 px-card-padding text-text-primary">
+      <summary className="min-h-touch-target cursor-pointer py-3 text-body font-semibold">
+        {t("revision.settings")}
+      </summary>
+      {resource.error ? (
+        <div className="pb-3">
+          <p role="alert" className="text-danger">{t("revision.settingsError")}</p>
+          <Button variant="outline" onClick={resource.refetch}>{t("common.retry")}</Button>
+        </div>
+      ) : values ? (
+        <fieldset disabled={status === "saving"} className="min-w-0 border-t border-border pb-4 pt-2">
+          {(["isEnabled", "notificationsEnabled"] as const).map((field) => (
+            <label key={field} className="flex min-h-touch-target cursor-pointer items-center gap-3 text-body">
+              <input type="checkbox" className="size-5 shrink-0 text-base accent-accent-primary"
+                checked={values[field]} onChange={(event) => change({ [field]: event.target.checked })} />
+              {t(field === "isEnabled" ? "revision.auto" : "revision.notify")}
+            </label>
+          ))}
+          <fieldset className="mt-3 flex min-w-0 flex-wrap gap-2">
+            <legend className="mb-2 text-meta font-medium text-text-secondary">{t("revision.days")}</legend>
+            {[0, 1, 2, 3, 4, 5, 6].map((day) => {
+              const active = values.scheduleDays.includes(day);
+              return (
+                <Button key={day} size="sm" variant={active ? "primary" : "outline"} aria-pressed={active}
+                  onClick={() => change({ scheduleDays: active
+                    ? values.scheduleDays.filter((d) => d !== day)
+                    : [...values.scheduleDays, day].sort((a, b) => a - b) })}>
+                  {weekday.format(Date.UTC(2023, 0, 1 + day))}
+                </Button>
+              );
+            })}
+          </fieldset>
+          <Button className="mt-4" width="full-mobile" onClick={save}>
+            {t(status === "saving" ? "common.loading" : "revision.save")}
+          </Button>
+          {status === "saved" && <p role="status" className="mt-2 text-meta text-success">{t("revision.saved")}</p>}
+          {status === "error" && <p role="alert" className="mt-2 text-meta text-danger">{t("revision.saveError")}</p>}
+        </fieldset>
+      ) : <LoadingSkeleton className="mb-3 h-12" ariaLabel={t("common.loading")} />}
+    </details>
+  );
+}
 
 interface ReviewSession {
   queue: DueReviewItem[];
-  currentIndex: number;
+  total: number;
+  turn: number;
+  retries: Set<string>;
   completedCount: number;
   passedCount: number;
   currentStreak: number;
@@ -48,112 +163,107 @@ export default function RevisionPage() {
   const { logout } = useAuth();
   const router = useRouter();
   const { user, isHydrated } = useRequireAuth();
-  const { lang, t } = useLanguage();
+  const { lang, t: appText } = useLanguage();
+  const [arabic, setArabic] = useState(false);
+  const language = arabic ? "ar" : lang;
+  const { t, locale } = revisionCopy(language);
   const canFetch = isHydrated && !!user;
 
-  const dueItems = useApiResource<{ items: DueReviewItem[]; totalDue?: number }>(
-    canFetch ? "/reviews/due?limit=50" : null
-  );
-  const settings = useApiResource<{ settings: ReviewSettings }>(canFetch ? "/reviews/settings" : null);
-
-  const [view, setView] = useState<View>("landing");
+  const [type, setType] = useState("");
+  const [selectedModule, setSelectedModule] = useState<DueReviewsResponse["modules"][number] | null>(null);
+  const moduleId = selectedModule?.id ?? "";
+  const params = new URLSearchParams({ limit: "50" });
+  if (type) params.set("type", type);
+  if (moduleId) params.set("moduleId", moduleId);
+  const dueItems = useApiResource<DueReviewsResponse>(canFetch ? `/reviews/due?${params}` : null);
   const [session, setSession] = useState<ReviewSession | null>(null);
+  const pending = useRef(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const queue = dueItems.data?.items ?? [];
   const totalDue = dueItems.data?.totalDue ?? queue.length;
   const hasItems = queue.length > 0;
-  const isLoading = dueItems.isLoading || settings.isLoading;
-
-  const estimatedTime = useMemo(() => {
-    if (!session) return queue.length * ESTIMATED_SECONDS_PER_ITEM;
-    const remaining = session.queue.length - session.currentIndex;
-    return remaining * ESTIMATED_SECONDS_PER_ITEM;
-  }, [queue.length, session]);
-
-  const currentItem =
-    session && session.currentIndex < session.queue.length
-      ? session.queue[session.currentIndex]
-      : null;
-
-  const accuracyPct = useMemo(() => {
-    if (!session || session.completedCount === 0) return null;
-    return Math.round((session.passedCount / session.completedCount) * 100);
-  }, [session]);
+  const express = queue.filter((card) => !isReviewLocked(card)).slice(0, 5);
+  const estimatedTime = (session?.queue.length ?? queue.length) * ESTIMATED_SECONDS_PER_ITEM;
+  const currentItem = session?.queue[0];
+  const accuracyPct = session?.completedCount
+    ? Math.round((session.passedCount / session.completedCount) * 100) : null;
 
   function handleLogout() {
     logout();
     router.push("/login");
   }
 
-  function startSession() {
+  function startSession(cards: DueReviewItem[]) {
     setSession({
-      queue: [...queue],
-      currentIndex: 0,
+      queue: cards,
+      total: cards.length,
+      turn: 0,
+      retries: new Set(),
       completedCount: 0,
       passedCount: 0,
       currentStreak: 0,
       bestStreak: 0,
       nextDueDate: null,
     });
-    setView("reviewing");
     setError(null);
   }
 
-  const completeItem = useCallback(
-    async (quality: number, outcome?: RevisionOutcome) => {
-      if (!currentItem || isSubmitting) return;
-      setIsSubmitting(true);
-      setError(null);
+  function again() {
+    if (!session || !currentItem || pending.current || isReviewLocked(currentItem)) return;
+    // Rotate locally. Only a final rating (including "tomorrow") writes a
+    // schedule, so a retry never completes or counts the same item twice.
+    setSession({
+      ...session,
+      queue: [...session.queue.slice(1), currentItem],
+      turn: session.turn + 1,
+      retries: new Set(session.retries).add(currentItem.id),
+      currentStreak: 0,
+    });
+    setError(null);
+  }
 
-      try {
-        const response = await apiFetch<ReviewCompleteResponse>(
-          `/reviews/${currentItem.id}/complete`,
-          {
-            method: "POST",
-            body: JSON.stringify({ quality }),
-          }
-        );
-
-        const passed = quality >= 3 && outcome !== "wrong";
-
-        setSession((prev) => {
-          if (!prev) return prev;
-          const nextIndex = prev.currentIndex + 1;
-          const isDone = nextIndex >= prev.queue.length;
-          const nextStreak = passed ? prev.currentStreak + 1 : 0;
-          const nextBestStreak = Math.max(prev.bestStreak, nextStreak);
-
-          if (isDone) {
-            queueMicrotask(() => setView("summary"));
-          }
-
-          return {
-            ...prev,
-            currentIndex: nextIndex,
-            completedCount: prev.completedCount + 1,
-            passedCount: prev.passedCount + (passed ? 1 : 0),
-            currentStreak: nextStreak,
-            bestStreak: nextBestStreak,
-            nextDueDate: (() => {
-              const due = response.item.dueAt;
-              if (!prev.nextDueDate) return due;
-              return new Date(due).getTime() < new Date(prev.nextDueDate).getTime()
-                ? due
-                : prev.nextDueDate;
-            })(),
-          };
+  async function advance(action: "rate" | "remove" | "skip", quality?: number, outcome?: RevisionOutcome) {
+    if (!session || !currentItem || pending.current) return;
+    if (action === "rate" && (quality === undefined || isReviewLocked(currentItem))) return;
+    if (action === "remove" && !window.confirm(t("revision.confirmRemove"))) return;
+    pending.current = true;
+    setIsSubmitting(true);
+    setError(null);
+    try {
+      const next = { ...session, queue: session.queue.slice(1), turn: session.turn + 1 };
+      if (action === "remove") {
+        await apiFetch<void>(`/reviews/${currentItem.id}`, { method: "DELETE" });
+      } else if (action === "rate" && quality !== undefined) {
+        const { item } = await apiFetch<ReviewCompleteResponse>(`/reviews/${currentItem.id}/complete`, {
+          method: "POST", body: JSON.stringify({ quality }),
         });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : t("revision.saveError");
-        setError(message);
-      } finally {
-        setIsSubmitting(false);
+        const passed = quality >= 3 && outcome !== "wrong" && !session.retries.has(currentItem.id);
+        next.completedCount++;
+        if (passed) next.passedCount++;
+        next.currentStreak = passed ? session.currentStreak + 1 : 0;
+        next.bestStreak = Math.max(next.bestStreak, next.currentStreak);
+        if (!next.nextDueDate || Date.parse(item.dueAt) < Date.parse(next.nextDueDate)) {
+          next.nextDueDate = item.dueAt;
+        }
       }
-    },
-    [currentItem, isSubmitting, t]
-  );
+      if (action !== "skip") invalidateApiResourceCache("/reviews/due");
+      setSession(next);
+    } catch {
+      setError(t(action === "remove" ? "revision.removeError" : "revision.saveError"));
+    } finally {
+      pending.current = false;
+      setIsSubmitting(false);
+    }
+  }
+
+  function returnToQueue() {
+    if (pending.current) return;
+    setSession(null);
+    setError(null);
+    dueItems.refetch();
+  }
 
   if (!isHydrated || !user) {
     return (
@@ -167,20 +277,53 @@ export default function RevisionPage() {
     <>
       <AppHeader user={user} onLogout={handleLogout} />
 
-      <main className="mx-auto w-full max-w-3xl flex-1 px-card-padding py-section-gap">
+      <main lang={language} dir={arabic ? "rtl" : "ltr"}
+        className="mx-auto w-full max-w-3xl flex-1 overflow-x-clip px-card-padding pt-section-gap pb-24">
         {/* Hero */}
         <section aria-label={t("revision.heroAria")} className="text-center">
-          <p className="text-meta font-medium uppercase tracking-wide text-accent-soft">{t("revision.kicker")}</p>
-          <h1 className="mt-2 font-display text-h1 font-bold leading-tight text-text-primary md:text-hero">{t("nav.revision")}</h1>
-          <p className="mx-auto mt-3 max-w-xl text-body text-text-secondary">
-            {t("revision.heroSubtitle")}
-          </p>
+          <div className="mx-auto flex max-w-xl items-center justify-between gap-2">
+            <p className="text-meta font-medium text-accent-soft">{t("revision.kicker")}</p>
+            <Button variant="ghost" size="sm" lang={arabic ? lang : "ar"} onClick={() => setArabic(!arabic)}>
+              {arabic ? appText(lang === "fr" ? "language.french" : "language.english") : appText("revision.arabic")}
+            </Button>
+          </div>
+          <h1 className="font-display text-h1 font-bold leading-tight text-text-primary">{t("nav.revision")}</h1>
+          {!session && (
+            <p className="mx-auto mt-2 max-w-xl text-body text-text-secondary">{t("revision.heroSubtitle")}</p>
+          )}
         </section>
 
         {/* Landing view */}
-        {view === "landing" && (
-          <>
-            {isLoading ? (
+        {!session && (
+          <div className="mx-auto mt-5 flex max-w-xl flex-col gap-4">
+            <div className="grid grid-cols-2 gap-3">
+              <label className="min-w-0 text-meta font-medium text-text-secondary">
+                {t("revision.type")}
+                <select value={type} onChange={(event) => setType(event.target.value)}
+                  className="mt-1 block min-h-touch-target w-full rounded-input border border-border bg-surface-1 px-2 text-base text-text-primary">
+                  <option value="">{t("revision.allTypes")}</option>
+                  <option value="question">{t("revision.questions")}</option>
+                  <option value="lesson">{t("revision.lessons")}</option>
+                  <option value="flashcard">{t("revision.flashcards")}</option>
+                </select>
+              </label>
+              <label className="min-w-0 text-meta font-medium text-text-secondary">
+                {t("revision.module")}
+                <select value={moduleId} onChange={(event) => {
+                  setSelectedModule(dueItems.data?.modules.find((entry) => entry.id === event.target.value) ?? null);
+                }}
+                  className="mt-1 block min-h-touch-target w-full rounded-input border border-border bg-surface-1 px-2 text-base text-text-primary">
+                  <option value="">{t("revision.allModules")}</option>
+                  {selectedModule && !dueItems.data?.modules?.some((entry) => entry.id === moduleId) && (
+                    <option value={moduleId}>{selectedModule.name}</option>
+                  )}
+                  {dueItems.data?.modules?.map((module) => (
+                    <option key={module.id} value={module.id}>{module.name}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {dueItems.isLoading ? (
               <div className="mx-auto mt-section-gap flex max-w-lg flex-col gap-4">
                 <div className="rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
                   <LoadingSkeleton className="h-5 w-40" ariaLabel={t("revision.loadRevisions")} />
@@ -202,15 +345,15 @@ export default function RevisionPage() {
                 </button>
               </div>
             ) : !hasItems ? (
-              <div className="mx-auto mt-section-gap max-w-lg">
-                <EmptyState
-                  title={t("revision.emptyTitle")}
-                  description={t("revision.emptyDesc")}
-                  action={{ label: t("dashboard.createQcm"), href: "/qcm" }}
-                />
-              </div>
+              <EmptyState
+                title={t("revision.emptyTitle")}
+                description={t(type || moduleId ? "revision.noMatch" : "revision.emptyDesc")}
+                action={type || moduleId
+                  ? { label: t("revision.reset"), onClick: () => { setType(""); setSelectedModule(null); } }
+                  : { label: t("dashboard.createQcm"), href: "/qcm" }}
+              />
             ) : (
-              <div className="mx-auto mt-section-gap max-w-lg">
+              <div>
                 <article
                   aria-live="polite"
                   className="rounded-card border border-border bg-surface-1 p-card-padding shadow-card"
@@ -228,7 +371,7 @@ export default function RevisionPage() {
                         </p>
                       )}
                     </div>
-                    <div className="text-right">
+                    <div className="text-end">
                       <p className="font-display text-h3 font-semibold text-text-primary">
                         ~{formatDuration(estimatedTime, t)}
                       </p>
@@ -236,45 +379,31 @@ export default function RevisionPage() {
                     </div>
                   </div>
 
-                  <ProgressBar
-                    className="mt-4"
-                    value={0}
-                    label={t("revision.sessionProgress")}
-                    valueLabel="0%"
-                    tone="primary"
-                  />
+                  <Button width="full" className="mt-4" onClick={() => startSession(queue)}>
+                    {t("revision.start")}
+                  </Button>
+                  {express.length === 5 && queue.length > 5 && (
+                    <Button width="full" variant="outline" className="mt-2" onClick={() => startSession(express)}>
+                      {t("revision.express")}
+                    </Button>
+                  )}
                 </article>
-
-                <button
-                  type="button"
-                  onClick={startSession}
-                  className="mt-4 inline-flex min-h-touch-target w-full items-center justify-center gap-2 rounded-control bg-accent-primary px-5 text-body font-medium text-on-accent shadow-glow-primary transition hover:brightness-110 active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                >
-                  {t("revision.start")}
-                </button>
-
-                {settings.data?.settings && settings.data.settings.isEnabled && (
-                  <p className="mt-3 text-center text-caption text-text-tertiary">
-                    {t("revision.enabledDays", {
-                      days:
-                        settings.data.settings.scheduleDays.length > 0
-                          ? settings.data.settings.scheduleDays.join(", ")
-                          : t("revision.noDays"),
-                    })}
-                  </p>
-                )}
               </div>
             )}
-          </>
+            {!dueItems.isLoading && !dueItems.error && dueItems.data?.stats && (
+              <MemorySummary stats={dueItems.data.stats} language={language} />
+            )}
+            <ReviewPreferences language={language} />
+          </div>
         )}
 
         {/* Reviewing view with live progress, accuracy pill & combo streak badge */}
-        {view === "reviewing" && session && currentItem && (
+        {session && currentItem && (
           <div className="mx-auto mt-section-gap max-w-xl">
             <div className="mb-4 rounded-panel border border-border bg-surface-1 p-3.5 shadow-card">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-meta font-semibold tabular-nums text-text-primary">
-                  {session.currentIndex + 1} / {session.queue.length}
+                  {session.total - session.queue.length + 1} / {session.total}
                 </span>
 
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -305,23 +434,28 @@ export default function RevisionPage() {
               </div>
 
               <ProgressBar
-                value={session.completedCount}
-                max={session.queue.length}
+                value={session.total - session.queue.length}
+                max={session.total}
                 label={t("revision.sessionProgress")}
                 tone={session.currentStreak >= 3 ? "success" : "primary"}
               />
             </div>
 
             <RevisionCard
+              key={`${currentItem.id}:${session.turn}`}
               item={currentItem}
+              language={language}
+              retrying={session.retries.has(currentItem.id)}
               isSubmitting={isSubmitting}
               error={error}
-              onRate={completeItem}
+              onAgain={again}
+              onSkip={() => advance("skip")}
+              onRate={(quality, outcome) => advance("rate", quality, outcome)}
             />
 
             <div className="mt-3 flex items-center justify-between text-caption text-text-tertiary">
               <span>
-                {t(session.completedCount > 1 ? "revision.doneMany" : "revision.doneOne", {
+                {t(session.completedCount === 1 ? "revision.doneOne" : "revision.doneMany", {
                   count: session.completedCount,
                 })}
               </span>
@@ -331,11 +465,19 @@ export default function RevisionPage() {
                 })}
               </span>
             </div>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <Button size="sm" variant="outline" disabled={isSubmitting} onClick={returnToQueue}>
+                {t("revision.finish")}
+              </Button>
+              <Button size="sm" variant="ghost" disabled={isSubmitting} onClick={() => advance("remove")}>
+                {t("revision.remove")}
+              </Button>
+            </div>
           </div>
         )}
 
         {/* End-of-queue celebration summary card */}
-        {view === "summary" && session && (
+        {session && !currentItem && (
           <div className="mx-auto mt-section-gap max-w-lg">
             <article
               aria-live="polite"
@@ -344,19 +486,19 @@ export default function RevisionPage() {
             >
               <div className="text-center">
                 <div className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-full bg-accent-revision/15 text-2xl">
-                  {accuracyPct !== null && accuracyPct >= 80 ? "🏆" : "🎉"}
+                  {accuracyPct === null ? "–" : accuracyPct >= 80 ? "🏆" : "🎉"}
                 </div>
                 <h2 className="mt-2 font-display text-h2 font-bold text-text-primary">
                   {t("revision.summaryTitle")}
                 </h2>
                 <p className="mt-1 text-meta text-text-secondary">
-                  {accuracyPct !== null && accuracyPct >= 80
+                  {accuracyPct === null ? t("revision.noneGraded") : accuracyPct >= 80
                     ? t("revision.summaryGreat")
                     : t("revision.summaryKeepGoing")}
                 </p>
               </div>
 
-              <div className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              {accuracyPct !== null && <div className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                 <div className="rounded-panel border border-border bg-surface-2/70 px-3 py-3 text-center">
                   <p className="font-display text-h2 font-bold tabular-nums text-text-primary">
                     {session.completedCount}
@@ -367,7 +509,7 @@ export default function RevisionPage() {
                   <p className="font-display text-h2 font-bold tabular-nums text-success">
                     {accuracyPct ?? 0}%
                   </p>
-                  <p className="text-caption text-text-secondary">{t("revision.accuracyLabel")}</p>
+                  <p className="text-caption text-text-secondary">{t("revision.firstTry")}</p>
                 </div>
                 <div className="rounded-panel border border-warning/35 bg-warning/8 px-3 py-3 text-center">
                   <p className="font-display text-h2 font-bold tabular-nums text-warning">
@@ -381,18 +523,20 @@ export default function RevisionPage() {
                   </p>
                   <p className="text-caption text-text-secondary">{t("revision.toReview")}</p>
                 </div>
-              </div>
+              </div>}
 
-              <ProgressBar
+              {accuracyPct !== null && <ProgressBar
                 className="mt-4"
-                value={accuracyPct ?? 0}
+                value={accuracyPct}
                 label={t("revision.successRate")}
-                tone={(accuracyPct ?? 0) >= 80 ? "success" : "primary"}
-              />
+                tone={accuracyPct >= 80 ? "success" : "primary"}
+              />}
 
               {session.nextDueDate && (
                 <p className="mt-4 text-center text-meta text-text-secondary">
-                  {t("revision.nextDue")} <strong className="text-text-primary">{formatDate(session.nextDueDate, lang)}</strong>
+                  {t("revision.nextDue")} <strong className="text-text-primary">
+                    {new Date(session.nextDueDate).toLocaleDateString(locale, { dateStyle: "long", timeZone: "Africa/Algiers" })}
+                  </strong>
                 </p>
               )}
             </article>
@@ -408,12 +552,7 @@ export default function RevisionPage() {
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setView("landing");
-                    setSession(null);
-                    setError(null);
-                    dueItems.refetch();
-                  }}
+                  onClick={returnToQueue}
                   className="inline-flex min-h-touch-target w-full items-center justify-center gap-2 rounded-control border border-border px-4 text-meta font-medium text-text-primary transition hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                 >
                   {t("revision.backToReviews")}

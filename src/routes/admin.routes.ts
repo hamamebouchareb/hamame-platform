@@ -6,6 +6,7 @@ import { jsonObject, uuidParam } from "../lib/common-schemas";
 import { invalidateAccountState, requireAuth } from "../middleware/auth";
 import { invalidateQcmBlockCache } from "../middleware/qcmGuard";
 import { requireRole } from "../middleware/requireRole";
+import { isAdminRole, lockAndAuthorizeUserMutation } from "../lib/admin-role-policy";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { expireSubscriptions } from "../jobs/expireSubscriptions";
@@ -87,15 +88,15 @@ async function getAdminAnalytics(req: Request, res: Response, next: NextFunction
     // Excludes 'deleted' accounts: a soft-deleted user (see DELETE /api/users/me) is no
     // longer a real user of the product, so counting them as part of "total users" would
     // overstate the platform's actual user base.
-    const totalUsersPromise = prisma.user.count({ where: { status: { not: "deleted" } } });
+    const totalUsers = await prisma.user.count({ where: { status: { not: "deleted" } } });
 
-    const activeSubscriptionGroupsPromise = prisma.subscription.groupBy({
+    const activeSubscriptionGroups = await prisma.subscription.groupBy({
       by: ["planId"],
       where: { status: "active" },
       _count: true,
     });
 
-    const totalCompletedStudySessionsPromise = prisma.studySession.count({
+    const totalCompletedStudySessions = await prisma.studySession.count({
       where: { completedAt: { not: null } },
     });
 
@@ -105,39 +106,14 @@ async function getAdminAnalytics(req: Request, res: Response, next: NextFunction
     // 'archived' when a newer version is approved (see review.routes.ts's approveContent),
     // so a lesson with multiple historically-approved versions is counted once per
     // version here, not once per lesson.
-    const totalApprovedLessonsPromise = prisma.lessonVersion.count({ where: { status: "approved" } });
-
-    const totalApprovedQuestionsPromise = prisma.question.count({ where: { status: "approved" } });
-
-    const openReportCountPromise = prisma.report.count({ where: { status: "open" } });
-
-    const facultiesPromise = prisma.faculty.findMany({
-      select: { id: true, name: true },
-      orderBy: { name: "asc" },
-    });
-
-    const [
-      totalUsers,
-      activeSubscriptionGroups,
-      totalCompletedStudySessions,
-      totalApprovedLessons,
-      totalApprovedQuestions,
-      openReportCount,
-      faculties,
-    ] = await Promise.all([
-      totalUsersPromise,
-      activeSubscriptionGroupsPromise,
-      totalCompletedStudySessionsPromise,
-      totalApprovedLessonsPromise,
-      totalApprovedQuestionsPromise,
-      openReportCountPromise,
-      facultiesPromise,
-    ]);
+    const totalApprovedLessons = await prisma.lessonVersion.count({ where: { status: "approved" } });
+    const totalApprovedQuestions = await prisma.question.count({ where: { status: "approved" } });
+    const openReportCount = await prisma.report.count({ where: { status: "open" } });
 
     // Subscription.groupBy only returns planId, not the plan's name, so a second batched
     // lookup resolves the names actually used (never one query per subscription/plan).
     const planIds = activeSubscriptionGroups.map((group) => group.planId);
-    const plans = await prisma.plan.findMany({ where: { id: { in: planIds } }, select: { id: true, name: true } });
+    const plans = await prisma.plan.findMany({ where: { id: { in: planIds } }, take: planIds.length, select: { id: true, name: true } });
     const planNameById = new Map(plans.map((plan) => [plan.id, plan.name]));
 
     const activeSubscriptionsByPlan: Record<string, number> = {};
@@ -146,37 +122,27 @@ async function getAdminAnalytics(req: Request, res: Response, next: NextFunction
       activeSubscriptionsByPlan[planName] = group._count;
     }
 
-    // Faculties are a small, bounded set (per docs/hamame_database_schema.md, this is
-    // meant to stay faculty-agnostic but not high-cardinality), and Lesson/Question don't
-    // carry a facultyId directly — they only reach it via unit -> module -> year ->
-    // faculty. A single grouped Prisma query across that whole chain for two different
-    // models isn't expressible without raw SQL, so this runs 2 queries per faculty
-    // (in parallel) instead of one query per faculty per model in a serial loop, per
-    // BR-15 rollout-gating needs.
-    const facultyContentCoverage = await Promise.all(
-      faculties.map(async (faculty) => {
-        const [approvedLessonCount, approvedQuestionCount] = await Promise.all([
-          prisma.lessonVersion.count({
-            where: {
-              status: "approved",
-              lesson: { unit: { module: { year: { facultyId: faculty.id } } } },
-            },
-          }),
-          prisma.question.count({
-            where: {
-              status: "approved",
-              unit: { module: { year: { facultyId: faculty.id } } },
-            },
-          }),
-        ]);
-        return {
-          facultyId: faculty.id,
-          facultyName: faculty.name,
-          approvedLessonCount,
-          approvedQuestionCount,
-        };
-      })
-    );
+    // Aggregate each source before joining so a unit's questions never multiply
+    // its approved versions. Keep faculties with no content in the report.
+    const facultyContentCoverage = await prisma.$queryRaw<Array<{
+      facultyId: string; facultyName: string; approvedLessonCount: number; approvedQuestionCount: number;
+    }>>`
+      SELECT f.id AS "facultyId", f.name AS "facultyName",
+             COALESCE(SUM(l.n), 0)::int AS "approvedLessonCount",
+             COALESCE(SUM(q.n), 0)::int AS "approvedQuestionCount"
+      FROM faculties f
+      LEFT JOIN years y ON y.faculty_id = f.id
+      LEFT JOIN modules m ON m.year_id = y.id
+      LEFT JOIN units u ON u.module_id = m.id
+      LEFT JOIN (
+        SELECT lesson.unit_id, COUNT(*) AS n FROM lesson_versions v
+        JOIN lessons lesson ON lesson.id = v.lesson_id
+        WHERE v.status = 'approved' GROUP BY lesson.unit_id
+      ) l ON l.unit_id = u.id
+      LEFT JOIN (
+        SELECT unit_id, COUNT(*) AS n FROM questions WHERE status = 'approved' GROUP BY unit_id
+      ) q ON q.unit_id = u.id
+      GROUP BY f.id, f.name ORDER BY f.name`;
 
     res.status(200).json({
       totalUsers,
@@ -488,27 +454,22 @@ const adminUserActionSelect = {
 async function adminVerifyUserEmail(req: Request, res: Response, next: NextFunction) {
   try {
     const { id } = req.params as { id: string };
-    const existing = await prisma.user.findUnique({
-      where: { id },
-      select: adminUserActionSelect,
-    });
-    if (!existing) {
-      throw new ApiError(404, "USER_NOT_FOUND", "No user exists with this id.");
-    }
-    if (existing.status === "deleted") {
-      throw new ApiError(409, "INVALID_STATUS", "Cannot verify a deleted account.");
-    }
-    if (existing.emailVerifiedAt) {
-      return res.status(200).json({ user: existing });
-    }
-    const updated = await prisma.user.update({
-      where: { id },
-      data: {
-        emailVerifiedAt: new Date(),
-        verificationTokenHash: null,
-        verificationTokenExpiresAt: null,
-      },
-      select: adminUserActionSelect,
+    const updated = await prisma.$transaction(async (tx) => {
+      const target = await lockAndAuthorizeUserMutation(tx, req.auth!.userId, id, "verify-email");
+      if (target.status === "deleted") {
+        throw new ApiError(409, "INVALID_STATUS", "Cannot verify a deleted account.");
+      }
+      const existing = await tx.user.findUniqueOrThrow({ where: { id }, select: adminUserActionSelect });
+      if (existing.emailVerifiedAt) return existing;
+      return tx.user.update({
+        where: { id },
+        data: {
+          emailVerifiedAt: new Date(),
+          verificationTokenHash: null,
+          verificationTokenExpiresAt: null,
+        },
+        select: adminUserActionSelect,
+      });
     });
     res.status(200).json({ user: updated });
   } catch (err) {
@@ -532,33 +493,19 @@ const adminUserStatusSchema = z.object({
 // the auth account-state cache so a scraper/abuser is logged out on their next request.
 async function adminUpdateUserStatus(req: Request, res: Response, next: NextFunction) {
   try {
-    const { id } = req.params as { id: string };
+    const id = req.params.id.toLowerCase();
     const { status } = req.body as z.infer<typeof adminUserStatusSchema>;
 
-    if (id === req.auth!.userId && status === "suspended") {
+    if (id === req.auth!.userId.toLowerCase() && status === "suspended") {
       throw new ApiError(400, "SELF_SUSPEND_NOT_ALLOWED", "You cannot suspend your own account.");
     }
 
-    const existing = await prisma.user.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        status: true,
-        userRoles: { select: { role: { select: { name: true } } } },
-      },
-    });
-    if (!existing) {
-      throw new ApiError(404, "USER_NOT_FOUND", "No user exists with this id.");
-    }
-    if (existing.status === "deleted") {
-      throw new ApiError(409, "INVALID_STATUS", "Cannot modify the status of a deleted account.");
-    }
-    const targetRoles = existing.userRoles.map((ur) => ur.role.name);
-    if (status === "suspended" && targetRoles.includes("super_admin")) {
-      throw new ApiError(403, "FORBIDDEN", "A super_admin account cannot be suspended.");
-    }
-
     const updated = await prisma.$transaction(async (tx) => {
+      const action = status === "suspended" ? "suspend" : "reactivate";
+      const target = await lockAndAuthorizeUserMutation(tx, req.auth!.userId, id, action);
+      if (target.status === "deleted") {
+        throw new ApiError(409, "INVALID_STATUS", "Cannot modify the status of a deleted account.");
+      }
       return tx.user.update({
         where: { id },
         data:
@@ -594,44 +541,29 @@ const adminQcmBlockSchema = z.object({
 // Blocks only QCM endpoints (403 QCM_CONTENT_BLOCKED); login/profile/billing stay open.
 async function adminUpdateQcmBlock(req: Request, res: Response, next: NextFunction) {
   try {
-    const { id } = req.params as { id: string };
+    const id = req.params.id.toLowerCase();
     const { blocked, reason } = req.body as z.infer<typeof adminQcmBlockSchema>;
 
-    if (blocked && id === req.auth!.userId) {
+    if (blocked && id === req.auth!.userId.toLowerCase()) {
       throw new ApiError(400, "SELF_BLOCK_NOT_ALLOWED", "You cannot QCM-block your own account.");
     }
 
-    const existing = await prisma.user.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        status: true,
-        userRoles: { select: { role: { select: { name: true } } } },
-      },
-    });
-    if (!existing) {
-      throw new ApiError(404, "USER_NOT_FOUND", "No user exists with this id.");
-    }
-    if (existing.status === "deleted") {
-      throw new ApiError(409, "INVALID_STATUS", "Cannot modify QCM access for a deleted account.");
-    }
-    const targetRoles = existing.userRoles.map((ur) => ur.role.name);
-    if (blocked && targetRoles.includes("super_admin")) {
-      throw new ApiError(403, "FORBIDDEN", "A super_admin account cannot be QCM-blocked.");
-    }
-
-    const updated = await prisma.user.update({
-      where: { id },
-      data: blocked
-        ? {
-            qcmBlockedAt: new Date(),
-            qcmBlockedReason: reason && reason.length > 0 ? reason : "ADMIN_MANUAL_BLOCK",
-          }
-        : {
-            qcmBlockedAt: null,
-            qcmBlockedReason: null,
-          },
-      select: adminUserActionSelect,
+    const updated = await prisma.$transaction(async (tx) => {
+      const action = blocked ? "qcm-block" : "qcm-unblock";
+      const target = await lockAndAuthorizeUserMutation(tx, req.auth!.userId, id, action);
+      if (target.status === "deleted") {
+        throw new ApiError(409, "INVALID_STATUS", "Cannot modify QCM access for a deleted account.");
+      }
+      return tx.user.update({
+        where: { id },
+        data: blocked
+          ? {
+              qcmBlockedAt: new Date(),
+              qcmBlockedReason: reason && reason.length > 0 ? reason : "ADMIN_MANUAL_BLOCK",
+            }
+          : { qcmBlockedAt: null, qcmBlockedReason: null },
+        select: adminUserActionSelect,
+      });
     });
 
     invalidateQcmBlockCache(id);
@@ -898,31 +830,30 @@ async function patchUserLimits(req: Request, res: Response, next: NextFunction) 
   try {
     const { id } = req.params as { id: string };
     const body = req.body as z.infer<typeof userLimitsPatchSchema>;
-    const existing = await prisma.user.findUnique({ where: { id }, select: { id: true } });
-    if (!existing) {
-      throw new ApiError(404, "USER_NOT_FOUND", "No user exists with this id.");
-    }
-    const user = await prisma.user.update({
-      where: { id },
-      data: {
-        ...(body.dailyQuestionLimitOverride !== undefined
-          ? { dailyQuestionLimitOverride: body.dailyQuestionLimitOverride }
-          : {}),
-        ...(body.unlimitedQuestionsOverride !== undefined
-          ? { unlimitedQuestionsOverride: body.unlimitedQuestionsOverride }
-          : {}),
-        ...(body.aiDailyAllowanceOverride !== undefined
-          ? { aiDailyAllowanceOverride: body.aiDailyAllowanceOverride }
-          : {}),
-      },
-      select: {
-        id: true,
-        email: true,
-        fullName: true,
-        dailyQuestionLimitOverride: true,
-        unlimitedQuestionsOverride: true,
-        aiDailyAllowanceOverride: true,
-      },
+    const user = await prisma.$transaction(async (tx) => {
+      await lockAndAuthorizeUserMutation(tx, req.auth!.userId, id, "limits");
+      return tx.user.update({
+        where: { id },
+        data: {
+          ...(body.dailyQuestionLimitOverride !== undefined
+            ? { dailyQuestionLimitOverride: body.dailyQuestionLimitOverride }
+            : {}),
+          ...(body.unlimitedQuestionsOverride !== undefined
+            ? { unlimitedQuestionsOverride: body.unlimitedQuestionsOverride }
+            : {}),
+          ...(body.aiDailyAllowanceOverride !== undefined
+            ? { aiDailyAllowanceOverride: body.aiDailyAllowanceOverride }
+            : {}),
+        },
+        select: {
+          id: true,
+          email: true,
+          fullName: true,
+          dailyQuestionLimitOverride: true,
+          unlimitedQuestionsOverride: true,
+          aiDailyAllowanceOverride: true,
+        },
+      });
     });
     const dailyQuestions = await getDailyQuestionsView(prisma, id);
     const aiCredits = await resolveAiCreditAllowances(prisma, id);
@@ -1193,10 +1124,9 @@ router.post("/jobs/send-daily-push-reminders", requireAdmin, runSendDailyPushRem
 // ============================================================================
 // Admin role management — POST/DELETE /api/admin/users/:id/roles(/:roleName).
 //
-// Roles are otherwise seed-script-only (prisma/seed.ts ROLE_NAMES), so these are the only
-// endpoints that promote/demote a user's roles without direct DB access. Both routes are
-// role-gated to Admins/Super Admins via requireRole below (see the top-of-file comment),
-// and both are idempotent: granting an already-held role or revoking a never-held one
+// Both routes require an admin. Only super_admin may change admin-level roles
+// or manage accounts holding either of them. Authorized changes are idempotent:
+// granting an already-held role or revoking a never-held one
 // returns 200 with the unchanged list rather than erroring.
 // ============================================================================
 
@@ -1238,13 +1168,15 @@ async function getRoleNames(userId: string): Promise<string[]> {
 // idempotent, no-op when the user already has the role. Used by the POST
 // /users/:id/roles endpoint AND the instructor-application approve flow (which grants
 // inside its status-update transaction), so the lookup-or-create business rule lives in
-// exactly one place. `db` defaults to the global client but accepts a transaction client.
+// exactly one place. Authorize in the same transaction for both paths.
 // Returns true when the row was created, false when the role was already granted.
 async function grantRoleByName(
-  db: Prisma.TransactionClient | typeof prisma,
+  db: Prisma.TransactionClient,
+  actorId: string,
   userId: string,
   roleName: string
 ): Promise<boolean> {
+  await lockAndAuthorizeUserMutation(db, actorId, userId, { type: "grant", roleName });
   const role = await db.role.findUnique({ where: { name: roleName } });
   if (!role) {
     // Shouldn't happen post-seed (name is @unique and ROLE_NAMES is seeded), but a
@@ -1285,26 +1217,10 @@ router.get("/users/:id/roles", requireAdmin, validateParams(uuidParam("id")), ge
 // POST /api/admin/users/:id/roles — grant a role.
 async function grantRole(req: Request, res: Response, next: NextFunction) {
   try {
-    const { id } = req.params;
+    const id = req.params.id.toLowerCase();
     const { roleName } = req.body as z.infer<typeof grantRoleSchema>;
 
-    const actorRoles = await getRoleNames(req.auth!.userId);
-    const actorIsSuperAdmin = actorRoles.includes("super_admin");
-    if (roleName === "super_admin" && !actorIsSuperAdmin) {
-      throw new ApiError(403, "FORBIDDEN", "Only a super_admin can grant the super_admin role.");
-    }
-
-    const user = await prisma.user.findUnique({ where: { id } });
-    if (!user) {
-      throw new ApiError(404, "USER_NOT_FOUND", "No user exists with this id.");
-    }
-
-    const targetRoles = await getRoleNames(id);
-    if (targetRoles.includes("super_admin") && !actorIsSuperAdmin) {
-      throw new ApiError(403, "FORBIDDEN", "Only a super_admin can modify roles on a super_admin.");
-    }
-
-    const granted = await grantRoleByName(prisma, id, roleName);
+    const granted = await prisma.$transaction((tx) => grantRoleByName(tx, req.auth!.userId, id, roleName));
     invalidateAccountState(id);
 
     const roles = await getRoleNames(id);
@@ -1326,17 +1242,11 @@ router.post(
 // DELETE /api/admin/users/:id/roles/:roleName — revoke a role.
 async function revokeRole(req: Request, res: Response, next: NextFunction) {
   try {
-    const { id, roleName } = req.params;
+    const id = req.params.id.toLowerCase();
+    const { roleName } = req.params;
 
-    const actorRoles = await getRoleNames(req.auth!.userId);
-    const actorIsSuperAdmin = actorRoles.includes("super_admin");
-    if (roleName === "super_admin" && !actorIsSuperAdmin) {
-      throw new ApiError(403, "FORBIDDEN", "Only a super_admin can revoke the super_admin role.");
-    }
-
-    // Self-lockout protection: an admin must not be able to strip their own gate.
-    // Removing another user's admin/super_admin, or your own non-admin roles, stays fine.
-    if (req.auth!.userId === id && (roleName === "admin" || roleName === "super_admin")) {
+    // Even a super_admin must not be able to strip their own gate.
+    if (req.auth!.userId.toLowerCase() === id && isAdminRole(roleName)) {
       throw new ApiError(
         400,
         "CANNOT_SELF_REVOKE_ADMIN",
@@ -1344,31 +1254,15 @@ async function revokeRole(req: Request, res: Response, next: NextFunction) {
       );
     }
 
-    const user = await prisma.user.findUnique({ where: { id } });
-    if (!user) {
-      throw new ApiError(404, "USER_NOT_FOUND", "No user exists with this id.");
-    }
-
-    const targetRoles = await getRoleNames(id);
-    if (targetRoles.includes("super_admin") && !actorIsSuperAdmin) {
-      throw new ApiError(403, "FORBIDDEN", "Only a super_admin can modify roles on a super_admin.");
-    }
-
-    const role = await prisma.role.findUnique({ where: { name: roleName } });
-    if (!role) {
-      throw new ApiError(404, "ROLE_NOT_FOUND", `No role named '${roleName}' exists.`);
-    }
-
-    const existing = await prisma.userRole.findUnique({
-      where: { userId_roleId: { userId: id, roleId: role.id } },
+    await prisma.$transaction(async (tx) => {
+      await lockAndAuthorizeUserMutation(tx, req.auth!.userId, id, { type: "revoke", roleName });
+      const role = await tx.role.findUnique({ where: { name: roleName } });
+      if (!role) {
+        throw new ApiError(404, "ROLE_NOT_FOUND", `No role named '${roleName}' exists.`);
+      }
+      // Unique pair: deleting zero rows is an idempotent success.
+      await tx.userRole.deleteMany({ where: { userId: id, roleId: role.id } });
     });
-    if (!existing) {
-      // Idempotent success: the user doesn't hold this role, so nothing to remove.
-      const roles = await getRoleNames(id);
-      return res.status(200).json({ user: { id, roles } });
-    }
-
-    await prisma.userRole.delete({ where: { userId_roleId: { userId: id, roleId: role.id } } });
     invalidateAccountState(id);
 
     const roles = await getRoleNames(id);
@@ -1455,12 +1349,13 @@ async function approveInstructorApplication(req: Request, res: Response, next: N
     // Grant the 'instructor' role in the same transaction as the status flip. grantRoleByName
     // is idempotent, so even an already-instructor applicant (edge case) approves cleanly.
     const updated = await prisma.$transaction(async (tx) => {
-      await grantRoleByName(tx, application.userId, "instructor");
+      await grantRoleByName(tx, reviewerId, application.userId, "instructor");
       return tx.instructorApplication.update({
         where: { id },
         data: { status: "approved", reviewedBy: reviewerId, reviewedAt: new Date() },
       });
     });
+    invalidateAccountState(application.userId);
 
     res.status(200).json({ application: updated });
   } catch (err) {
@@ -1538,17 +1433,14 @@ async function awardBadge(req: Request, res: Response, next: NextFunction) {
     const { id } = req.params;
     const { badgeId } = req.body as z.infer<typeof awardBadgeSchema>;
 
-    const user = await prisma.user.findUnique({ where: { id }, select: { id: true } });
-    if (!user) {
-      throw new ApiError(404, "USER_NOT_FOUND", "No user exists with this id.");
-    }
-
-    const badge = await prisma.badge.findUnique({ where: { id: badgeId }, select: { id: true } });
-    if (!badge) {
-      throw new ApiError(404, "BADGE_NOT_FOUND", "No badge exists with this id.");
-    }
-
-    const { userBadge, created } = await awardBadgeIdempotent(prisma, id, badgeId);
+    const { userBadge, created } = await prisma.$transaction(async (tx) => {
+      await lockAndAuthorizeUserMutation(tx, req.auth!.userId, id, "badge");
+      const badge = await tx.badge.findUnique({ where: { id: badgeId }, select: { id: true } });
+      if (!badge) {
+        throw new ApiError(404, "BADGE_NOT_FOUND", "No badge exists with this id.");
+      }
+      return awardBadgeIdempotent(tx, id, badgeId);
+    });
     // Same badge-earned push hook as the automatic trigger (sessions.routes.ts) — see
     // notifyBadgeEarned's doc comment in src/lib/badge-awards.ts for why both call sites
     // trigger it themselves rather than it living inside awardBadgeIdempotent. Only on

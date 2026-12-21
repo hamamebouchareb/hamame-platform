@@ -25,6 +25,7 @@ import {
   Button,
   ConfirmDialog,
   EmptyState,
+  EnqueueReviewButton,
   ErrorState,
   Icon,
   Input,
@@ -566,13 +567,14 @@ export default function NotesPage() {
             <Input
               id="notes-search"
               type="search"
+              className="text-base"
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
               placeholder={t("notesHub.searchPh")}
             />
           </label>
 
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             <label htmlFor="notes-sort" className="sr-only">
               {t("notesHub.sortLabel")}
             </label>
@@ -580,7 +582,7 @@ export default function NotesPage() {
               id="notes-sort"
               value={sortMode}
               onChange={(e) => setSortMode(e.target.value as SortMode)}
-              className="min-h-touch-target rounded-input border border-border bg-surface-2 px-3 py-2 text-meta font-medium text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring"
+              className="min-h-touch-target min-w-0 flex-1 rounded-input border border-border bg-surface-2 px-3 py-2 text-base font-medium text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring"
             >
               <option value="newest">{t("notesHub.sortNewest")}</option>
               <option value="favorites">{t("notesHub.sortFavorites")}</option>
@@ -591,7 +593,7 @@ export default function NotesPage() {
             <div
               role="group"
               aria-label={t("notesHub.viewModeAria")}
-              className="inline-flex rounded-pill border border-border bg-surface-2 p-0.5"
+              className="inline-flex shrink-0 rounded-pill border border-border bg-surface-2 p-0.5"
             >
               <button
                 type="button"
@@ -600,7 +602,7 @@ export default function NotesPage() {
                 title={t("notesHub.viewGrid")}
                 onClick={() => setViewMode("grid")}
                 className={cx(
-                  "inline-flex h-9 w-9 items-center justify-center rounded-pill transition",
+                  "inline-flex min-h-touch-target w-11 items-center justify-center rounded-pill transition",
                   viewMode === "grid"
                     ? "bg-accent-primary text-on-accent"
                     : "text-text-secondary hover:text-text-primary"
@@ -615,7 +617,7 @@ export default function NotesPage() {
                 title={t("notesHub.viewList")}
                 onClick={() => setViewMode("list")}
                 className={cx(
-                  "inline-flex h-9 w-9 items-center justify-center rounded-pill transition",
+                  "inline-flex min-h-touch-target w-11 items-center justify-center rounded-pill transition",
                   viewMode === "list"
                     ? "bg-accent-primary text-on-accent"
                     : "text-text-secondary hover:text-text-primary"
@@ -635,7 +637,7 @@ export default function NotesPage() {
               onClick={() => setFavoritesOnly(false)}
               aria-pressed={!favoritesOnly}
               className={cx(
-                "inline-flex h-8 items-center rounded-pill border px-3 text-caption font-semibold transition",
+                "inline-flex min-h-touch-target items-center rounded-pill border px-3 text-caption font-semibold transition",
                 !favoritesOnly
                   ? "border-accent-primary bg-accent-primary/15 text-accent-soft"
                   : "border-border bg-surface-2 text-text-secondary hover:text-text-primary"
@@ -648,7 +650,7 @@ export default function NotesPage() {
               onClick={() => setFavoritesOnly(true)}
               aria-pressed={favoritesOnly}
               className={cx(
-                "inline-flex h-8 items-center gap-1 rounded-pill border px-3 text-caption font-semibold transition",
+                "inline-flex min-h-touch-target items-center gap-1 rounded-pill border px-3 text-caption font-semibold transition",
                 favoritesOnly
                   ? "border-warning/60 bg-warning/15 text-warning"
                   : "border-border bg-surface-2 text-text-secondary hover:text-text-primary"
@@ -672,7 +674,7 @@ export default function NotesPage() {
               onClick={() => setSelectedAccent("all")}
               aria-pressed={selectedAccent === "all"}
               className={cx(
-                "inline-flex h-8 items-center rounded-pill border px-2.5 text-caption font-medium transition",
+                  "inline-flex min-h-touch-target items-center rounded-pill border px-2.5 text-caption font-medium transition",
                 selectedAccent === "all"
                   ? "border-border-strong bg-surface-3 text-text-primary"
                   : "border-border bg-surface-2 text-text-secondary hover:text-text-primary"
@@ -690,7 +692,7 @@ export default function NotesPage() {
                   aria-pressed={active}
                   title={t(accent.labelKey)}
                   className={cx(
-                    "inline-flex h-8 items-center gap-1.5 rounded-pill border px-2.5 text-caption font-medium transition",
+                    "inline-flex min-h-touch-target min-w-touch-target items-center justify-center gap-1.5 rounded-pill border px-2.5 text-caption font-medium transition",
                     active
                       ? "border-accent-primary bg-accent-primary/12 text-text-primary ring-1 ring-accent-primary/40"
                       : "border-border bg-surface-2 text-text-secondary hover:bg-surface-3"
@@ -715,7 +717,7 @@ export default function NotesPage() {
                 onClick={() => setSelectedTag(active ? "" : meta.slug)}
                 aria-pressed={active}
                 className={cx(
-                  "inline-flex h-8 items-center gap-1 rounded-pill border px-3 text-caption font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring",
+                  "inline-flex min-h-touch-target items-center gap-1 rounded-pill border px-3 text-caption font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring",
                   active
                     ? "border-accent-qcm bg-accent-qcm/15 text-text-primary"
                     : "border-border bg-surface-2 text-text-secondary hover:bg-surface-3"
@@ -731,7 +733,7 @@ export default function NotesPage() {
             <button
               type="button"
               onClick={clearFilters}
-              className="ml-auto text-caption font-semibold text-accent-soft underline underline-offset-2 hover:opacity-80"
+              className="ml-auto min-h-touch-target text-caption font-semibold text-accent-soft underline underline-offset-2 hover:opacity-80"
             >
               {t("notes.clearFilters")}
             </button>
@@ -795,6 +797,9 @@ export default function NotesPage() {
             const accentMeta = getNoteAccentMeta(parsed.accent);
             const { title, bodyWithoutHeading } = extractNoteTitle(note);
             const previewBody = bodyWithoutHeading.trim() || parsed.content;
+            const questionId = note.questionId ?? note.question?.id;
+            const lessonId = note.lessonId ?? note.lesson?.id;
+            const reviewTarget = questionId ? { questionId } : lessonId ? { lessonId } : null;
             const busy = mutatingId === note.id;
             const isExpanded = Boolean(expandedIds[note.id]);
             const isLong = previewBody.length > 260 || previewBody.split("\n").length > 6;
@@ -812,11 +817,11 @@ export default function NotesPage() {
                 <div className="flex items-start justify-between gap-2 border-b border-border/60 bg-surface-2/40 px-4 py-3">
                   <div className="min-w-0 flex-1">
                     <div className="mb-1 flex flex-wrap items-center gap-1.5">
-                      {note.questionId ? (
+                      {questionId ? (
                         <span className="rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-accent-soft">
                           {t("notesHub.linkedQcm")}
                         </span>
-                      ) : note.lessonId ? (
+                      ) : lessonId ? (
                         <span className="rounded-pill border border-accent-library/40 bg-accent-library/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-accent-soft">
                           {t("notesHub.linkedLesson")}
                         </span>
@@ -841,7 +846,7 @@ export default function NotesPage() {
                     aria-pressed={note.isFavorite}
                     aria-label={t(note.isFavorite ? "notes.favRemove" : "notes.favAdd")}
                     className={cx(
-                      "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-pill border text-body transition disabled:opacity-50 print:hidden",
+                      "inline-flex min-h-touch-target w-11 shrink-0 items-center justify-center rounded-pill border text-body transition disabled:opacity-50 print:hidden",
                       note.isFavorite
                         ? "border-warning/60 bg-warning/15 text-warning"
                         : "border-border bg-surface-1 text-text-tertiary hover:text-text-primary"
@@ -867,7 +872,7 @@ export default function NotesPage() {
                         onClick={() =>
                           setExpandedIds((prev) => ({ ...prev, [note.id]: true }))
                         }
-                        className="text-caption font-semibold text-accent-soft hover:underline"
+                        className="min-h-touch-target text-caption font-semibold text-accent-soft hover:underline"
                       >
                         {t("notesHub.readMore")}
                       </button>
@@ -879,7 +884,7 @@ export default function NotesPage() {
                         onClick={() =>
                           setExpandedIds((prev) => ({ ...prev, [note.id]: false }))
                         }
-                        className="text-caption font-semibold text-text-tertiary hover:text-text-primary"
+                        className="min-h-touch-target text-caption font-semibold text-text-tertiary hover:text-text-primary"
                       >
                         {t("notesHub.readLess")}
                       </button>
@@ -902,7 +907,13 @@ export default function NotesPage() {
                     </div>
                   ) : null}
 
-                  <div className="flex flex-wrap items-center gap-2 text-caption print:hidden">
+                  {reviewTarget ? (
+                    <div className="mb-1 print:hidden">
+                      <EnqueueReviewButton variant="linked" {...reviewTarget} />
+                    </div>
+                  ) : null}
+
+                  <div className="flex flex-wrap items-center gap-x-2 text-caption print:hidden">
                     <button
                       type="button"
                       disabled={busy}
@@ -911,7 +922,7 @@ export default function NotesPage() {
                         setEditorError(null);
                         setEditorOpen(true);
                       }}
-                      className="font-semibold text-accent-soft transition hover:underline disabled:opacity-50"
+                      className="min-h-touch-target min-w-touch-target font-semibold text-accent-soft transition hover:underline disabled:opacity-50"
                     >
                       {t("notes.edit")}
                     </button>
@@ -920,7 +931,7 @@ export default function NotesPage() {
                       type="button"
                       disabled={busy}
                       onClick={() => void handleCopyNote(note)}
-                      className="font-medium text-text-secondary transition hover:text-text-primary disabled:opacity-50"
+                      className="min-h-touch-target min-w-touch-target font-medium text-text-secondary transition hover:text-text-primary disabled:opacity-50"
                     >
                       {copiedId === note.id ? `✓ ${t("aiExplain.copied")}` : t("aiExplain.copy")}
                     </button>
@@ -929,7 +940,7 @@ export default function NotesPage() {
                       type="button"
                       disabled={busy}
                       onClick={() => void handleDuplicate(note)}
-                      className="font-medium text-text-secondary transition hover:text-text-primary disabled:opacity-50"
+                      className="min-h-touch-target min-w-touch-target font-medium text-text-secondary transition hover:text-text-primary disabled:opacity-50"
                     >
                       {t("notesHub.duplicate")}
                     </button>
@@ -940,7 +951,7 @@ export default function NotesPage() {
                         setDeleteError(null);
                         setDeletingNote(note);
                       }}
-                      className="ml-auto font-medium text-danger transition hover:underline disabled:opacity-50"
+                      className="ml-auto min-h-touch-target min-w-touch-target font-medium text-danger transition hover:underline disabled:opacity-50"
                     >
                       {t("notes.delete")}
                     </button>

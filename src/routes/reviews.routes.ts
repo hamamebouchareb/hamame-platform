@@ -7,15 +7,15 @@ import { uuidParam } from "../lib/common-schemas";
 import { requireAuth } from "../middleware/auth";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { canAccessQuestion, getUserEntitlements, resolvePremiumScope } from "../lib/entitlements";
-import { loadPackConfigsMap } from "../lib/pack-scope";
+import { loadQuestionAccess, requireStudyQuestion, sourceSelect, studyVisibility } from "../lib/study-content";
+import { autoReviewEnabled, countReview, newReviewStats, reviewQuestion } from "../lib/review-policy";
+import { limitQcmBurst, requireQcmAccess, triggerQcmAbuseCheck } from "../middleware/qcmGuard";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 import { computeNextReviewSchedule } from "../lib/srs";
 
 // Spaced repetition engine (FR-26/27, V2): ReviewSettings + ReviewQueueItem. Manual
 // enqueue lives here (POST /enqueue); sessions.routes.ts's finalizeSession also
-// auto-enqueues missed questions/flashcards via the shared enqueueReviewQueueItem helper
-// when ReviewSettings.isEnabled is true.
+// bulk-enqueues missed questions unless the student opted out.
 const router = Router();
 
 router.use(requireAuth);
@@ -43,7 +43,7 @@ async function getReviewSettings(req: Request, res: Response, next: NextFunction
 
     if (!settings) {
       return res.status(200).json({
-        settings: { isEnabled: false, notificationsEnabled: true, scheduleDays: [] },
+        settings: { isEnabled: autoReviewEnabled(settings), notificationsEnabled: true, scheduleDays: [] },
       });
     }
 
@@ -197,79 +197,9 @@ async function enqueueReview(req: Request, res: Response, next: NextFunction) {
 
     // FK + visibility/rollout/university gates (BR-2, FR-10a): missing or
     // hidden targets surface as 404 rather than leaking existence or P2003.
-    const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
-    if (questionId) {
-      const question = await prisma.question.findFirst({
-        where: {
-          id: questionId,
-          status: "approved",
-          unit: { module: { year: { faculty: { rolloutStatus: { in: ["beta", "live"] } } } } },
-          AND: [universityScopeFilter(viewerUniversityId)],
-        },
-        select: {
-          id: true,
-          examYear: true,
-          category: true,
-          sittingLabel: true,
-          unit: {
-            select: {
-              moduleId: true,
-              module: {
-                select: {
-                  yearId: true,
-                  year: {
-                    select: {
-                      label: true,
-                      facultyId: true,
-                      faculty: { select: { slug: true } },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      });
-      if (!question) {
-        throw new ApiError(404, "QUESTION_NOT_FOUND", "No question exists with this id.");
-      }
-
-      // Prevent harvesting answers/explanations via arbitrary unseen/unentitled questionIds:
-      // allow enqueue only if the question is accessible (free pack or paid entitlement) OR
-      // the user has already attempted it in one of their own study sessions.
-      const userEnt = await getUserEntitlements(prisma, userId);
-      const premiumScope = await resolvePremiumScope(prisma, userId);
-      const configsMap = await loadPackConfigsMap(prisma);
-      const entitled = canAccessQuestion({
-        userEnt,
-        premiumScope,
-        configsMap,
-        q: {
-          yearId: question.unit.module.yearId,
-          yearLabel: question.unit.module.year.label,
-          moduleId: question.unit.moduleId,
-          facultyId: question.unit.module.year.facultyId,
-          facultySlug: question.unit.module.year.faculty.slug,
-          examYear: question.examYear,
-          sittingLabel: question.sittingLabel,
-          category: question.category,
-        },
-      });
-      if (!entitled) {
-        const priorAttempt = await prisma.attempt.findFirst({
-          where: { sessionQuestion: { questionId, session: { userId } } },
-          select: { id: true },
-        });
-        if (!priorAttempt) {
-          throw new ApiError(
-            403,
-            "PACK_REQUIRED",
-            "Vous ne pouvez ajouter aux révisions que les questions déjà tentées ou incluses dans votre pack actif."
-          );
-        }
-      }
-    }
+    if (questionId) await requireStudyQuestion(prisma, userId, questionId);
     if (lessonId) {
+      const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
       const lesson = await prisma.lesson.findFirst({
         where: {
           id: lessonId,
@@ -293,6 +223,30 @@ async function enqueueReview(req: Request, res: Response, next: NextFunction) {
 
 router.post("/enqueue", validateBody(enqueueSchema), enqueueReview);
 
+router.get("/queued-ids", async (req, res, next) => {
+  try {
+    const questionIds: string[] = [];
+    const lessonIds: string[] = [];
+    let after: string | undefined;
+    for (;;) {
+      const rows: Pick<ReviewQueueItem, "id" | "lessonId" | "questionId">[] = await prisma.reviewQueueItem.findMany({
+        where: { userId: req.auth!.userId, flashcardId: null, ...(after && { id: { gt: after } }) },
+        select: { id: true, questionId: true, lessonId: true },
+        orderBy: { id: "asc" }, take: 2000,
+      });
+      for (const row of rows) {
+        if (row.questionId) questionIds.push(row.questionId);
+        if (row.lessonId) lessonIds.push(row.lessonId);
+      }
+      if (rows.length < 2000) break;
+      after = rows[rows.length - 1].id;
+    }
+    res.set("Cache-Control", "private, no-store").json({ questionIds, lessonIds });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /api/reviews/due — items due now or earlier, oldest-due first, with basic target
 // info (title for lessons, type/source for questions — same shape as the authored-
 // content export in users.routes.ts).
@@ -301,21 +255,30 @@ router.post("/enqueue", validateBody(enqueueSchema), enqueueReview);
 const dueReviewsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional().default(50),
   summary: z.enum(["0", "1", "true", "false"]).optional(),
+  type: z.enum(["question", "lesson", "flashcard"]).optional(),
+  moduleId: z.string().uuid().optional(),
 });
 
 async function getDueReviews(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
-    const { limit, summary } = req.query as unknown as z.infer<typeof dueReviewsQuerySchema>;
-    const where: Prisma.ReviewQueueItemWhereInput = {
-      userId,
-      dueAt: { lte: new Date() },
-      OR: [
-        { questionId: { not: null }, question: { status: "approved" } },
-        { lessonId: { not: null }, lesson: { currentVersionId: { not: null } } },
-        { flashcardId: { not: null } },
-      ],
-    };
+    const { limit, summary, type, moduleId } = req.query as unknown as z.infer<typeof dueReviewsQuerySchema>;
+    const now = new Date();
+    const visible = await studyVisibility(prisma, userId);
+    const targets: Prisma.ReviewQueueItemWhereInput[] = [];
+    if (!type || type === "question") targets.push({ question: visible.question });
+    if (!type || type === "lesson") targets.push({ lesson: visible.lesson });
+    if (!type || type === "flashcard") targets.push({ flashcard: visible.flashcard });
+    const queue = { userId, OR: targets };
+    const where: Prisma.ReviewQueueItemWhereInput = { ...queue, dueAt: { lte: now } };
+    if (moduleId) {
+      const source = { unit: { moduleId } };
+      where.AND = [{ OR: [
+        { question: source }, { lesson: source },
+        { flashcard: { sourceQuestion: source } },
+        { flashcard: { sourceQuestionId: null, sourceLesson: source } },
+      ] }];
+    }
 
     // Sequential awaits (avoid parallel queries over Supabase Transaction Pooler).
     const totalDue = await prisma.reviewQueueItem.count({ where });
@@ -324,91 +287,93 @@ async function getDueReviews(req: Request, res: Response, next: NextFunction) {
       return res.status(200).json({ items: [], totalDue });
     }
 
-    if (totalDue === 0) {
-      return res.status(200).json({ items: [], totalDue: 0 });
+    // Fetch schedule metadata in bounded pages, never loading card bodies for
+    // the forecast. Keep the module picker independent of its current selection.
+    const stats = newReviewStats(now);
+    const names = new Map<string, string>();
+    const moduleRef = { select: { unit: { select: { module: { select: { id: true, name: true } } } } } };
+    let after: string | undefined;
+    for (;;) {
+      const batch = await prisma.reviewQueueItem.findMany({
+        where: { ...queue, ...(after && { id: { gt: after } }) },
+        orderBy: { id: "asc" }, take: 1000,
+        select: {
+          id: true, dueAt: true, lastReviewedAt: true, question: moduleRef, lesson: moduleRef,
+          flashcard: { select: { sourceQuestion: moduleRef, sourceLesson: moduleRef } },
+        },
+      });
+      for (const row of batch) {
+        const module = (row.question ?? row.lesson ?? row.flashcard?.sourceQuestion ?? row.flashcard?.sourceLesson)?.unit.module;
+        if (module) names.set(module.id, module.name);
+        if (!moduleId || module?.id === moduleId) countReview(stats, row);
+      }
+      if (batch.length < 1000) break;
+      after = batch[batch.length - 1].id;
     }
+    const modules = Array.from(names, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, "fr"));
+    if (!totalDue) return res.json({ items: [], totalDue, stats, modules });
 
-    const userEnt = await getUserEntitlements(prisma, userId);
-    const premiumScope = await resolvePremiumScope(prisma, userId);
-    const configsMap = await loadPackConfigsMap(prisma);
     const rawItems = await prisma.reviewQueueItem.findMany({
       where,
-      orderBy: { dueAt: "asc" },
+      orderBy: [{ dueAt: "asc" }, { id: "asc" }],
       take: limit,
       include: {
-        lesson: { select: { id: true, title: true } },
+        lesson: { select: { id: true, title: true, ...moduleRef.select } },
         question: {
           select: {
+            ...sourceSelect,
             id: true,
             type: true,
             source: true,
-            examYear: true,
             bodyRichtext: true,
             explanationRichtext: true,
-            category: true,
-            sittingLabel: true,
-            unit: {
-              select: {
-                moduleId: true,
-                module: {
-                  select: {
-                    yearId: true,
-                    year: {
-                      select: {
-                        label: true,
-                        facultyId: true,
-                        faculty: { select: { slug: true } },
-                      },
-                    },
-                  },
-                },
-              },
-            },
             options: {
               orderBy: { orderIndex: "asc" },
               select: { id: true, bodyText: true, isCorrect: true, orderIndex: true },
             },
           },
         },
-        flashcard: { select: { id: true, front: true, back: true } },
+        flashcard: { select: {
+          id: true, front: true, back: true,
+          sourceQuestion: { select: sourceSelect }, sourceLesson: moduleRef,
+        } },
       },
     });
 
-    const items = rawItems.map((item) => {
-      if (!item.question) return item;
-      const { unit, ...restQuestion } = item.question;
-      const canSeeExplanation = canAccessQuestion({
-        userEnt,
-        premiumScope,
-        configsMap,
-        q: {
-          yearId: unit.module.yearId,
-          yearLabel: unit.module.year.label,
-          moduleId: unit.moduleId,
-          facultyId: unit.module.year.facultyId,
-          facultySlug: unit.module.year.faculty.slug,
-          examYear: restQuestion.examYear,
-          sittingLabel: restQuestion.sittingLabel,
-          category: restQuestion.category,
-        },
-      });
+    const questionCount = rawItems.filter((item) => item.question || item.flashcard?.sourceQuestion).length;
+    const allowed = questionCount ? await loadQuestionAccess(prisma, userId) : null;
+    const items = rawItems.map(({ question, lesson, flashcard, ...item }) => {
+      const source = question ?? flashcard?.sourceQuestion;
+      const locked = !!source && !allowed?.(source);
+      const module = (source ?? lesson ?? flashcard?.sourceLesson)?.unit.module;
+      let content = null;
+      if (question) {
+        const { unit, ...payload } = question;
+        content = reviewQuestion(payload, locked);
+      }
       return {
         ...item,
-        question: {
-          ...restQuestion,
-          explanationRichtext: canSeeExplanation ? restQuestion.explanationRichtext : null,
-          explanationLocked: !canSeeExplanation,
-        },
+        easeFactor: item.easeFactor.toNumber(),
+        moduleId: module?.id ?? null, moduleName: module?.name ?? null,
+        locked, question: content,
+        lesson: lesson && { id: lesson.id, title: lesson.title },
+        flashcard: flashcard && (locked ? { id: flashcard.id } : {
+          id: flashcard.id, front: flashcard.front, back: flashcard.back,
+        }),
       };
     });
 
-    res.status(200).json({ items, totalDue });
+    res.set("Cache-Control", "private, no-store").json({ items, totalDue, stats, modules });
+    if (questionCount) triggerQcmAbuseCheck(req, questionCount);
   } catch (err) {
     next(err);
   }
 }
 
-router.get("/due", validateQuery(dueReviewsQuerySchema), getDueReviews);
+router.get("/due", validateQuery(dueReviewsQuerySchema), (req, res, next) => {
+  if (req.query.summary === "1" || req.query.summary === "true" || req.query.type === "lesson") return next();
+  requireQcmAccess(req, res, (err) => err ? next(err) : limitQcmBurst(req, res, next));
+}, getDueReviews);
 
 // POST /api/reviews/:id/complete — SM-2 quality rating (0-5). Ownership check returns
 // 404 (not 403) so a caller can't probe whether other users' queue items exist.

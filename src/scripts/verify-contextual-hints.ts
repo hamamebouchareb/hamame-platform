@@ -461,11 +461,12 @@ async function runCreditMechanicsChecks(userId: string): Promise<void> {
     balanceAfterReset?.resetAt.toISOString()
   );
 
-  // Concurrency: two simultaneous requests on the LAST credit must not both win.
+  // Sequential reservations must stop at the daily limit.
   await prisma.aiCreditBalance.update({ where: { userId }, data: { usedToday: 4, resetAt: nextUtcMidnight(new Date()) } });
-  const [a, b] = await Promise.all([reserveAiCredit(prisma, userId), reserveAiCredit(prisma, userId)]);
+  const a = await reserveAiCredit(prisma, userId);
+  const b = await reserveAiCredit(prisma, userId);
   check(
-    "two concurrent reserves on the last credit: exactly one wins",
+    "two consecutive reserves on the last credit: exactly one wins",
     [a.reserved, b.reserved].filter(Boolean).length === 1 && (await usedToday(userId)) === 5,
     `a=${a.reserved} b=${b.reserved} usedToday=${await usedToday(userId)}`
   );

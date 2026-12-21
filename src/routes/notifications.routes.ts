@@ -77,18 +77,16 @@ async function listNotifications(req: Request, res: Response, next: NextFunction
     if (category) where.category = category;
     if (unreadOnly === "true") where.readAt = null;
 
-    const [total, unreadCount, unreadByCategory, notifications] = await Promise.all([
-      prisma.notification.count({ where }),
-      prisma.notification.count({ where: { userId, readAt: null } }),
-      getUnreadByCategory(userId),
-      prisma.notification.findMany({
-        where,
-        orderBy: { createdAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
-        select: { id: true, category: true, title: true, body: true, readAt: true, createdAt: true },
-      }),
-    ]);
+    const total = await prisma.notification.count({ where });
+    const unreadCount = await prisma.notification.count({ where: { userId, readAt: null } });
+    const unreadByCategory = await getUnreadByCategory(userId);
+    const notifications = await prisma.notification.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * limit,
+      take: limit,
+      select: { id: true, category: true, title: true, body: true, readAt: true, createdAt: true },
+    });
 
     res.status(200).json({
       notifications: notifications.map((n) => ({
@@ -115,10 +113,8 @@ router.get("/", validateQuery(listNotificationsQuerySchema), listNotifications);
 async function unreadCount(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
-    const [unread, unreadByCategory] = await Promise.all([
-      prisma.notification.count({ where: { userId, readAt: null } }),
-      getUnreadByCategory(userId),
-    ]);
+    const unread = await prisma.notification.count({ where: { userId, readAt: null } });
+    const unreadByCategory = await getUnreadByCategory(userId);
     res.status(200).json({ unreadCount: unread, unreadByCategory });
   } catch (err) {
     next(err);

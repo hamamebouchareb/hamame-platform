@@ -3,6 +3,7 @@ import { z } from "zod";
 import { validateQuery } from "../middleware/validate";
 import { requireAuth } from "../middleware/auth";
 import { prisma } from "../lib/prisma";
+import { collectById } from "../jobs/batches";
 
 // BR-12 gamification: GET /api/leaderboard — current snapshot for a faculty+year pair.
 //
@@ -43,17 +44,26 @@ async function getLeaderboard(req: Request, res: Response, next: NextFunction) {
     const { facultyId, yearId, type } = req.query as z.infer<typeof leaderboardQuerySchema>;
     const currentUserId = req.auth!.userId;
 
-    const rows = await prisma.leaderboardSnapshot.findMany({
-      where: { facultyId, yearId, period: PERIOD_BY_TYPE[type] },
-      orderBy: { rank: "asc" },
-      select: {
-        userId: true,
-        rank: true,
-        score: true,
-        generatedAt: true,
-        user: { select: { fullName: true } },
-      },
-    });
+    // A refresh replaces every id in the cohort. Keep all cursor pages on
+    // one snapshot so a concurrent refresh cannot drop the remaining ranks.
+    const rows = await prisma.$transaction(
+      (tx) => collectById((page) =>
+        tx.leaderboardSnapshot.findMany({
+          ...page,
+          where: { facultyId, yearId, period: PERIOD_BY_TYPE[type] },
+          orderBy: [{ rank: "asc" }, { id: "asc" }],
+          select: {
+            id: true,
+            userId: true,
+            rank: true,
+            score: true,
+            generatedAt: true,
+            user: { select: { fullName: true } },
+          },
+        })
+      ),
+      { isolationLevel: "RepeatableRead" }
+    );
 
     res.status(200).json({
       leaderboard: rows.map((row) => ({

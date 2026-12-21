@@ -23,6 +23,11 @@ describe("isExamAnswerExpired", () => {
     assert.equal(isExamAnswerExpired("exam", 60, START, at(60_000 + EXAM_ANSWER_GRACE_MS - 1000)), false);
   });
 
+  it("accepts the exact grace boundary but rejects the next millisecond", () => {
+    assert.equal(isExamAnswerExpired("exam", 60, START, at(90_000)), false);
+    assert.equal(isExamAnswerExpired("exam", 60, START, at(90_001)), true);
+  });
+
   it("answers after limit + grace are rejected", () => {
     assert.equal(isExamAnswerExpired("exam", 60, START, at(60_000 + EXAM_ANSWER_GRACE_MS + 1000)), true);
   });

@@ -5,12 +5,13 @@ import { validateBody, validateParams, validateQuery } from "../middleware/valid
 import { paginationQuery, uuidParam } from "../lib/common-schemas";
 import { invalidateAccountState, requireAuth } from "../middleware/auth";
 import { requireRole } from "../middleware/requireRole";
+import { lockAndAuthorizeUserMutation } from "../lib/admin-role-policy";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 
 // docs/hamame_api_contract.md — "Moderation, Reporting & Trust" section (FR-53 to
 // FR-55, BR-5 SLA-by-severity). Every route below requires requireAuth (identity) AND
-// requireRole('moderator', 'admin') (role).
+// requireRole('moderator', 'admin', 'super_admin') (role).
 const router = Router();
 router.use(requireAuth);
 
@@ -252,67 +253,34 @@ const restrictUserSchema = z.object({
 // moderator/admin should not be able to restrict their own account.
 async function restrictUser(req: Request, res: Response, next: NextFunction) {
   try {
-    const { id } = req.params;
+    const id = req.params.id.toLowerCase();
     const { durationDays } = req.body as z.infer<typeof restrictUserSchema>;
     const actingUserId = req.auth!.userId;
 
-    if (actingUserId === id) {
+    if (actingUserId.toLowerCase() === id) {
       throw new ApiError(400, "SELF_RESTRICT_NOT_ALLOWED", "An account cannot restrict itself.");
     }
 
-    const targetUser = await prisma.user.findUnique({ where: { id } });
-    if (!targetUser) {
-      throw new ApiError(404, "USER_NOT_FOUND", "No user exists with this id.");
-    }
-
-    const actorRoleRows = await prisma.userRole.findMany({
-      where: { userId: actingUserId },
-      include: { role: { select: { name: true } } },
-    });
-    const actorRoles = new Set(actorRoleRows.map((r) => r.role.name));
-
-    const targetRoleRows = await prisma.userRole.findMany({
-      where: { userId: id },
-      include: { role: { select: { name: true } } },
-    });
-    const targetRoles = new Set(targetRoleRows.map((r) => r.role.name));
-
-    if (targetRoles.has("super_admin")) {
-      throw new ApiError(403, "FORBIDDEN", "A super_admin account cannot be restricted.");
-    }
-    if (!actorRoles.has("super_admin")) {
-      if (actorRoles.has("admin")) {
-        if (targetRoles.has("admin")) {
-          throw new ApiError(403, "FORBIDDEN", "An admin cannot restrict another admin.");
-        }
-      } else if (targetRoles.has("moderator") || targetRoles.has("admin")) {
-        throw new ApiError(403, "FORBIDDEN", "A moderator cannot restrict moderators or admins.");
+    const updated = await prisma.$transaction(async (tx) => {
+      const target = await lockAndAuthorizeUserMutation(tx, actingUserId, id, "restrict");
+      if (target.status === "suspended" || target.status === "deleted") {
+        throw new ApiError(
+          409,
+          "INVALID_STATUS",
+          `This user cannot be restricted from status '${target.status}'.`
+        );
       }
-    }
 
-    if (targetUser.status === "suspended" || targetUser.status === "deleted") {
-      throw new ApiError(
-        409,
-        "INVALID_STATUS",
-        `This user cannot be restricted from status '${targetUser.status}'.`
-      );
-    }
-
-    // durationDays (optional) makes the suspension time-boxed: status 'suspended' plus
-    // suspendedUntil = now + durationDays, which src/jobs/unsuspendUsers.ts later flips
-    // back to 'active' once the timestamp passes. When omitted the suspension is
-    // indefinite (suspendedUntil stays null), preserving the pre-existing behavior for
-    // permanent restrictions.
-    const suspendedUntil = durationDays
-      ? new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000)
-      : null;
-
-    const updated = await prisma.user.update({
-      where: { id },
-      // The version bump rides the same write as the suspension, so every
-      // pre-restriction token dies atomically with the status flip.
-      data: { status: "suspended", suspendedUntil, tokenVersion: { increment: 1 } },
-      select: safeUserSelect,
+      // unsuspendUsers reactivates timed restrictions; null means indefinite.
+      const suspendedUntil = durationDays
+        ? new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000)
+        : null;
+      return tx.user.update({
+        where: { id },
+        // Revoke existing tokens atomically with the suspension.
+        data: { status: "suspended", suspendedUntil, tokenVersion: { increment: 1 } },
+        select: safeUserSelect,
+      });
     });
 
     // Enforcement must apply to the very next request, not up to 30s later.

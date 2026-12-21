@@ -443,65 +443,63 @@ function resolveCanonicalSittingFaculty(raw: string | null | undefined): string 
 
 export async function getUserEntitlements(client: Client, userId: string): Promise<UserEntitlements> {
   const now = new Date();
-  const [userRow, freePlan, adBonus, usedToday] = await Promise.all([
-    client.user.findUnique({
-      where: { id: userId },
-      select: {
-        facultyId: true,
-        yearId: true,
-        faculty: { select: { id: true, slug: true } },
-        year: { select: { id: true, label: true, facultyId: true, faculty: { select: { id: true, slug: true } } } },
-        dailyQuestionLimitOverride: true,
-        unlimitedQuestionsOverride: true,
-        userRoles: { select: { role: { select: { name: true } } } },
-        subscriptions: {
-          where: {
-            status: "active",
-            currentPeriodEnd: { gt: now },
-            plan: { priceDzd: { gt: 0 } },
-          },
-          orderBy: { currentPeriodEnd: "desc" },
-          select: {
-            facultyId: true,
-            yearId: true,
-            faculty: { select: { id: true, slug: true } },
-            year: { select: { id: true, label: true, facultyId: true, faculty: { select: { id: true, slug: true } } } },
-            plan: { select: { name: true, features: true } },
-          },
+  const userRow = await client.user.findUnique({
+    where: { id: userId },
+    select: {
+      facultyId: true,
+      yearId: true,
+      faculty: { select: { id: true, slug: true } },
+      year: { select: { id: true, label: true, facultyId: true, faculty: { select: { id: true, slug: true } } } },
+      dailyQuestionLimitOverride: true,
+      unlimitedQuestionsOverride: true,
+      userRoles: { select: { role: { select: { name: true } } } },
+      subscriptions: {
+        where: {
+          status: "active",
+          currentPeriodEnd: { gt: now },
+          plan: { priceDzd: { gt: 0 } },
         },
-        userPacks: {
-          where: {
-            status: "active",
-            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-            pack: { isActive: true },
-          },
-          select: {
-            pack: {
-              select: {
-                slug: true,
-                track: true,
-                isFreeAnnales: true,
-                yearId: true,
-                moduleIds: true,
-                sittingFaculty: true,
-                year: {
-                  select: {
-                    id: true,
-                    label: true,
-                    facultyId: true,
-                    faculty: { select: { id: true, slug: true } },
-                  },
+        orderBy: { currentPeriodEnd: "desc" },
+        select: {
+          facultyId: true,
+          yearId: true,
+          faculty: { select: { id: true, slug: true } },
+          year: { select: { id: true, label: true, facultyId: true, faculty: { select: { id: true, slug: true } } } },
+          plan: { select: { name: true, features: true } },
+        },
+      },
+      userPacks: {
+        where: {
+          status: "active",
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+          pack: { isActive: true },
+        },
+        select: {
+          pack: {
+            select: {
+              slug: true,
+              track: true,
+              isFreeAnnales: true,
+              yearId: true,
+              moduleIds: true,
+              sittingFaculty: true,
+              year: {
+                select: {
+                  id: true,
+                  label: true,
+                  facultyId: true,
+                  faculty: { select: { id: true, slug: true } },
                 },
               },
             },
           },
         },
       },
-    }),
-    client.plan.findFirst({ where: { name: "free", isActive: true }, select: { features: true } }),
-    adBonusQuestionsToday(client, userId, now),
-    questionsUsedToday(client, userId),
-  ]);
+    },
+  });
+  const freePlan = await client.plan.findFirst({ where: { name: "free", isActive: true }, select: { features: true } });
+  const adBonus = await adBonusQuestionsToday(client, userId, now);
+  const usedToday = await questionsUsedToday(client, userId);
 
   const isAdmin = Boolean(
     userRow?.userRoles.some((ur) => ur.role.name === "admin" || ur.role.name === "super_admin")

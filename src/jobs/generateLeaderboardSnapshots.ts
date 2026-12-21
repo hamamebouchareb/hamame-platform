@@ -23,42 +23,40 @@ export async function generateLeaderboardSnapshots(): Promise<number | null> {
     // (User.facultyId / User.yearId — see prisma/schema.prisma line 69-70) — the session
     // itself carries no faculty/year, so the pairing is resolved via the user, never the
     // session.
-    const pairs = await prisma.user.groupBy({
-      by: ["facultyId", "yearId"],
-      where: {
-        status: { not: "deleted" },
-        facultyId: { not: null },
-        yearId: { not: null },
-        studySessions: {
-          some: { completedAt: { not: null, gte: since }, score: { not: null } },
-        },
-      },
-    });
+    // One grouped read for every cohort. Average is still SQL AVG(numeric) per user.
+    const averageRows = await prisma.$queryRaw<
+      Array<{ facultyId: string; yearId: string; userId: string; avgScore: string | null }>
+    >`
+      SELECT u.faculty_id AS "facultyId", u.year_id AS "yearId", s.user_id AS "userId",
+             AVG(s.score)::text AS "avgScore"
+      FROM study_sessions s
+      JOIN users u ON u.id = s.user_id
+      WHERE u.status <> 'deleted'
+        AND u.faculty_id IS NOT NULL
+        AND u.year_id IS NOT NULL
+        AND s.completed_at IS NOT NULL
+        AND s.completed_at >= ${since}
+        AND s.score IS NOT NULL
+      GROUP BY u.faculty_id, u.year_id, s.user_id`;
+    const pairs = new Map<string, { facultyId: string; yearId: string; averages: typeof averageRows }>();
+    for (const row of averageRows) {
+      const key = `${row.facultyId}:${row.yearId}`;
+      const pair = pairs.get(key) ?? { facultyId: row.facultyId, yearId: row.yearId, averages: [] };
+      pair.averages.push(row);
+      pairs.set(key, pair);
+    }
 
     let insertedRows = 0;
     const activePairs: Array<{ facultyId: string; yearId: string }> = [];
 
-    for (const pair of pairs) {
-      const { facultyId, yearId } = pair;
-      if (!facultyId || !yearId) continue;
-
-      // Average score per user over their completed-and-scored sessions in the window,
-      // restricted to users whose own faculty/year match this pair. Done as a single
-      // grouped query (avg in SQL) rather than fetching every session into JS.
-      const averages = await prisma.studySession.groupBy({
-        by: ["userId"],
-        where: {
-          user: { facultyId, yearId, status: { not: "deleted" } },
-          completedAt: { not: null, gte: since },
-          score: { not: null },
-        },
-        _avg: { score: true },
-      });
-
+    for (const { facultyId, yearId, averages } of pairs.values()) {
       // Rank descending by average score — rank 1 = highest. (No tie-breaker: equal
       // averages share no rule in this pass, stable-sort order decides.)
       const ranked = averages
-        .map((entry) => ({ userId: entry.userId, avgScore: entry._avg.score?.toNumber() ?? 0 }))
+        .map((entry) => ({
+          userId: entry.userId,
+          avgScore: entry.avgScore === null ? 0 : new Prisma.Decimal(entry.avgScore).toNumber(),
+        }))
         .sort((a, b) => b.avgScore - a.avgScore)
         .map((entry, index) => ({ ...entry, rank: index + 1 }));
 

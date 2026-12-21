@@ -106,18 +106,33 @@ async function getReviewQueue(req: Request, res: Response, next: NextFunction) {
     };
 
     const total = contentType ? counts[contentType] : lessonCount + questionCount + internshipReviewCount;
-    const fetchCap = page * limit;
+    const offset = (page - 1) * limit;
+    if (offset >= total) return res.json({ items: [], pagination: { page, limit, total }, counts });
 
-    // Prisma can't UNION LessonVersion, Question and InternshipReview in one query, so
-    // only the requested type(s) are queried sequentially with narrow selects and capped
-    // at `page * limit` rows each, then merged/sorted/sliced in application code.
+    // Page keys before loading rich text. Sort all three sources by the same
+    // timestamp, including when a legacy row has no submission timestamp.
+    const keys = await prisma.$queryRaw<Array<{ id: string; kind: QueueItem["contentType"] }>>`
+      SELECT id, kind FROM (
+        SELECT id, 'lesson' AS kind, COALESCE(submitted_at, created_at) AS stamp
+        FROM lesson_versions WHERE status = 'pending_review'
+        UNION ALL
+        SELECT id, 'question', COALESCE(submitted_at, created_at)
+        FROM questions WHERE status = 'pending_review'
+        UNION ALL
+        SELECT id, 'internship_review', COALESCE(submitted_at, created_at)
+        FROM internship_reviews WHERE status = 'pending_review'
+      ) pending
+      WHERE kind = COALESCE(${contentType ?? null}::text, kind)
+      ORDER BY stamp DESC, kind, id
+      LIMIT ${limit} OFFSET ${offset}`;
+    const ids = (kind: QueueItem["contentType"]) => keys.filter((key) => key.kind === kind).map((key) => key.id);
     const items: QueueItem[] = [];
 
-    if ((!contentType || contentType === "lesson") && lessonCount > 0) {
+    const lessons = ids("lesson");
+    if (lessons.length) {
       const pendingLessonVersions = await prisma.lessonVersion.findMany({
-        where: { status: "pending_review" },
-        orderBy: [{ submittedAt: "desc" }, { createdAt: "desc" }],
-        take: fetchCap,
+        where: { status: "pending_review", id: { in: lessons } },
+        take: lessons.length,
         select: {
           id: true,
           bodyRichtext: true,
@@ -141,11 +156,11 @@ async function getReviewQueue(req: Request, res: Response, next: NextFunction) {
       }
     }
 
-    if ((!contentType || contentType === "question") && questionCount > 0) {
+    const questions = ids("question");
+    if (questions.length) {
       const pendingQuestions = await prisma.question.findMany({
-        where: { status: "pending_review" },
-        orderBy: [{ submittedAt: "desc" }, { createdAt: "desc" }],
-        take: fetchCap,
+        where: { status: "pending_review", id: { in: questions } },
+        take: questions.length,
         select: {
           id: true,
           type: true,
@@ -168,11 +183,11 @@ async function getReviewQueue(req: Request, res: Response, next: NextFunction) {
       }
     }
 
-    if ((!contentType || contentType === "internship_review") && internshipReviewCount > 0) {
+    const internships = ids("internship_review");
+    if (internships.length) {
       const pendingInternshipReviews = await prisma.internshipReview.findMany({
-        where: { status: "pending_review" },
-        orderBy: [{ submittedAt: "desc" }, { createdAt: "desc" }],
-        take: fetchCap,
+        where: { status: "pending_review", id: { in: internships } },
+        take: internships.length,
         select: {
           id: true,
           hospitalName: true,
@@ -202,15 +217,8 @@ async function getReviewQueue(req: Request, res: Response, next: NextFunction) {
       }
     }
 
-    // Unstamped rows sort last within their null group by createdAt; a stamp is
-    // always present for route-submitted rows (and backfilled by the migration).
-    items.sort(
-      (a, b) =>
-        (b.submittedAt?.getTime() ?? b.createdAt.getTime()) -
-        (a.submittedAt?.getTime() ?? a.createdAt.getTime())
-    );
-
-    const paged = items.slice((page - 1) * limit, (page - 1) * limit + limit);
+    const byKey = new Map(items.map((item) => [`${item.contentType}:${item.id}`, item]));
+    const paged = keys.flatMap(({ kind, id }) => byKey.get(`${kind}:${id}`) ?? []);
 
     res.status(200).json({ items: paged, pagination: { page, limit, total }, counts });
   } catch (err) {

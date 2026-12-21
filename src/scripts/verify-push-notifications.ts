@@ -253,11 +253,11 @@ async function runPreferenceChecks(student: Student): Promise<void> {
     streak: await notificationCount(student.userId, "streak_at_risk"),
     badge: await notificationCount(student.userId, "badge_earned"),
   };
-  const results = await Promise.all([
-    sendPushToUser(student.userId, "daily_goal_reminder", { title: "t", body: "b" }),
-    sendPushToUser(student.userId, "streak_at_risk", { title: "t", body: "b" }),
-    sendPushToUser(student.userId, "badge_earned", { title: "t", body: "b" }),
-  ]);
+  const results = [
+    await sendPushToUser(student.userId, "daily_goal_reminder", { title: "t", body: "b" }),
+    await sendPushToUser(student.userId, "streak_at_risk", { title: "t", body: "b" }),
+    await sendPushToUser(student.userId, "badge_earned", { title: "t", body: "b" }),
+  ];
   check(
     "master switch off suppresses all 3 types, individually-enabled or not",
     results.every((r) => !r.sent && r.reason === "preference_disabled"),

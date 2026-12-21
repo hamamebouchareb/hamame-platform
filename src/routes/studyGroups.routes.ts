@@ -5,6 +5,7 @@ import { validateBody, validateParams, validateQuery } from "../middleware/valid
 import { requireAuth } from "../middleware/auth";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
+import { collectById, pageCollector } from "../jobs/batches";
 import { createNotificationBestEffort } from "./notifications.routes";
 
 // ---------------------------------------------------------------------------
@@ -18,6 +19,10 @@ const router = Router();
 router.use(requireAuth);
 
 const VISIBLE_ROLLOUT = ["beta", "live"] as const;
+
+const collectGroupUsers = pageCollector(({ groupId, userId }: { groupId: string; userId: string }) => ({
+  groupId_userId: { groupId, userId },
+}));
 
 const createGroupBody = z.object({
   name: z.string().min(1).max(120),
@@ -208,22 +213,20 @@ async function listGroups(req: Request, res: Response, next: NextFunction) {
           }
         : {}),
     };
-    const [rows, total] = await Promise.all([
-      prisma.studyGroup.findMany({
-        where,
-        orderBy: { createdAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
-        include: {
-          faculty: { select: { id: true, name: true } },
-          year: { select: { id: true, label: true } },
-          members: { where: { userId }, select: { role: true } },
-          joinRequests: { where: { userId, status: "pending" }, select: { userId: true } },
-          _count: { select: { members: true } },
-        },
-      }),
-      prisma.studyGroup.count({ where }),
-    ]);
+    const rows = await prisma.studyGroup.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * limit,
+      take: limit,
+      include: {
+        faculty: { select: { id: true, name: true } },
+        year: { select: { id: true, label: true } },
+        members: { where: { userId }, select: { role: true } },
+        joinRequests: { where: { userId, status: "pending" }, select: { userId: true } },
+        _count: { select: { members: true } },
+      },
+    });
+    const total = await prisma.studyGroup.count({ where });
     res.json({
       groups: rows.map((g) => serializeGroup(g, g.members[0]?.role ?? null, g.joinRequests.length > 0)),
       pagination: { page, limit, total },
@@ -270,21 +273,26 @@ async function joinGroup(req: Request, res: Response, next: NextFunction) {
       create: { groupId: group.id, userId },
     });
 
-    const [requester, owners] = await Promise.all([
-      prisma.user.findUnique({ where: { id: userId }, select: { fullName: true } }),
+    const requester = await prisma.user.findUnique({ where: { id: userId }, select: { fullName: true } });
+    const owners = await collectGroupUsers((page) =>
       prisma.groupMember.findMany({
+        ...page,
         where: { groupId: group.id, role: "owner" },
-        select: { userId: true },
-      }),
-    ]);
+        orderBy: { userId: "asc" },
+        select: { groupId: true, userId: true },
+      })
+    );
     const requesterName = requester?.fullName?.trim() || "Un étudiant";
-    for (const owner of owners) {
-      void createNotificationBestEffort({
-        userId: owner.userId,
-        category: "social",
-        title: "Nouvelle demande d'adhésion",
-        body: `${requesterName} souhaite rejoindre « ${group.name} ».`,
-      });
+    if (owners.length) {
+      // Best effort, just like the single-recipient notification helper.
+      await prisma.notification.createMany({
+        data: owners.map((owner) => ({
+          userId: owner.userId,
+          category: "social",
+          title: "Nouvelle demande d'adhésion",
+          body: `${requesterName} souhaite rejoindre « ${group.name} ».`,
+        })),
+      }).catch(() => undefined);
     }
 
     res.status(202).json({ status: "requested" });
@@ -329,11 +337,14 @@ async function listMembers(req: Request, res: Response, next: NextFunction) {
   try {
     const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     requireMembership(group);
-    const members = await prisma.groupMember.findMany({
-      where: { groupId: group.id },
-      orderBy: { joinedAt: "asc" },
-      include: { user: { select: { id: true, fullName: true, profilePhotoUrl: true } } },
-    });
+    const members = await collectGroupUsers((page) =>
+      prisma.groupMember.findMany({
+        ...page,
+        where: { groupId: group.id },
+        orderBy: [{ joinedAt: "asc" }, { userId: "asc" }],
+        include: { user: { select: { id: true, fullName: true, profilePhotoUrl: true } } },
+      })
+    );
     res.json({
       members: members.map((m) => ({
         userId: m.userId,
@@ -379,11 +390,14 @@ async function listJoinRequests(req: Request, res: Response, next: NextFunction)
   try {
     const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     requireGroupOwner(group);
-    const requests = await prisma.groupJoinRequest.findMany({
-      where: { groupId: group.id, status: "pending" },
-      orderBy: { requestedAt: "asc" },
-      include: { user: { select: { id: true, fullName: true } } },
-    });
+    const requests = await collectGroupUsers((page) =>
+      prisma.groupJoinRequest.findMany({
+        ...page,
+        where: { groupId: group.id, status: "pending" },
+        orderBy: [{ requestedAt: "asc" }, { userId: "asc" }],
+        include: { user: { select: { id: true, fullName: true } } },
+      })
+    );
     res.json({
       requests: requests.map((r) => ({
         userId: r.userId,
@@ -503,11 +517,14 @@ async function listAnnouncements(req: Request, res: Response, next: NextFunction
   try {
     const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     requireMembership(group);
-    const rows = await prisma.groupAnnouncement.findMany({
-      where: { groupId: group.id },
-      orderBy: { createdAt: "desc" },
-      include: { author: { select: { fullName: true } } },
-    });
+    const rows = await collectById((page) =>
+      prisma.groupAnnouncement.findMany({
+        ...page,
+        where: { groupId: group.id },
+        orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+        include: { author: { select: { fullName: true } } },
+      })
+    );
     res.json({
       announcements: rows.map((a) => ({
         id: a.id,
@@ -565,11 +582,14 @@ async function listAttachments(req: Request, res: Response, next: NextFunction) 
   try {
     const group = await getGroupOrNotFound(req.params.id, req.auth!.userId);
     requireMembership(group);
-    const rows = await prisma.groupAttachment.findMany({
-      where: { groupId: group.id },
-      orderBy: { createdAt: "desc" },
-      include: { uploader: { select: { fullName: true } } },
-    });
+    const rows = await collectById((page) =>
+      prisma.groupAttachment.findMany({
+        ...page,
+        where: { groupId: group.id },
+        orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+        include: { uploader: { select: { fullName: true } } },
+      })
+    );
     res.json({
       attachments: rows.map((a) => ({
         id: a.id,

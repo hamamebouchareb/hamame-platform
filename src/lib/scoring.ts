@@ -12,6 +12,21 @@ export function isAutoGradableType(type: string): boolean {
   return (AUTO_GRADABLE_TYPES as readonly string[]).includes(type);
 }
 
+// A partial QCM is incorrect, not fractional credit. Never award a point
+// for matching an empty key or a malformed multi-key QCS.
+export function gradeAnswer(
+  type: string,
+  options: readonly { id: string; isCorrect: boolean }[],
+  selectedOptionIds: readonly string[]
+): boolean | null {
+  if (!isAutoGradableType(type)) return null;
+  if (!selectedOptionIds.length || (type === "QCS" && selectedOptionIds.length !== 1)) return false;
+  const correct = options.filter((option) => option.isCorrect);
+  if (correct.length !== selectedOptionIds.length) return false;
+  const selected = new Set(selectedOptionIds);
+  return selected.size === correct.length && correct.every((option) => selected.has(option.id));
+}
+
 export interface ScorableQuestion {
   question: { id: string; type: string };
   attempts: { isCorrect: boolean | null }[];

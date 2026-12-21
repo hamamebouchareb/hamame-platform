@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { NextFunction, Request, Response, Router } from "express";
-import { Prisma, Streak, StudySession } from "@prisma/client";
+import { Attempt, Prisma, Streak, StudySession } from "@prisma/client";
 import { z } from "zod";
 import { validateBody, validateParams, validateQuery } from "../middleware/validate";
 import { paginationQuery, uuidParam } from "../lib/common-schemas";
@@ -17,14 +17,13 @@ import { prisma } from "../lib/prisma";
 import { buildQuestionWhere } from "../lib/question-filters";
 import { isExamAnswerExpired } from "../lib/exam-deadline";
 import { sortQuestionIdsByKey } from "../lib/session-sort";
-import { computeSessionScore, isAutoGradableType } from "../lib/scoring";
+import { computeSessionScore, gradeAnswer, isAutoGradableType } from "../lib/scoring";
 import { shuffle } from "../lib/shuffle";
 import { awardSessionPoints } from "../lib/points";
-import { batchCreateFlashcardsFromQuestions } from "../lib/flashcard-from-question";
+import { autoReviewEnabled } from "../lib/review-policy";
 import {
   canAccessQuestion,
   getUserEntitlements,
-  hasFullFacultyAccess,
   resolvePremiumScope,
 } from "../lib/entitlements";
 import {
@@ -124,6 +123,55 @@ async function requireOwnedSession(sessionId: string, userId: string): Promise<S
   return session;
 }
 
+// A session may outlive a grant or a pack's free period. Resolve permissions
+// once per response, then evaluate each question (including mixed sessions).
+type QuestionAccess = Omit<Parameters<typeof canAccessQuestion>[0], "q">;
+
+async function loadQuestionAccess(userId: string): Promise<QuestionAccess> {
+  const userEnt = await getUserEntitlements(prisma, userId);
+  const premiumScope = await resolvePremiumScope(prisma, userId);
+  const configsMap = await loadPackConfigsMap(prisma);
+  return { userEnt, premiumScope, configsMap };
+}
+
+const sessionScopeSelect = {
+  examYear: true,
+  sittingLabel: true,
+  category: true,
+  unit: {
+    select: {
+      name: true,
+      moduleId: true,
+      module: {
+        select: {
+          name: true,
+          yearId: true,
+          year: { select: { label: true, facultyId: true, faculty: { select: { slug: true } } } },
+        },
+      },
+    },
+  },
+} satisfies Prisma.QuestionSelect;
+
+type ScopedQuestion = Prisma.QuestionGetPayload<{ select: typeof sessionScopeSelect }>;
+
+function hasSessionQuestionAccess(access: QuestionAccess, question: ScopedQuestion): boolean {
+  const { moduleId, module } = question.unit;
+  return canAccessQuestion({
+    ...access,
+    q: {
+      yearId: module.yearId,
+      yearLabel: module.year.label,
+      moduleId,
+      facultyId: module.year.facultyId,
+      facultySlug: module.year.faculty.slug,
+      examYear: question.examYear,
+      sittingLabel: question.sittingLabel,
+      category: question.category,
+    },
+  });
+}
+
 // Full session + ordered questions/options for creation and detail responses. Never
 // selects Question.explanationRichtext/aiEnhancedExplanation or
 // QuestionOption.isCorrect — those only ever appear in practice-mode answer feedback
@@ -143,17 +191,9 @@ function loadSessionWithQuestions(sessionId: string) {
               source: true,
               difficulty: true,
               bodyRichtext: true,
-              // P5 player chips: unit/module labels + sitting metadata. No new
-              // schema — examYear/sittingLabel came from Phase 1; the paper-number
-              // suffix (e.g. "2019 EMD N°1") already fits the free-text sittingLabel field.
-              examYear: true,
-              sittingLabel: true,
-              category: true,
+              ...sessionScopeSelect,
               subcategory: true,
               period: true,
-              // moduleId is part of the derived config echo below (Question has no
-              // moduleId column — questions attach at unit level).
-              unit: { select: { name: true, moduleId: true, module: { select: { name: true } } } },
               // orderIndex = the paper's own letter (A=0…), which explanations
               // cite; the presented order is the shuffled option_order snapshot.
               options: { orderBy: { orderIndex: "asc" }, select: { id: true, bodyText: true, orderIndex: true } },
@@ -186,7 +226,7 @@ function reorderOptions<T extends { id: string }>(options: T[], optionOrder: Pri
   return [...ordered, ...remaining];
 }
 
-function formatSessionForResponse(session: SessionWithQuestions) {
+function formatSessionForResponse(session: SessionWithQuestions, access: QuestionAccess) {
   // Derived creation-config echo ("repeat my last quiz", no schema change):
   // mode/timeLimit/resultSort/showStats are stored columns;
   // scope is reconstructed from the questions actually SERVED, not the original
@@ -218,29 +258,33 @@ function formatSessionForResponse(session: SessionWithQuestions) {
     showStats: session.showStats,
     startedAt: session.startedAt,
     completedAt: session.completedAt,
-    score: serializeScore(session.score),
+    score: session.completedAt ? serializeScore(session.score) : null,
     config,
-    questions: session.sessionQuestions.map((sessionQuestion) => ({
-      sessionQuestionId: sessionQuestion.id,
-      presentedOrder: sessionQuestion.presentedOrder,
-      question: {
-        id: sessionQuestion.question.id,
-        unitId: sessionQuestion.question.unitId,
-        type: sessionQuestion.question.type,
-        source: sessionQuestion.question.source,
-        difficulty: sessionQuestion.question.difficulty,
-        bodyRichtext: sessionQuestion.question.bodyRichtext,
-        examYear: sessionQuestion.question.examYear,
-        sittingLabel: sessionQuestion.question.sittingLabel,
-        category: sessionQuestion.question.category,
-        subcategory: sessionQuestion.question.subcategory,
-        period: sessionQuestion.question.period,
-        unitName: sessionQuestion.question.unit.name,
-        moduleName: sessionQuestion.question.unit.module.name,
-      },
-      options: reorderOptions(sessionQuestion.question.options, sessionQuestion.optionOrder),
-      clinicalCaseParts: sessionQuestion.question.clinicalCaseParts,
-    })),
+    questions: session.sessionQuestions.map(({ id, presentedOrder, question, optionOrder }) => {
+      const allowed = hasSessionQuestionAccess(access, question);
+      return {
+        sessionQuestionId: id,
+        presentedOrder,
+        question: {
+          id: question.id,
+          unitId: question.unitId,
+          type: question.type,
+          source: question.source,
+          difficulty: question.difficulty,
+          bodyRichtext: allowed ? question.bodyRichtext : null,
+          examYear: question.examYear,
+          sittingLabel: question.sittingLabel,
+          category: question.category,
+          subcategory: question.subcategory,
+          period: question.period,
+          unitName: question.unit.name,
+          moduleName: question.unit.module.name,
+        },
+        options: allowed ? reorderOptions(question.options, optionOrder) : [],
+        clinicalCaseParts: allowed ? question.clinicalCaseParts : [],
+        ...(!allowed && { explanationLocked: true }),
+      };
+    }),
   };
 }
 
@@ -490,7 +534,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
       INNER JOIN session_questions sq ON sq.id = a.session_question_id
       INNER JOIN study_sessions s ON s.id = sq.session_id
       WHERE s.user_id = ${userId}::uuid
-      ORDER BY sq.question_id, a.answered_at DESC`;
+      ORDER BY sq.question_id, a.answered_at DESC, a.id DESC`;
     if (onlyIncorrect) {
       const incorrectSet = new Set<string>();
       for (const r of latestRows) {
@@ -907,7 +951,7 @@ async function listSessions(req: Request, res: Response, next: NextFunction) {
           orderBy: { presentedOrder: "asc" },
           select: {
             attempts: {
-              orderBy: { answeredAt: "desc" },
+              orderBy: [{ answeredAt: "desc" }, { id: "desc" }],
               take: 1,
               select: { isCorrect: true },
             },
@@ -987,7 +1031,7 @@ async function listSessions(req: Request, res: Response, next: NextFunction) {
           mode: session.mode,
           startedAt: session.startedAt,
           completedAt: session.completedAt,
-          score: serializeScore(session.score),
+          score: hideCorrectness ? null : serializeScore(session.score),
           stats: {
             total: session.sessionQuestions.length,
             answered,
@@ -1015,8 +1059,10 @@ async function getSessionDetail(req: Request, res: Response, next: NextFunction)
     await requireOwnedSession(id, req.auth!.userId);
 
     const fullSession = await loadSessionWithQuestions(id);
-    res.status(200).json({ session: formatSessionForResponse(fullSession!) });
-    triggerQcmAbuseCheck(req, fullSession?.sessionQuestions.length ?? 0);
+    if (!fullSession) throw new ApiError(404, "SESSION_NOT_FOUND", "No session exists with this id.");
+    const access = await loadQuestionAccess(req.auth!.userId);
+    res.status(200).json({ session: formatSessionForResponse(fullSession, access) });
+    triggerQcmAbuseCheck(req, fullSession.sessionQuestions.length);
   } catch (err) {
     next(err);
   }
@@ -1038,6 +1084,37 @@ const submitAnswerSchema = z.object({
   freeTextAnswer: z.string().optional(),
 });
 
+// BR-4: build a receipt from an allowlist. Even an unrestricted exam
+// participant gets no feedback fields until the completed results view.
+export function formatSessionAttempt(
+  mode: string,
+  attempt: Attempt,
+  question: ScopedQuestion & {
+    explanationRichtext: Prisma.JsonValue;
+    options: { id: string; isCorrect: boolean }[];
+  },
+  access: QuestionAccess | null
+) {
+  const receipt = {
+    id: attempt.id,
+    sessionQuestionId: attempt.sessionQuestionId,
+    selectedOptionIds: attempt.selectedOptionIds,
+    freeTextAnswer: attempt.freeTextAnswer,
+    answeredAt: attempt.answeredAt,
+  };
+  if (mode !== "practice") return receipt;
+  if (!access || !hasSessionQuestionAccess(access, question)) {
+    return { ...receipt, explanation: null, explanationLocked: true };
+  }
+  return {
+    ...receipt,
+    isCorrect: attempt.isCorrect,
+    explanation: question.explanationRichtext,
+    explanationLocked: false,
+    correctOptionIds: question.options.filter((option) => option.isCorrect).map((option) => option.id),
+  };
+}
+
 async function submitAnswer(req: Request, res: Response, next: NextFunction) {
   try {
     const { id } = req.params;
@@ -1054,18 +1131,23 @@ async function submitAnswer(req: Request, res: Response, next: NextFunction) {
       throw new ApiError(409, "SESSION_TIME_EXPIRED", "The exam time limit has passed.");
     }
 
-    const { attempt, sessionQuestion } = await prisma.$transaction(async (tx) => {
+    const { attempt, sessionQuestion, mode } = await prisma.$transaction(async (tx) => {
+      // Held through the insert. A concurrent submit must wait for this
+      // answer to commit, or complete first and make this write ineligible.
       const [lockedSession] = await tx.$queryRaw<
         Array<{ completed_at: Date | null; mode: string; time_limit_seconds: number | null; started_at: Date }>
-      >`SELECT completed_at, mode, time_limit_seconds, started_at FROM study_sessions WHERE id = ${id}::uuid FOR SHARE`;
+      >`SELECT completed_at, mode, time_limit_seconds, started_at FROM study_sessions
+        WHERE id = ${id}::uuid AND user_id = ${session.userId}::uuid FOR SHARE`;
       if (!lockedSession || lockedSession.completed_at) {
         throw new ApiError(409, "SESSION_ALREADY_COMPLETED", "This session has already been submitted.");
       }
+      const answeredAt = new Date();
       if (
         isExamAnswerExpired(
           lockedSession.mode,
           lockedSession.time_limit_seconds,
-          lockedSession.started_at
+          lockedSession.started_at,
+          answeredAt
         )
       ) {
         throw new ApiError(409, "SESSION_TIME_EXPIRED", "The exam time limit has passed.");
@@ -1077,27 +1159,8 @@ async function submitAnswer(req: Request, res: Response, next: NextFunction) {
           question: {
             select: {
               type: true,
-              examYear: true,
-              category: true,
-              sittingLabel: true,
+              ...sessionScopeSelect,
               explanationRichtext: true,
-              unit: {
-                select: {
-                  moduleId: true,
-                  module: {
-                    select: {
-                      yearId: true,
-                      year: {
-                        select: {
-                          label: true,
-                          facultyId: true,
-                          faculty: { select: { slug: true } },
-                        },
-                      },
-                    },
-                  },
-                },
-              },
               options: { select: { id: true, isCorrect: true } },
             },
           },
@@ -1107,74 +1170,21 @@ async function submitAnswer(req: Request, res: Response, next: NextFunction) {
         throw new ApiError(404, "SESSION_QUESTION_NOT_FOUND", "This question is not part of this session.");
       }
 
-      // QROC/clinical-case questions are not auto-gradable — automated grading is a V2 AI
-      // feature (out of scope here). They need human/AI review not yet built, so
-      // isCorrect stays null for them.
-      let isCorrect: boolean | null = null;
-      if (isAutoGradableType(sq.question.type)) {
-        const correctOptionIds = sq.question.options
-          .filter((option) => option.isCorrect)
-          .map((option) => option.id);
-        const submittedOptionIds = selectedOptionIds ?? [];
-        isCorrect =
-          correctOptionIds.length === submittedOptionIds.length &&
-          correctOptionIds.every((optionId) => submittedOptionIds.includes(optionId));
-      }
-
       const createdAttempt = await tx.attempt.create({
         data: {
           sessionQuestionId: sq.id,
           selectedOptionIds: selectedOptionIds ?? undefined,
           freeTextAnswer: freeTextAnswer ?? undefined,
-          isCorrect,
-          answeredAt: new Date(),
+          isCorrect: gradeAnswer(sq.question.type, sq.question.options, selectedOptionIds ?? []),
+          answeredAt,
         },
       });
 
-      return { attempt: createdAttempt, sessionQuestion: sq };
+      return { attempt: createdAttempt, sessionQuestion: sq, mode: lockedSession.mode };
     });
 
-    const responseAttempt: Record<string, unknown> = {
-      id: attempt.id,
-      sessionQuestionId: attempt.sessionQuestionId,
-      selectedOptionIds: attempt.selectedOptionIds,
-      freeTextAnswer: attempt.freeTextAnswer,
-      answeredAt: attempt.answeredAt,
-    };
-
-    // BR-4: no feedback until the whole session is submitted — only practice mode gets
-    // immediate isCorrect/explanation; exam mode gets neither until GET .../results.
-    // correctOptionIds is practice-only for the same reason: revealing it in exam mode
-    // would leak the answer key before submission.
-    if (session.mode === "practice") {
-      // Sequential awaits for Supabase pooler safety.
-      const userEnt = await getUserEntitlements(prisma, req.auth!.userId);
-      const premiumScope = await resolvePremiumScope(prisma, req.auth!.userId);
-      const configsMap = await loadPackConfigsMap(prisma);
-      const canSeeExplanation = canAccessQuestion({
-        userEnt,
-        premiumScope,
-        configsMap,
-        q: {
-          yearId: sessionQuestion.question.unit.module.yearId,
-          yearLabel: sessionQuestion.question.unit.module.year.label,
-          moduleId: sessionQuestion.question.unit.moduleId,
-          facultyId: sessionQuestion.question.unit.module.year.facultyId,
-          facultySlug: sessionQuestion.question.unit.module.year.faculty.slug,
-          examYear: sessionQuestion.question.examYear,
-          sittingLabel: sessionQuestion.question.sittingLabel,
-          category: sessionQuestion.question.category,
-        },
-      });
-      responseAttempt.isCorrect = attempt.isCorrect;
-      responseAttempt.explanation = canSeeExplanation ? sessionQuestion.question.explanationRichtext : null;
-      responseAttempt.explanationLocked = !canSeeExplanation;
-      responseAttempt.correctOptionIds = sessionQuestion.question.options
-        .filter((option) => option.isCorrect)
-        .map((option) => option.id);
-    }
-
-    res.status(201).json({ attempt: responseAttempt });
+    const access = mode === "practice" ? await loadQuestionAccess(session.userId) : null;
+    res.status(201).json({ attempt: formatSessionAttempt(mode, attempt, sessionQuestion.question, access) });
   } catch (err) {
     next(err);
   }
@@ -1226,12 +1236,17 @@ async function requestHint(req: Request, res: Response, next: NextFunction) {
     // be hintable through this endpoint at all.
     const sessionQuestion = await prisma.sessionQuestion.findFirst({
       where: { sessionId: id, questionId },
-      select: { id: true },
+      select: { question: { select: sessionScopeSelect } },
     });
     if (!sessionQuestion) {
       throw new ApiError(404, "SESSION_QUESTION_NOT_FOUND", "This question is not part of this session.");
     }
 
+    // Check before loading the answer key, personalizing or reserving a credit.
+    const access = await loadQuestionAccess(userId);
+    if (!hasSessionQuestionAccess(access, sessionQuestion.question)) {
+      throw new ApiError(403, "PACK_LOCKED", "This question is not available on your current plan.");
+    }
     const question = await loadHintQuestion(prisma, questionId);
     if (!question) {
       throw new ApiError(404, "SESSION_QUESTION_NOT_FOUND", "This question is not part of this session.");
@@ -1331,176 +1346,105 @@ async function requestHint(req: Request, res: Response, next: NextFunction) {
 
 router.post("/:id/hints", validateParams(uuidParam("id")), validateBody(hintSchema), requestHint);
 
-// POST /api/sessions/:id/submit — finalize session, compute score.
+// Keep this lock and the subsequent attempt read in separate statements:
+// after waiting on an answer's FOR SHARE, READ COMMITTED must see its insert.
+// A second submit sees the first submit's stored result under the same lock.
+export async function completeSessionInTransaction(
+  tx: Prisma.TransactionClient,
+  { id, userId }: Pick<StudySession, "id" | "userId">
+) {
+  const [locked] = await tx.$queryRaw<Array<Pick<StudySession, "completedAt" | "score">>>`
+    SELECT completed_at AS "completedAt", score FROM study_sessions
+    WHERE id = ${id}::uuid AND user_id = ${userId}::uuid FOR UPDATE`;
+  if (!locked) throw new ApiError(404, "SESSION_NOT_FOUND", "No session exists with this id.");
+  if (locked.completedAt) return { ...locked, newlyAwardedBadgeIds: [] };
+
+  const rows = await tx.$queryRaw<
+    Array<{ question_id: string; question_type: string; is_correct: boolean | null; has_attempt: boolean }>
+  >`
+    SELECT sq.question_id, q.type AS question_type, la.is_correct, (la.id IS NOT NULL) AS has_attempt
+    FROM session_questions sq
+    INNER JOIN questions q ON q.id = sq.question_id
+    LEFT JOIN LATERAL (
+      SELECT a.id, a.is_correct
+      FROM attempts a
+      WHERE a.session_question_id = sq.id
+      ORDER BY a.answered_at DESC, a.id DESC
+      LIMIT 1
+    ) la ON true
+    WHERE sq.session_id = ${id}::uuid`;
+
+  const sessionQuestions = rows.map((row) => ({
+    question: { id: row.question_id, type: row.question_type },
+    attempts: row.has_attempt ? [{ isCorrect: row.is_correct }] : [],
+  }));
+  const gradable = sessionQuestions.filter((sq) => isAutoGradableType(sq.question.type));
+  const completedAt = new Date();
+  const completed = await tx.studySession.update({
+    where: { id, userId, completedAt: null },
+    data: { completedAt, score: computeSessionScore(sessionQuestions) },
+    select: { completedAt: true, score: true },
+  });
+
+  const streak = await updateStreakForUser(tx, userId);
+  try {
+    await awardSessionPoints(tx, {
+      userId,
+      sessionId: id,
+      streakDays: streak.currentStreakDays,
+      correctCount: gradable.filter((sq) => sq.attempts[0]?.isCorrect === true).length,
+    });
+  } catch (err) {
+    console.error(`[sessions:submit] points-award failed for session ${id}`, err);
+  }
+
+  let newlyAwardedBadgeIds: string[] = [];
+  try {
+    const newlyAwarded = await checkAndAwardBadges(tx, {
+      userId,
+      currentStreakDays: streak.currentStreakDays,
+    });
+    newlyAwardedBadgeIds = newlyAwarded.map((userBadge) => userBadge.badgeId);
+  } catch (err) {
+    console.error(`[sessions:submit] badge-award check failed for session ${id}`, err);
+  }
+
+  // Only explicitly missed interactive questions enter review. Unanswered
+  // questions lower the score but are not attempts. Preserve existing due dates.
+  const wrongQuestionIds = [...new Set(
+    gradable.filter((sq) => sq.attempts[0]?.isCorrect === false).map((sq) => sq.question.id)
+  )];
+  if (wrongQuestionIds.length > 0) {
+    const settings = await tx.reviewSettings.findUnique({
+      where: { userId },
+      select: { isEnabled: true },
+    });
+    if (autoReviewEnabled(settings)) {
+      await tx.$executeRaw`
+        INSERT INTO "review_queue_items" ("id", "user_id", "question_id", "due_at")
+        SELECT gen_random_uuid(), ${userId}::uuid, qid, ${completedAt}
+        FROM unnest(${wrongQuestionIds}::uuid[]) AS qid
+        ON CONFLICT ("user_id", "question_id") DO NOTHING`;
+    }
+  }
+  return { ...completed, newlyAwardedBadgeIds };
+}
+
+// POST /api/sessions/:id/submit — finalize session, even after the exam deadline.
 async function finalizeSession(req: Request, res: Response, next: NextFunction) {
   try {
     const { id } = req.params;
     const session = await requireOwnedSession(id, req.auth!.userId);
-
-    // Retry-safe submit: an already-completed session returns 200 with the
-    // stored score (same payload shape as a first submit) and performs zero
-    // writes — no streak/badge re-award, no double counting. Retried requests
-    // after a timeout'd-but-committed first submit stay green instead of 409.
-    if (session.completedAt) {
-      res.status(200).json({
-        session: {
-          id: session.id,
-          name: session.name,
-          mode: session.mode,
-          showStats: session.showStats,
-          resultSort: session.resultSort,
-          startedAt: session.startedAt,
-          completedAt: session.completedAt,
-          score: serializeScore(session.score),
-        },
-      });
-      return;
-    }
-
-    // Populated inside the transaction below (badge-award hook), read after it commits
-    // to fire the badge-earned push (see notifyBadgeEarned's doc comment for why that
-    // network call must happen outside the transaction, not inside it).
-    let newlyAwardedBadgeIds: string[] = [];
-
-    const completedResult = await prisma.$transaction(async (tx) => {
-      const [lockedSession] = await tx.$queryRaw<
-        Array<{ completed_at: Date | null }>
-      >`SELECT completed_at FROM study_sessions WHERE id = ${id}::uuid FOR UPDATE`;
-      if (lockedSession?.completed_at) {
-        const current = await tx.studySession.findUnique({ where: { id } });
-        return {
-          completedAt: current!.completedAt,
-          score: serializeScore(current!.score),
-          first: false,
-        };
-      }
-
-      // Single indexed query joining session_questions + questions + latest attempt via LATERAL
-      // (uses session_questions_session_id_presented_order_idx + attempts_session_question_id_answered_at_idx).
-      const sqRows = await tx.$queryRaw<
-        Array<{ question_id: string; question_type: string; is_correct: boolean | null; has_attempt: boolean }>
-      >`
-        SELECT
-          sq.question_id,
-          q.type AS question_type,
-          la.is_correct,
-          (la.id IS NOT NULL) AS has_attempt
-        FROM session_questions sq
-        INNER JOIN questions q ON q.id = sq.question_id
-        LEFT JOIN LATERAL (
-          SELECT a.id, a.is_correct
-          FROM attempts a
-          WHERE a.session_question_id = sq.id
-          ORDER BY a.answered_at DESC
-          LIMIT 1
-        ) la ON true
-        WHERE sq.session_id = ${id}::uuid`;
-
-      const sessionQuestions = sqRows.map((row) => ({
-        question: { id: row.question_id, type: row.question_type },
-        attempts: row.has_attempt ? [{ isCorrect: row.is_correct }] : [],
-      }));
-
-      const gradableQuestions = sessionQuestions.filter((sq) => isAutoGradableType(sq.question.type));
-      const score = computeSessionScore(sessionQuestions);
-      const completedAt = new Date();
-
-      const claimed = await tx.studySession.updateMany({
-        where: { id, completedAt: null },
-        data: { completedAt, score },
-      });
-      if (claimed.count !== 1) {
-        const current = await tx.studySession.findUnique({ where: { id } });
-        return {
-          completedAt: current!.completedAt,
-          score: serializeScore(current!.score),
-          first: false,
-        };
-      }
-
-      const streak = await updateStreakForUser(tx, session.userId);
-
-      try {
-        const correctCount = gradableQuestions.filter(
-          (sq) => sq.attempts[0]?.isCorrect === true
-        ).length;
-        await awardSessionPoints(tx, {
-          userId: session.userId,
-          sessionId: id,
-          streakDays: streak.currentStreakDays,
-          correctCount,
+    const completedResult = session.completedAt
+      ? { ...session, newlyAwardedBadgeIds: [] }
+      : await prisma.$transaction((tx) => completeSessionInTransaction(tx, session), {
+          maxWait: 10000,
+          timeout: 20000,
         });
-      } catch (err) {
-        console.error(`[sessions:submit] points-award failed for session ${id}`, err);
-      }
-
-      try {
-        const newlyAwarded = await checkAndAwardBadges(tx, {
-          userId: session.userId,
-          currentStreakDays: streak.currentStreakDays,
-        });
-        newlyAwardedBadgeIds = newlyAwarded.map((userBadge) => userBadge.badgeId);
-      } catch (err) {
-        console.error(`[sessions:submit] badge-award check failed for session ${id}`, err);
-      }
-
-      // Batched auto-enqueue on wrong answer (FR-26/27 spaced-repetition hook):
-      // Replaces 6*N sequential queries with at most 4-5 constant-time batched queries.
-      try {
-        const wrongQuestionIds = [
-          ...new Set(
-            gradableQuestions
-              .filter((sq) => sq.attempts[0]?.isCorrect === false)
-              .map((sq) => sq.question.id)
-          ),
-        ];
-        if (wrongQuestionIds.length > 0) {
-          const reviewSettings = await tx.reviewSettings.findUnique({
-            where: { userId: session.userId },
-            select: { isEnabled: true },
-          });
-          if (reviewSettings?.isEnabled) {
-            const now = new Date();
-            // 1. Batch enqueue all missed questions (ON CONFLICT DO NOTHING)
-            await tx.$executeRaw`
-              INSERT INTO "review_queue_items" ("id", "user_id", "question_id", "due_at")
-              SELECT gen_random_uuid(), ${session.userId}::uuid, qid, ${now}
-              FROM unnest(${wrongQuestionIds}::uuid[]) AS qid
-              ON CONFLICT ("user_id", "question_id") DO NOTHING`;
-
-            // 2. Re-check FR-10a viewer university scope + batch create flashcards
-            const viewerRow = await tx.user.findUnique({
-              where: { id: session.userId },
-              select: { universityId: true },
-            });
-            const viewerUniversityId = viewerRow?.universityId ?? null;
-            const flashcardIds = await batchCreateFlashcardsFromQuestions(
-              tx,
-              session.userId,
-              wrongQuestionIds,
-              viewerUniversityId
-            );
-
-            // 3. Batch enqueue all generated/existing flashcards (ON CONFLICT DO NOTHING)
-            if (flashcardIds.length > 0) {
-              await tx.$executeRaw`
-                INSERT INTO "review_queue_items" ("id", "user_id", "flashcard_id", "due_at")
-                SELECT gen_random_uuid(), ${session.userId}::uuid, fid, ${now}
-                FROM unnest(${flashcardIds}::uuid[]) AS fid
-                ON CONFLICT ("user_id", "flashcard_id") DO NOTHING`;
-            }
-          }
-        }
-      } catch (err) {
-        console.error(`[sessions:submit] review-queue auto-enqueue failed for session ${id}`, err);
-      }
-
-      return { completedAt, score, first: true };
-    }, { maxWait: 10000, timeout: 20000 });
 
     // Badge-earned push (V1 push feature) — fired here, after the transaction has
     // committed, using the plain `prisma` client (not `tx`, which is now closed).
-    for (const badgeId of newlyAwardedBadgeIds) {
+    for (const badgeId of completedResult.newlyAwardedBadgeIds) {
       await notifyBadgeEarned(prisma, session.userId, badgeId);
     }
 
@@ -1513,7 +1457,7 @@ async function finalizeSession(req: Request, res: Response, next: NextFunction) 
         resultSort: session.resultSort,
         startedAt: session.startedAt,
         completedAt: completedResult.completedAt,
-        score: completedResult.score,
+        score: serializeScore(completedResult.score),
       },
     });
   } catch (err) {
@@ -1524,6 +1468,75 @@ async function finalizeSession(req: Request, res: Response, next: NextFunction) 
 router.post("/:id/submit", validateParams(uuidParam("id")), finalizeSession);
 
 // GET /api/sessions/:id/results — results + explanations.
+type SessionResultRow = {
+  sq_id: string;
+  presented_order: number;
+  option_order: Prisma.JsonValue;
+  question_id: string;
+  question_type: string;
+  question_source: string;
+  question_difficulty: string | null;
+  exam_year: number | null;
+  category: string | null;
+  sitting_label: string | null;
+  module_id: string;
+  year_id: string;
+  year_label: string;
+  faculty_id: string;
+  faculty_slug: string;
+  body_richtext: Prisma.JsonValue;
+  explanation_richtext: Prisma.JsonValue;
+  has_attempt: boolean;
+  selected_option_ids: Prisma.JsonValue;
+  free_text_answer: string | null;
+  is_correct: boolean | null;
+};
+
+type ResultOption = { id: string; bodyText: string; isCorrect: boolean; orderIndex: number };
+type ResultPart = { id: string; partOrder: number; promptText: string; expectedAnswerText: string | null };
+
+export function formatSessionResult(
+  access: QuestionAccess,
+  row: SessionResultRow,
+  options: ResultOption[],
+  parts: ResultPart[]
+) {
+  const allowed = canAccessQuestion({
+    ...access,
+    q: {
+      yearId: row.year_id,
+      yearLabel: row.year_label,
+      moduleId: row.module_id,
+      facultyId: row.faculty_id,
+      facultySlug: row.faculty_slug,
+      examYear: row.exam_year,
+      sittingLabel: row.sitting_label,
+      category: row.category,
+    },
+  });
+  // Preserve the student's submission and position, but no paid rich text
+  // (including embedded media), option flags or clinical-case answers.
+  return {
+    sessionQuestionId: row.sq_id,
+    presentedOrder: row.presented_order,
+    question: {
+      id: row.question_id,
+      type: row.question_type,
+      source: row.question_source,
+      difficulty: row.question_difficulty,
+      bodyRichtext: allowed ? row.body_richtext : null,
+    },
+    studentAnswer: row.has_attempt
+      ? { selectedOptionIds: row.selected_option_ids, freeTextAnswer: row.free_text_answer }
+      : null,
+    isCorrect: allowed && row.has_attempt ? row.is_correct : null,
+    options: allowed ? reorderOptions(options, row.option_order) : [],
+    clinicalCaseParts: allowed ? parts : [],
+    explanation: allowed ? row.explanation_richtext : null,
+    explanationLocked: !allowed,
+  };
+}
+
 async function getSessionResults(req: Request, res: Response, next: NextFunction) {
   try {
     const { id } = req.params;
@@ -1533,38 +1546,9 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
       throw new ApiError(409, "SESSION_NOT_COMPLETED", "This session has not been submitted yet.");
     }
 
-    // Sequential awaits for Supabase pooler safety.
-    const userEnt = await getUserEntitlements(prisma, req.auth!.userId);
-    const premiumScope = await resolvePremiumScope(prisma, req.auth!.userId);
-    const configsMap = await loadPackConfigsMap(prisma);
-
     // Single indexed query joining session_questions + questions + latest attempt via LATERAL
     // (cuts 5 Prisma sub-queries down to 2-3 tight indexed queries).
-    const rows = await prisma.$queryRaw<
-      Array<{
-        sq_id: string;
-        presented_order: number;
-        option_order: Prisma.JsonValue;
-        question_id: string;
-        question_type: string;
-        question_source: string;
-        question_difficulty: string | null;
-        exam_year: number | null;
-        category: string | null;
-        sitting_label: string | null;
-        module_id: string;
-        year_id: string;
-        year_label: string;
-        faculty_id: string;
-        faculty_slug: string;
-        body_richtext: Prisma.JsonValue;
-        explanation_richtext: Prisma.JsonValue;
-        has_attempt: boolean;
-        selected_option_ids: Prisma.JsonValue;
-        free_text_answer: string | null;
-        is_correct: boolean | null;
-      }>
-    >`
+    const rows = await prisma.$queryRaw<SessionResultRow[]>`
       SELECT
         sq.id AS sq_id,
         sq.presented_order,
@@ -1597,7 +1581,7 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
         SELECT a.id, a.selected_option_ids, a.free_text_answer, a.is_correct
         FROM attempts a
         WHERE a.session_question_id = sq.id
-        ORDER BY a.answered_at DESC
+        ORDER BY a.answered_at DESC, a.id DESC
         LIMIT 1
       ) la ON true
       WHERE sq.session_id = ${id}::uuid
@@ -1608,10 +1592,7 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
       ...new Set(rows.filter((r) => r.question_type === "CLINICAL_CASE").map((r) => r.question_id)),
     ];
 
-    const optionsByQuestionId = new Map<
-      string,
-      Array<{ id: string; bodyText: string; isCorrect: boolean; orderIndex: number }>
-    >();
+    const optionsByQuestionId = new Map<string, ResultOption[]>();
     if (questionIds.length > 0) {
       const optionRows = await prisma.questionOption.findMany({
         where: { questionId: { in: questionIds } },
@@ -1633,10 +1614,7 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
       }
     }
 
-    const partsByQuestionId = new Map<
-      string,
-      Array<{ id: string; partOrder: number; promptText: string; expectedAnswerText: string | null }>
-    >();
+    const partsByQuestionId = new Map<string, ResultPart[]>();
     if (clinicalCaseQuestionIds.length > 0) {
       const partRows = await prisma.clinicalCasePart.findMany({
         where: { questionId: { in: clinicalCaseQuestionIds } },
@@ -1658,44 +1636,13 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
       }
     }
 
-    // Now that the session is submitted, revealing isCorrect / expectedAnswerText is
-    // exactly the point of this endpoint (unlike everywhere else questions are surfaced).
-    const results = rows.map((row) => {
-      const canSeeExplanation = canAccessQuestion({
-        userEnt,
-        premiumScope,
-        configsMap,
-        q: {
-          yearId: row.year_id,
-          yearLabel: row.year_label,
-          moduleId: row.module_id,
-          facultyId: row.faculty_id,
-          facultySlug: row.faculty_slug,
-          examYear: row.exam_year,
-          sittingLabel: row.sitting_label,
-          category: row.category,
-        },
-      });
-      return {
-        sessionQuestionId: row.sq_id,
-        presentedOrder: row.presented_order,
-        question: {
-          id: row.question_id,
-          type: row.question_type,
-          source: row.question_source,
-          difficulty: row.question_difficulty,
-          bodyRichtext: row.body_richtext,
-        },
-        studentAnswer: row.has_attempt
-          ? { selectedOptionIds: row.selected_option_ids, freeTextAnswer: row.free_text_answer }
-          : null,
-        isCorrect: row.has_attempt ? row.is_correct : null,
-        options: reorderOptions(optionsByQuestionId.get(row.question_id) ?? [], row.option_order),
-        clinicalCaseParts: partsByQuestionId.get(row.question_id) ?? [],
-        explanation: canSeeExplanation ? row.explanation_richtext : null,
-        explanationLocked: !canSeeExplanation,
-      };
-    });
+    const access = await loadQuestionAccess(session.userId);
+    const results = rows.map((row) => formatSessionResult(
+      access,
+      row,
+      optionsByQuestionId.get(row.question_id) ?? [],
+      partsByQuestionId.get(row.question_id) ?? []
+    ));
 
     res.status(200).json({
       session: {

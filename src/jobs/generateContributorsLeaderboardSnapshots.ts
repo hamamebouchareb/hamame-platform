@@ -31,41 +31,36 @@ export async function generateContributorsLeaderboardSnapshots(): Promise<number
     // Every (facultyId, yearId) pair that has at least one completed StudySession in the
     // last 30 days. Same shape as the score job's pair discovery — the pair is the USER's
     // own faculty/year (User.facultyId / User.yearId), never the session's.
-    const pairs = await prisma.user.groupBy({
-      by: ["facultyId", "yearId"],
-      where: {
-        status: { not: "deleted" },
-        facultyId: { not: null },
-        yearId: { not: null },
-        studySessions: {
-          some: { completedAt: { not: null, gte: since } },
-        },
-      },
-    });
+    // One grouped read for every cohort; writes below remain one transaction per pair.
+    const countRows = await prisma.$queryRaw<
+      Array<{ facultyId: string; yearId: string; userId: string; sessionCount: number }>
+    >`
+      SELECT u.faculty_id AS "facultyId", u.year_id AS "yearId", s.user_id AS "userId",
+             COUNT(*)::int AS "sessionCount"
+      FROM study_sessions s
+      JOIN users u ON u.id = s.user_id
+      WHERE u.status <> 'deleted'
+        AND u.faculty_id IS NOT NULL
+        AND u.year_id IS NOT NULL
+        AND s.completed_at IS NOT NULL
+        AND s.completed_at >= ${since}
+      GROUP BY u.faculty_id, u.year_id, s.user_id`;
+    const pairs = new Map<string, { facultyId: string; yearId: string; counts: typeof countRows }>();
+    for (const row of countRows) {
+      const key = `${row.facultyId}:${row.yearId}`;
+      const pair = pairs.get(key) ?? { facultyId: row.facultyId, yearId: row.yearId, counts: [] };
+      pair.counts.push(row);
+      pairs.set(key, pair);
+    }
 
     let insertedRows = 0;
     const activePairs: Array<{ facultyId: string; yearId: string }> = [];
 
-    for (const pair of pairs) {
-      const { facultyId, yearId } = pair;
-      if (!facultyId || !yearId) continue;
-
-      // Completed-session count per user in the window, restricted to users whose own
-      // faculty/year match this pair. Single grouped query (_count in SQL), sequential
-      // awaits per pair — no Promise.all (known P1001 pooler concurrency limit).
-      const counts = await prisma.studySession.groupBy({
-        by: ["userId"],
-        where: {
-          user: { facultyId, yearId, status: { not: "deleted" } },
-          completedAt: { not: null, gte: since },
-        },
-        _count: { _all: true },
-      });
-
+    for (const { facultyId, yearId, counts } of pairs.values()) {
       // Rank descending by session count — rank 1 = most active. (No tie-breaker: equal
       // counts share no rule in this pass, stable-sort order decides.)
       const ranked = counts
-        .map((entry) => ({ userId: entry.userId, sessionCount: entry._count._all }))
+        .map((entry) => ({ userId: entry.userId, sessionCount: entry.sessionCount }))
         .sort((a, b) => b.sessionCount - a.sessionCount)
         .map((entry, index) => ({ ...entry, rank: index + 1 }));
 

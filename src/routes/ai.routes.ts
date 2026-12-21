@@ -26,6 +26,8 @@ import { generateStudyChatReply, studyChatRequestSchema, type StudyChatContext }
 import { ApiError } from "../lib/errors";
 import { validateBody } from "../middleware/validate";
 import { prisma } from "../lib/prisma";
+import { requireStudyQuestion } from "../lib/study-content";
+import { requireQcmAccess, limitQcmBurst } from "../middleware/qcmGuard";
 import { isSentryEnabled, Sentry } from "../lib/sentry";
 import { resolveViewerUniversityId } from "../lib/university-scope";
 
@@ -291,6 +293,7 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
       );
     }
 
+    await requireStudyQuestion(prisma, userId, questionId);
     const selectedOptionIds = Array.isArray(latestAttempt.selectedOptionIds)
       ? latestAttempt.selectedOptionIds.filter((id): id is string => typeof id === "string")
       : [];
@@ -450,6 +453,6 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
   }
 }
 
-router.post("/explain-answer", limitAiCalls, validateBody(explainAnswerBodySchema), explainAnswer);
+router.post("/explain-answer", limitAiCalls, validateBody(explainAnswerBodySchema), requireQcmAccess, limitQcmBurst, explainAnswer);
 
 export default router;

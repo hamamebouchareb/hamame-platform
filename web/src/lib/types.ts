@@ -804,11 +804,13 @@ export interface SessionResultItem {
 
 // GET /api/reviews/due — spaced-repetition items due now or earlier (reviews.routes.ts).
 // `lesson`, `question`, and `flashcard` are mutually exclusive target descriptors.
-// The backend returns the full Prisma row plus includes; the frontend mirrors the
-// shapes actually consumed by the revision UI.
+// Locked targets omit answer keys or flashcard content.
 export interface DueReviewItem {
   id: string;
   userId: string;
+  moduleId: string | null;
+  moduleName: string | null;
+  locked: boolean;
   lessonId: string | null;
   questionId: string | null;
   flashcardId: string | null;
@@ -822,15 +824,28 @@ export interface DueReviewItem {
     source: string;
     bodyRichtext: unknown;
     explanationRichtext: unknown;
+    explanationLocked: boolean;
     category: string | null;
     sittingLabel: string | null;
-    options: Array<{ id: string; bodyText: string; isCorrect: boolean; orderIndex: number }>;
+    options: Array<{ id: string; bodyText: string; isCorrect?: boolean; orderIndex: number }>;
   } | null;
-  flashcard: { id: string; front: string; back: string } | null;
+  flashcard: { id: string; front?: string; back?: string } | null;
+}
+
+export interface DueReviewsResponse {
+  items: DueReviewItem[];
+  totalDue: number;
+  modules: Array<{ id: string; name: string }>;
+  stats: {
+    totalQueued: number;
+    masteredCount: number;
+    forecast: Array<{ date: string; count: number }>;
+  };
 }
 
 // POST /api/reviews/:id/complete — response after submitting SM-2 quality rating.
 export interface ReviewCompleteResponse {
+  intervalDays: number;
   item: {
     id: string;
     dueAt: string;
