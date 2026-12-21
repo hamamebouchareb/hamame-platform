@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   computeDailyGoalProgress,
+  computeLiveStreakDays,
   DEFAULT_DAILY_GOAL_MINUTES,
   MAX_DAILY_GOAL_MINUTES,
   MAX_UNTIMED_SESSION_SECONDS,
@@ -32,11 +33,11 @@ describe("computeDailyGoalProgress", () => {
     assert.equal(res.sessionsWithoutTimeLimit, 0);
   });
 
-  it("caps untimed idle-tab sessions to MAX_UNTIMED_SESSION_SECONDS (90 min) when answeredCount is absent", () => {
-    // 5 hours elapsed in an untimed session
-    const res = computeDailyGoalProgress(DEFAULT_DAILY_GOAL_MINUTES, [session(5 * 3600, null)]);
-    assert.equal(MAX_UNTIMED_SESSION_SECONDS, 90 * 60);
-    assert.equal(res.minutesStudiedToday, 90);
+  it("caps untimed idle-tab sessions to MAX_UNTIMED_SESSION_SECONDS (120 min) when answeredCount is absent", () => {
+    // Untimed session left open for 12 hours
+    const res = computeDailyGoalProgress(DEFAULT_DAILY_GOAL_MINUTES, [session(12 * 3600, null)]);
+    assert.equal(MAX_UNTIMED_SESSION_SECONDS, 7200);
+    assert.equal(res.minutesStudiedToday, 120);
     assert.equal(res.goalMet, true);
     assert.equal(res.sessionsWithoutTimeLimit, 1);
   });
@@ -51,9 +52,9 @@ describe("computeDailyGoalProgress", () => {
     const tiny = computeDailyGoalProgress(20, [session(4 * 3600, null, 1)]);
     assert.equal(tiny.minutesStudiedToday, 2);
 
-    // 4 hours elapsed, 100 questions answered -> still bounded by 90 min
+    // 4 hours elapsed, 100 questions answered -> still bounded by 120 min
     const huge = computeDailyGoalProgress(20, [session(4 * 3600, null, 100)]);
-    assert.equal(huge.minutesStudiedToday, 90);
+    assert.equal(huge.minutesStudiedToday, 120);
   });
 
   it("does not inflate short untimed sessions up to the cap", () => {
@@ -99,5 +100,36 @@ describe("computeDailyGoalProgress", () => {
     assert.equal(res.dailyGoalMinutes, 600);
     assert.equal(res.minutesStudiedToday, 60);
     assert.equal(res.goalMet, false);
+  });
+});
+
+describe("computeLiveStreakDays", () => {
+  const now = new Date("2026-12-21T09:30:00.000Z");
+
+  it("returns the stored streak when the student was active today", () => {
+    const streak = { currentStreakDays: 7, lastActiveDate: new Date("2026-12-21T00:00:00.000Z") };
+    assert.equal(computeLiveStreakDays(streak, now), 7);
+  });
+
+  it("returns the stored streak when the student was last active yesterday", () => {
+    const streak = { currentStreakDays: 7, lastActiveDate: new Date("2026-12-20T00:00:00.000Z") };
+    assert.equal(computeLiveStreakDays(streak, now), 7);
+    // Just before midnight UTC on the next day is still a 1-day gap
+    assert.equal(computeLiveStreakDays(streak, new Date("2026-12-21T23:59:59.999Z")), 7);
+  });
+
+  it("returns 0 once at least one full UTC day was missed", () => {
+    const twoDaysAgo = { currentStreakDays: 7, lastActiveDate: new Date("2026-12-19T00:00:00.000Z") };
+    assert.equal(computeLiveStreakDays(twoDaysAgo, now), 0);
+    const longAgo = { currentStreakDays: 42, lastActiveDate: new Date("2026-10-01T00:00:00.000Z") };
+    assert.equal(computeLiveStreakDays(longAgo, now), 0);
+  });
+
+  it("returns 0 for a missing or zero streak", () => {
+    assert.equal(computeLiveStreakDays(null, now), 0);
+    assert.equal(
+      computeLiveStreakDays({ currentStreakDays: 0, lastActiveDate: new Date("2026-12-21T00:00:00.000Z") }, now),
+      0
+    );
   });
 });

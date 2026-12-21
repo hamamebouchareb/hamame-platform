@@ -9,7 +9,9 @@ import { prisma } from "./prisma";
 
 export const MIN_DAILY_GOAL_MINUTES = 5;
 export const MAX_DAILY_GOAL_MINUTES = 600;
-export const MAX_UNTIMED_SESSION_SECONDS = 90 * 60;
+// Shared with the SQL duration clamp in GET /api/progress/qcm-stats
+// (COALESCE(time_limit_seconds, 7200)) — change both together.
+export const MAX_UNTIMED_SESSION_SECONDS = 7200;
 export const IN_PROGRESS_SECONDS_PER_ATTEMPT = 45;
 export const MAX_IN_PROGRESS_SECONDS_PER_DAY = 60 * 60;
 
@@ -52,6 +54,28 @@ export function serializeLastActiveDate(
     return null;
   }
   return streak.lastActiveDate;
+}
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+// Streak.currentStreakDays is only rewritten on session submit, so a student who stops
+// studying keeps the stored value forever. Every read surface goes through this so a
+// streak whose last active UTC day is before yesterday reads as broken (0) — the same
+// gap rule updateStreakForUser applies when the next session resets it.
+export function computeLiveStreakDays(
+  streak: { currentStreakDays: number; lastActiveDate: Date } | null,
+  now = new Date()
+): number {
+  if (!streak || streak.currentStreakDays <= 0) {
+    return 0;
+  }
+  const gapDays = Math.round(
+    (startOfUtcDay(now).getTime() - startOfUtcDay(streak.lastActiveDate).getTime()) / MS_PER_DAY
+  );
+  if (gapDays > 1) {
+    return 0;
+  }
+  return streak.currentStreakDays;
 }
 
 export interface DailyGoalProgress {
@@ -137,32 +161,31 @@ export async function getDailyGoalProgress(
   const dayEnd = addUtcDays(dayStart, 1);
 
   // Attributed by completedAt, not startedAt: a session counts toward the day it was
-  // finished, which is the same day that extends the streak.
-  const [sessions, inProgressAttemptsToday] = await Promise.all([
-    prisma.studySession.findMany({
-      where: { userId, completedAt: { gte: dayStart, lt: dayEnd } },
-      select: {
-        startedAt: true,
-        completedAt: true,
-        timeLimitSeconds: true,
-        _count: {
-          select: {
-            sessionQuestions: {
-              where: { attempts: { some: {} } },
-            },
+  // finished, which is the same day that extends the streak. Sequential awaits —
+  // session-pooler concurrency discipline (see progress.routes.ts).
+  const sessions = await prisma.studySession.findMany({
+    where: { userId, completedAt: { gte: dayStart, lt: dayEnd } },
+    select: {
+      startedAt: true,
+      completedAt: true,
+      timeLimitSeconds: true,
+      _count: {
+        select: {
+          sessionQuestions: {
+            where: { attempts: { some: {} } },
           },
         },
       },
-    }),
-    prisma.attempt.count({
-      where: {
-        answeredAt: { gte: dayStart, lt: dayEnd },
-        sessionQuestion: {
-          session: { userId, completedAt: null },
-        },
+    },
+  });
+  const inProgressAttemptsToday = await prisma.attempt.count({
+    where: {
+      answeredAt: { gte: dayStart, lt: dayEnd },
+      sessionQuestion: {
+        session: { userId, completedAt: null },
       },
-    }),
-  ]);
+    },
+  });
 
   return computeDailyGoalProgress(
     dailyGoalMinutes,

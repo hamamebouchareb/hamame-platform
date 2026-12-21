@@ -8,6 +8,7 @@ import {
   MAX_DAILY_GOAL_MINUTES,
   MIN_DAILY_GOAL_MINUTES,
   NEVER_ACTIVE_DATE,
+  computeLiveStreakDays,
   getDailyGoalProgress,
   serializeLastActiveDate,
 } from "../lib/daily-goal";
@@ -29,7 +30,7 @@ async function getMyStreak(req: Request, res: Response, next: NextFunction) {
 
     res.status(200).json({
       streak: {
-        currentStreakDays: streak?.currentStreakDays ?? 0,
+        currentStreakDays: computeLiveStreakDays(streak),
         longestStreakDays: streak?.longestStreakDays ?? 0,
         lastActiveDate: serializeLastActiveDate(streak),
       },

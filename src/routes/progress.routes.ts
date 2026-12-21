@@ -4,7 +4,12 @@ import { uuidParam } from "../lib/common-schemas";
 import { requireAuth } from "../middleware/auth";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { computeDailyGoalProgress, DEFAULT_DAILY_GOAL_MINUTES, startOfUtcDay } from "../lib/daily-goal";
+import {
+  computeDailyGoalProgress,
+  computeLiveStreakDays,
+  DEFAULT_DAILY_GOAL_MINUTES,
+  startOfUtcDay,
+} from "../lib/daily-goal";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 
 // docs/hamame_api_contract.md — "Progress & Dashboard" section.
@@ -33,15 +38,38 @@ function readinessLabel(score: number): "Needs work" | "On track" | "Exam ready"
   return "Exam ready";
 }
 
+// The last N gradable answers, newest first, under the shared accuracy rule:
+// completed sessions, QCM/QCS only, newest attempt per session_question. Shared by
+// /readiness and /qcm-stats so their "last 20 answers" can never disagree.
+async function fetchRecentGradableAttempts(
+  userId: string,
+  limit: number
+): Promise<{ is_correct: boolean | null; unit_id: string }[]> {
+  return prisma.$queryRaw<{ is_correct: boolean | null; unit_id: string }[]>`
+    SELECT latest.is_correct, latest.unit_id
+    FROM (
+      SELECT DISTINCT ON (sq.id) a.is_correct, a.answered_at, q.unit_id
+      FROM attempts a
+      JOIN session_questions sq ON sq.id = a.session_question_id
+      JOIN study_sessions s ON s.id = sq.session_id
+      JOIN questions q ON q.id = sq.question_id
+      WHERE s.user_id = ${userId}::uuid
+        AND s.completed_at IS NOT NULL
+        AND q.type IN ('QCM', 'QCS')
+      ORDER BY sq.id, a.answered_at DESC
+    ) latest
+    ORDER BY latest.answered_at DESC
+    LIMIT ${limit}`;
+}
+
 // GET /api/progress/me — streak, score, accuracy, activity history.
 //
 // The payload builder below is a standalone EXPORT so the friend-profile
 // endpoint (GET /api/users/:id/profile, users.routes.ts) can serve the EXACT
 // same progress surface for a friend — one implementation, so "my dashboard"
-// and "a friend's page" can never disagree. Inherited caveat (kept verbatim,
-// it protects the /progress/me contract): like /progress/me, this summary
-// does NOT apply the "newest attempt per session_question" dedup that
-// /qcm-stats and /by-module apply.
+// and "a friend's page" can never disagree. `accuracy` follows the shared
+// gradable-attempt rule (completed sessions, QCM/QCS, newest attempt per
+// session_question) so it matches /readiness, /qcm-stats and /by-module.
 export async function buildProgressSummary(userId: string) {
   const dayStart = startOfUtcDay(new Date());
   const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
@@ -54,6 +82,7 @@ export async function buildProgressSummary(userId: string) {
     {
       current_streak_days: number | null;
       longest_streak_days: number | null;
+      last_active_date: Date | null;
       daily_goal_minutes: number | null;
       completed_sessions: number;
       average_score: number | null;
@@ -70,10 +99,8 @@ export async function buildProgressSummary(userId: string) {
       WHERE user_id = ${userId}::uuid
         AND completed_at IS NOT NULL
     ),
-    gradable AS (
-      SELECT
-        COUNT(*)::int AS gradable_total,
-        COUNT(*) FILTER (WHERE a.is_correct IS TRUE)::int AS gradable_correct
+    latest_gradable AS (
+      SELECT DISTINCT ON (sq.id) a.is_correct
       FROM attempts a
       JOIN session_questions sq ON sq.id = a.session_question_id
       JOIN study_sessions s ON s.id = sq.session_id
@@ -81,6 +108,13 @@ export async function buildProgressSummary(userId: string) {
       WHERE s.user_id = ${userId}::uuid
         AND s.completed_at IS NOT NULL
         AND q.type IN ('QCM', 'QCS')
+      ORDER BY sq.id, a.answered_at DESC
+    ),
+    gradable AS (
+      SELECT
+        COUNT(*)::int AS gradable_total,
+        COUNT(*) FILTER (WHERE is_correct IS TRUE)::int AS gradable_correct
+      FROM latest_gradable
     ),
     in_progress AS (
       SELECT COUNT(*)::int AS in_progress_attempts_today
@@ -95,6 +129,7 @@ export async function buildProgressSummary(userId: string) {
     SELECT
       st.current_streak_days,
       st.longest_streak_days,
+      st.last_active_date,
       st.daily_goal_minutes,
       ss.completed_sessions,
       ss.average_score,
@@ -178,7 +213,11 @@ export async function buildProgressSummary(userId: string) {
 
   return {
     streak: {
-      currentStreakDays: summary?.current_streak_days ?? 0,
+      currentStreakDays: computeLiveStreakDays(
+        summary && summary.current_streak_days !== null && summary.last_active_date !== null
+          ? { currentStreakDays: summary.current_streak_days, lastActiveDate: summary.last_active_date }
+          : null
+      ),
       longestStreakDays: summary?.longest_streak_days ?? 0,
     },
     dailyGoal: {
@@ -224,28 +263,12 @@ async function getExamReadiness(req: Request, res: Response, next: NextFunction)
       throw new ApiError(404, "USER_NOT_FOUND", "User not found.");
     }
 
-    // Last ~20 auto-gradable attempts from completed sessions, newest first. Same
-    // QCM/QCS gate and completed-session restriction as GET /api/progress/me's accuracy
-    // field — QROC/clinical-case attempts stay out of both numerator and denominator.
-    const recentAttempts = await prisma.attempt.findMany({
-      where: {
-        sessionQuestion: {
-          session: { userId, completedAt: { not: null } },
-          question: { type: { in: [...AUTO_GRADABLE_TYPES] } },
-        },
-      },
-      orderBy: { answeredAt: "desc" },
-      take: READINESS_RECENT_WINDOW,
-      select: {
-        isCorrect: true,
-        sessionQuestion: { select: { question: { select: { unitId: true } } } },
-      },
-    });
+    const recentAttempts = await fetchRecentGradableAttempts(userId, READINESS_RECENT_WINDOW);
 
     const streak = await prisma.streak.findUnique({ where: { userId } });
 
     const gradableAttemptCount = recentAttempts.length;
-    const currentStreakDays = streak?.currentStreakDays ?? 0;
+    const currentStreakDays = computeLiveStreakDays(streak);
     const consistency = Math.round(
       (Math.min(currentStreakDays, READINESS_STREAK_CAP_DAYS) / READINESS_STREAK_CAP_DAYS) * 100
     );
@@ -257,10 +280,49 @@ async function getExamReadiness(req: Request, res: Response, next: NextFunction)
     let recommendedNextSession:
       | { unitId: string; unitName: string; moduleName: string; source: "recent_incorrect" }
       | null = null;
-    const firstRecentMiss = recentAttempts.find((attempt) => attempt.isCorrect === false);
+    const firstRecentMiss = recentAttempts.find((attempt) => attempt.is_correct === false);
 
     if (user.yearId) {
       const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
+
+      // Curriculum coverage is primarily QCM unit coverage — most of the bank has no
+      // published lessons, so lesson coverage alone pinned this component at 0.
+      // Active unit = in the student's year, visible faculty, and holding at least one
+      // approved, university-visible QCM/QCS question.
+      const activeQcmUnitScope = {
+        module: { yearId: user.yearId, year: { faculty: { rolloutStatus: { in: ["beta", "live"] } } } },
+        questions: {
+          some: {
+            status: "approved",
+            type: { in: [...AUTO_GRADABLE_TYPES] },
+            AND: [universityScopeFilter(viewerUniversityId)],
+          },
+        },
+      };
+
+      const activeQcmUnits = await prisma.unit.count({ where: activeQcmUnitScope });
+
+      const practicedUnits = await prisma.unit.count({
+        where: {
+          AND: [
+            activeQcmUnitScope,
+            {
+              questions: {
+                some: {
+                  type: { in: [...AUTO_GRADABLE_TYPES] },
+                  sessionQuestions: {
+                    some: {
+                      session: { userId, completedAt: { not: null } },
+                      attempts: { some: {} },
+                    },
+                  },
+                },
+              },
+            },
+          ],
+        },
+      });
+
       const lessonScope = {
         unit: { module: { yearId: user.yearId } },
         currentVersionId: { not: null },
@@ -282,7 +344,7 @@ async function getExamReadiness(req: Request, res: Response, next: NextFunction)
       const unitRow = firstRecentMiss
         ? await prisma.unit.findFirst({
             where: {
-              id: firstRecentMiss.sessionQuestion.question.unitId,
+              id: firstRecentMiss.unit_id,
               module: { yearId: user.yearId, year: { faculty: { rolloutStatus: { in: ["beta", "live"] } } } },
               questions: { some: { status: "approved", AND: [universityScopeFilter(viewerUniversityId)] } },
             },
@@ -290,13 +352,15 @@ async function getExamReadiness(req: Request, res: Response, next: NextFunction)
           })
         : null;
 
-      if (lessonsInCurriculum > 0) {
+      if (activeQcmUnits > 0) {
+        curriculumCoverage = Math.round((practicedUnits / activeQcmUnits) * 100);
+      } else if (lessonsInCurriculum > 0) {
         curriculumCoverage = Math.round((attemptedLessons.length / lessonsInCurriculum) * 100);
       }
 
       if (firstRecentMiss && unitRow) {
         recommendedNextSession = {
-          unitId: firstRecentMiss.sessionQuestion.question.unitId,
+          unitId: firstRecentMiss.unit_id,
           unitName: unitRow.name,
           moduleName: unitRow.module.name,
           source: "recent_incorrect",
@@ -325,7 +389,7 @@ async function getExamReadiness(req: Request, res: Response, next: NextFunction)
       return;
     }
 
-    const correctCount = recentAttempts.filter((attempt) => attempt.isCorrect === true).length;
+    const correctCount = recentAttempts.filter((attempt) => attempt.is_correct === true).length;
     const recentAccuracy = Math.round((correctCount / gradableAttemptCount) * 100);
 
     const score = Math.round(
@@ -356,10 +420,10 @@ router.get("/readiness", getExamReadiness);
 
 // GET /api/progress/qcm-stats — real counts for the profile page's "Statistiques QCM"
 // grid. Every number is a DB aggregation (count/aggregate/$queryRaw), never an
-// application-layer loop: this runs on every profile load. accuracyRecent20 follows the
-// same auto-gradable gate as /readiness's recentAccuracy (QCM/QCS in completed sessions
-// only — ungraded QROC attempts would dilute an accuracy figure with non-gradable rows),
-// so the two surfaces can never disagree about "the last 20 answers".
+// application-layer loop: this runs on every profile load. Answer counts and
+// accuracyRecent20 follow the shared gradable rule (QCM/QCS in completed sessions,
+// newest attempt per session_question), and accuracyRecent20 is the exact same query
+// as /readiness's recentAccuracy, so the surfaces can never disagree.
 // Sequential awaits throughout — pooler-concurrency discipline (see /me above).
 async function getQcmStats(req: Request, res: Response, next: NextFunction) {
   try {
@@ -374,41 +438,40 @@ async function getQcmStats(req: Request, res: Response, next: NextFunction) {
     });
 
     // Attempts have no direct userId — they belong to the user through their session.
-    const totalQuestionsAnswered = await prisma.attempt.count({
-      where: { sessionQuestion: { session: { userId } } },
-    });
+    // Same shared gradable rule as /me's accuracy: one row per session_question.
+    const answerTotals = await prisma.$queryRaw<{ total: number; correct: number; incorrect: number }[]>`
+      WITH latest_gradable AS (
+        SELECT DISTINCT ON (sq.id) a.is_correct
+        FROM attempts a
+        JOIN session_questions sq ON sq.id = a.session_question_id
+        JOIN study_sessions s ON s.id = sq.session_id
+        JOIN questions q ON q.id = sq.question_id
+        WHERE s.user_id = ${userId}::uuid
+          AND s.completed_at IS NOT NULL
+          AND q.type IN ('QCM', 'QCS')
+        ORDER BY sq.id, a.answered_at DESC
+      )
+      SELECT
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE is_correct IS TRUE)::int AS correct,
+        COUNT(*) FILTER (WHERE is_correct IS FALSE)::int AS incorrect
+      FROM latest_gradable`;
+    const totalQuestionsAnswered = answerTotals[0]?.total ?? 0;
+    const correctCount = answerTotals[0]?.correct ?? 0;
+    const incorrectCount = answerTotals[0]?.incorrect ?? 0;
 
-    const correctCount = await prisma.attempt.count({
-      where: { isCorrect: true, sessionQuestion: { session: { userId } } },
-    });
-
-    const incorrectCount = await prisma.attempt.count({
-      where: { isCorrect: false, sessionQuestion: { session: { userId } } },
-    });
-
-    const recentGradable = await prisma.attempt.findMany({
-      where: {
-        isCorrect: { not: null },
-        sessionQuestion: {
-          session: { userId, completedAt: { not: null } },
-          question: { type: { in: [...AUTO_GRADABLE_TYPES] } },
-        },
-      },
-      orderBy: { answeredAt: "desc" },
-      take: 20,
-      select: { isCorrect: true },
-    });
-    const recentCorrect = recentGradable.filter((attempt) => attempt.isCorrect === true).length;
+    const recentGradable = await fetchRecentGradableAttempts(userId, READINESS_RECENT_WINDOW);
+    const recentCorrect = recentGradable.filter((attempt) => attempt.is_correct === true).length;
     const accuracyRecent20 =
       recentGradable.length > 0 ? Math.round((recentCorrect / recentGradable.length) * 100) : null;
 
     // Durations are computed entirely in SQL (EXTRACT(EPOCH FROM ...)) and clamped to
-    // time_limit_seconds (or 90 min / 5400s for untimed sessions, matching daily-goal.ts)
+    // time_limit_seconds (or MAX_UNTIMED_SESSION_SECONDS = 7200s for untimed sessions)
     // so sessions left open overnight never inflate average/longest stats.
     const durations = await prisma.$queryRaw<{ longest_seconds: number | null; average_seconds: number | null }[]>`
       SELECT
-        MAX(LEAST(GREATEST(0, EXTRACT(EPOCH FROM (completed_at - started_at))), COALESCE(time_limit_seconds, 5400)))::int AS longest_seconds,
-        AVG(LEAST(GREATEST(0, EXTRACT(EPOCH FROM (completed_at - started_at))), COALESCE(time_limit_seconds, 5400)))::int AS average_seconds
+        MAX(LEAST(GREATEST(0, EXTRACT(EPOCH FROM (completed_at - started_at))), COALESCE(time_limit_seconds, 7200)))::int AS longest_seconds,
+        AVG(LEAST(GREATEST(0, EXTRACT(EPOCH FROM (completed_at - started_at))), COALESCE(time_limit_seconds, 7200)))::int AS average_seconds
       FROM study_sessions
       WHERE user_id = ${userId}::uuid AND completed_at IS NOT NULL`;
 
@@ -482,7 +545,9 @@ router.get("/modules/:id", validateParams(uuidParam("id")), getModuleProgress);
 //     same convention as /qcm-stats and /readiness).
 // Completion columns reuse /modules/:id's exact semantics (all lessons under
 // the module count toward the total, Progress rows mark viewed) so the two
-// endpoints can never disagree. Everything aggregates in one SQL statement —
+// endpoints can never disagree; a module with no lessons falls back to QCM
+// completion (unique questions answered / approved questions) so its bar still
+// moves. Everything aggregates in one SQL statement —
 // no application-layer loops, no N+1 — with sequential-await discipline kept
 // trivially (single query).
 async function getPerformanceByModule(req: Request, res: Response, next: NextFunction) {
@@ -498,6 +563,13 @@ async function getPerformanceByModule(req: Request, res: Response, next: NextFun
       return;
     }
 
+    const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
+
+    // totalQuestions / uniqueQuestionsAnswered count approved, university-visible
+    // QCM/QCS questions only (the bank the student can actually draw from), so the
+    // QCM completion ratio can't exceed 100%. The university predicate is the SQL form
+    // of universityScopeFilter: a null viewer university makes `= NULL` match nothing,
+    // leaving global-only.
     const rows = await prisma.$queryRaw<
       {
         module_id: string;
@@ -508,13 +580,16 @@ async function getPerformanceByModule(req: Request, res: Response, next: NextFun
         completed_lessons: number;
         answered: number;
         correct: number;
+        total_questions: number;
+        unique_questions_answered: number;
       }[]
     >`
       WITH latest AS (
         SELECT DISTINCT ON (sq.id)
           sq.id AS sq_id,
           sq.question_id AS question_id,
-          a.is_correct AS is_correct
+          a.is_correct AS is_correct,
+          (a.id IS NOT NULL) AS has_attempt
         FROM session_questions sq
         JOIN study_sessions s ON s.id = sq.session_id
         LEFT JOIN attempts a ON a.session_question_id = sq.id
@@ -530,7 +605,16 @@ async function getPerformanceByModule(req: Request, res: Response, next: NextFun
         COUNT(DISTINCT les.id)::int AS total_lessons,
         COUNT(DISTINCT pr.lesson_id)::int AS completed_lessons,
         COUNT(DISTINCT l.sq_id) FILTER (WHERE l.is_correct IS NOT NULL)::int AS answered,
-        COUNT(DISTINCT l.sq_id) FILTER (WHERE l.is_correct IS TRUE)::int AS correct
+        COUNT(DISTINCT l.sq_id) FILTER (WHERE l.is_correct IS TRUE)::int AS correct,
+        COUNT(DISTINCT q.id) FILTER (
+          WHERE q.status = 'approved'
+            AND (q.university_id IS NULL OR q.university_id = ${viewerUniversityId}::uuid)
+        )::int AS total_questions,
+        COUNT(DISTINCT l.question_id) FILTER (
+          WHERE l.has_attempt
+            AND q.status = 'approved'
+            AND (q.university_id IS NULL OR q.university_id = ${viewerUniversityId}::uuid)
+        )::int AS unique_questions_answered
       FROM modules m
       JOIN years y ON y.id = m.year_id
       LEFT JOIN units u ON u.module_id = m.id
@@ -554,11 +638,17 @@ async function getPerformanceByModule(req: Request, res: Response, next: NextFun
           totalLessons: row.total_lessons,
           completedLessons: row.completed_lessons,
           completionPercentage:
-            row.total_lessons > 0 ? Math.round((row.completed_lessons / row.total_lessons) * 100) : 0,
+            row.total_lessons > 0
+              ? Math.round((row.completed_lessons / row.total_lessons) * 100)
+              : row.total_questions > 0
+                ? Math.round((row.unique_questions_answered / row.total_questions) * 100)
+                : 0,
           answered: row.answered,
           correct: row.correct,
           incorrect,
           accuracy: row.answered > 0 ? Math.round((row.correct / row.answered) * 100) : null,
+          totalQuestions: row.total_questions,
+          uniqueQuestionsAnswered: row.unique_questions_answered,
         };
       }),
     });
