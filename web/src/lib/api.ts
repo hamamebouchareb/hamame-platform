@@ -3,6 +3,8 @@ import * as Sentry from "@sentry/nextjs";
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3000/api";
 const DEFAULT_TIMEOUT_MS = 20_000;
 const AI_TIMEOUT_MS = 45_000;
+const GET_TIMEOUT_RETRIES = 1;
+const GET_TIMEOUT_RETRY_BACKOFF_MS = 300;
 const SENTRY_ENABLED = Boolean(process.env.NEXT_PUBLIC_SENTRY_DSN?.trim());
 
 /**
@@ -160,48 +162,60 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   const method = (options.method ?? "GET").toUpperCase();
 
   const timeoutMs = path === "/ai" || path.startsWith("/ai/") ? AI_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
-  const controller = new AbortController();
   const externalSignal = options.signal;
-  let timedOut = false;
-
-  const onExternalAbort = () => {
-    controller.abort(externalSignal?.reason);
-  };
-
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      controller.abort(externalSignal.reason);
-    } else {
-      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
-    }
-  }
-
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
+  // Only idempotent GETs may be retried: replaying a POST/PUT/PATCH/DELETE
+  // after a client-side timeout could duplicate writes, orders, or credits.
+  const maxAttempts = method === "GET" ? 1 + GET_TIMEOUT_RETRIES : 1;
 
   let response: Response;
-  try {
-    response = await fetch(`${resolveApiBaseUrl()}${path}`, {
-      ...options,
-      headers,
-      signal: controller.signal,
-    });
-  } catch (err) {
-    if (timedOut) {
-      const timeoutError = new ApiError(408, "REQUEST_TIMEOUT", localizedTimeoutMessage());
-      reportApiFailureToSentry(timeoutError, method, path);
-      throw timeoutError;
-    }
-    if (externalSignal?.aborted) {
-      throw err;
-    }
-    throw new ApiError(0, "NETWORK_ERROR", localizedNetworkMessage());
-  } finally {
-    clearTimeout(timer);
+  for (let attempt = 1; ; attempt++) {
+    const controller = new AbortController();
+    let timedOut = false;
+
+    const onExternalAbort = () => {
+      controller.abort(externalSignal?.reason);
+    };
+
     if (externalSignal) {
-      externalSignal.removeEventListener("abort", onExternalAbort);
+      if (externalSignal.aborted) {
+        controller.abort(externalSignal.reason);
+      } else {
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      response = await fetch(`${resolveApiBaseUrl()}${path}`, {
+        ...options,
+        headers,
+        signal: controller.signal,
+      });
+      break;
+    } catch (err) {
+      if (timedOut) {
+        if (attempt < maxAttempts && !externalSignal?.aborted) {
+          await new Promise((resolve) => setTimeout(resolve, GET_TIMEOUT_RETRY_BACKOFF_MS));
+          if (externalSignal?.aborted) throw externalSignal.reason;
+          continue;
+        }
+        const timeoutError = new ApiError(408, "REQUEST_TIMEOUT", localizedTimeoutMessage());
+        reportApiFailureToSentry(timeoutError, method, path);
+        throw timeoutError;
+      }
+      if (externalSignal?.aborted) {
+        throw err;
+      }
+      throw new ApiError(0, "NETWORK_ERROR", localizedNetworkMessage());
+    } finally {
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
     }
   }
 
