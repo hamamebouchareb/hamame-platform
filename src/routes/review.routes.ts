@@ -86,90 +86,139 @@ type QueueItem =
 
 // GET /api/review/queue — reviewer's pending queue. Role-gated to Academic Reviewers
 // (and Admins) via requireRole below (PRD Section 6).
+const reviewQueueQuerySchema = paginationQuery.extend({
+  contentType: z.enum(["lesson", "question", "internship_review"]).optional(),
+});
+
 async function getReviewQueue(req: Request, res: Response, next: NextFunction) {
   try {
-    const { page, limit } = req.query as unknown as z.infer<typeof paginationQuery>;
+    const { page, limit, contentType } = req.query as unknown as z.infer<typeof reviewQueueQuerySchema>;
+
+    // Sequential awaits (avoid parallel queries over Supabase Session Pooler).
+    // Always compute exact per-type counts so the UI can render tab badges accurately.
+    const lessonCount = await prisma.lessonVersion.count({ where: { status: "pending_review" } });
+    const questionCount = await prisma.question.count({ where: { status: "pending_review" } });
+    const internshipReviewCount = await prisma.internshipReview.count({ where: { status: "pending_review" } });
+    const counts = {
+      lesson: lessonCount,
+      question: questionCount,
+      internship_review: internshipReviewCount,
+    };
+
+    const total = contentType ? counts[contentType] : lessonCount + questionCount + internshipReviewCount;
+    const fetchCap = page * limit;
 
     // Prisma can't UNION LessonVersion, Question and InternshipReview in one query, so
-    // the three are fetched in parallel, tagged with a contentType discriminator, then
-    // merged/sorted/paginated in application code. submittedAt (column added by
-    // migration 20261024000000_add_submitted_at, stamped by the submit endpoints) is the
-    // recency signal; createdAt is the fallback for any queued row without a stamp
-    // (e.g. legacy/imported rows) via Postgres NULLS-sorting + the app-level sort.
-    const [pendingLessonVersions, pendingQuestions, pendingInternshipReviews] = await Promise.all([
-      prisma.lessonVersion.findMany({
+    // only the requested type(s) are queried sequentially with narrow selects and capped
+    // at `page * limit` rows each, then merged/sorted/sliced in application code.
+    const items: QueueItem[] = [];
+
+    if ((!contentType || contentType === "lesson") && lessonCount > 0) {
+      const pendingLessonVersions = await prisma.lessonVersion.findMany({
         where: { status: "pending_review" },
         orderBy: [{ submittedAt: "desc" }, { createdAt: "desc" }],
-        include: {
+        take: fetchCap,
+        select: {
+          id: true,
+          bodyRichtext: true,
+          createdAt: true,
+          submittedAt: true,
           lesson: { select: { id: true, title: true } },
           author: { select: { fullName: true } },
         },
-      }),
-      prisma.question.findMany({
+      });
+      for (const version of pendingLessonVersions) {
+        items.push({
+          contentType: "lesson",
+          id: version.id,
+          lessonId: version.lesson.id,
+          lessonTitle: version.lesson.title,
+          snippet: extractSnippet(version.bodyRichtext),
+          authorFullName: version.author.fullName,
+          createdAt: version.createdAt,
+          submittedAt: version.submittedAt,
+        });
+      }
+    }
+
+    if ((!contentType || contentType === "question") && questionCount > 0) {
+      const pendingQuestions = await prisma.question.findMany({
         where: { status: "pending_review" },
         orderBy: [{ submittedAt: "desc" }, { createdAt: "desc" }],
-        include: {
+        take: fetchCap,
+        select: {
+          id: true,
+          type: true,
+          bodyRichtext: true,
+          createdAt: true,
+          submittedAt: true,
           author: { select: { fullName: true } },
         },
-      }),
-      prisma.internshipReview.findMany({
+      });
+      for (const question of pendingQuestions) {
+        items.push({
+          contentType: "question",
+          id: question.id,
+          type: question.type,
+          snippet: extractSnippet(question.bodyRichtext),
+          authorFullName: question.author?.fullName ?? null,
+          createdAt: question.createdAt,
+          submittedAt: question.submittedAt,
+        });
+      }
+    }
+
+    if ((!contentType || contentType === "internship_review") && internshipReviewCount > 0) {
+      const pendingInternshipReviews = await prisma.internshipReview.findMany({
         where: { status: "pending_review" },
         orderBy: [{ submittedAt: "desc" }, { createdAt: "desc" }],
-        include: { user: { select: { fullName: true } } },
-      }),
-    ]);
+        take: fetchCap,
+        select: {
+          id: true,
+          hospitalName: true,
+          serviceName: true,
+          category: true,
+          rating: true,
+          content: true,
+          createdAt: true,
+          submittedAt: true,
+          user: { select: { fullName: true } },
+        },
+      });
+      for (const review of pendingInternshipReviews) {
+        items.push({
+          contentType: "internship_review",
+          id: review.id,
+          title: review.serviceName
+            ? `${review.hospitalName} — ${review.serviceName}`
+            : review.hospitalName,
+          category: review.category,
+          rating: review.rating,
+          snippet: truncate(review.content),
+          authorFullName: review.user.fullName,
+          createdAt: review.createdAt,
+          submittedAt: review.submittedAt,
+        });
+      }
+    }
 
-    const items: QueueItem[] = [
-      ...pendingLessonVersions.map((version): QueueItem => ({
-        contentType: "lesson",
-        id: version.id,
-        lessonId: version.lesson.id,
-        lessonTitle: version.lesson.title,
-        snippet: extractSnippet(version.bodyRichtext),
-        authorFullName: version.author.fullName,
-        createdAt: version.createdAt,
-        submittedAt: version.submittedAt,
-      })),
-      ...pendingQuestions.map((question): QueueItem => ({
-        contentType: "question",
-        id: question.id,
-        type: question.type,
-        snippet: extractSnippet(question.bodyRichtext),
-        authorFullName: question.author?.fullName ?? null,
-        createdAt: question.createdAt,
-        submittedAt: question.submittedAt,
-      })),
-      ...pendingInternshipReviews.map((review): QueueItem => ({
-        contentType: "internship_review",
-        id: review.id,
-        title: review.serviceName
-          ? `${review.hospitalName} — ${review.serviceName}`
-          : review.hospitalName,
-        category: review.category,
-        rating: review.rating,
-        snippet: truncate(review.content),
-        authorFullName: review.user.fullName,
-        createdAt: review.createdAt,
-        submittedAt: review.submittedAt,
-      })),
-      // Unstampend rows sort last within their null group by createdAt; a stamp is
-      // always present for route-submitted rows (and backfilled by the migration).
-    ].sort(
+    // Unstamped rows sort last within their null group by createdAt; a stamp is
+    // always present for route-submitted rows (and backfilled by the migration).
+    items.sort(
       (a, b) =>
         (b.submittedAt?.getTime() ?? b.createdAt.getTime()) -
         (a.submittedAt?.getTime() ?? a.createdAt.getTime())
     );
 
-    const total = items.length;
     const paged = items.slice((page - 1) * limit, (page - 1) * limit + limit);
 
-    res.status(200).json({ items: paged, pagination: { page, limit, total } });
+    res.status(200).json({ items: paged, pagination: { page, limit, total }, counts });
   } catch (err) {
     next(err);
   }
 }
 
-router.get("/queue", requireReviewerOrAdmin, validateQuery(paginationQuery), getReviewQueue);
+router.get("/queue", requireReviewerOrAdmin, validateQuery(reviewQueueQuerySchema), getReviewQueue);
 
 const reviewTargetParamsSchema = z.object({
   type: z.enum(["lesson", "question", "internship_review"]),
@@ -236,7 +285,16 @@ async function approveContent(req: Request, res: Response, next: NextFunction) {
         return { updatedVersion: nextVersion, updatedLesson: nextLesson };
       });
 
-      return res.status(200).json({ version: updatedVersion, lesson: updatedLesson });
+      res.status(200).json({ version: updatedVersion, lesson: updatedLesson });
+      if (updatedVersion.authoredBy && updatedVersion.authoredBy !== userId) {
+        void createNotificationBestEffort({
+          userId: updatedVersion.authoredBy,
+          category: "systeme",
+          title: "Cours approuvé",
+          body: `Votre cours « ${updatedLesson.title} » a été approuvé et publié.`,
+        });
+      }
+      return;
     }
 
     if (type === "internship_review") {
@@ -282,6 +340,15 @@ async function approveContent(req: Request, res: Response, next: NextFunction) {
     const updatedQuestion = await prisma.question.findUniqueOrThrow({ where: { id } });
 
     res.status(200).json({ question: updatedQuestion });
+
+    if (updatedQuestion.authoredBy && updatedQuestion.authoredBy !== userId) {
+      void createNotificationBestEffort({
+        userId: updatedQuestion.authoredBy,
+        category: "systeme",
+        title: "Question approuvée",
+        body: "Votre question a été approuvée et est maintenant visible dans la banque de questions.",
+      });
+    }
 
     // Approval is the right trigger for AI explanation generation: rejected questions must
     // never cost anything, and only approved questions are ever shown to students.
@@ -336,7 +403,16 @@ async function rejectContent(req: Request, res: Response, next: NextFunction) {
         throw new ApiError(409, "INVALID_STATUS", "This lesson version is no longer pending review.");
       }
       const updatedVersion = await prisma.lessonVersion.findUniqueOrThrow({ where: { id } });
-      return res.status(200).json({ version: updatedVersion });
+      res.status(200).json({ version: updatedVersion });
+      if (updatedVersion.authoredBy && updatedVersion.authoredBy !== userId) {
+        void createNotificationBestEffort({
+          userId: updatedVersion.authoredBy,
+          category: "systeme",
+          title: "Cours refusé",
+          body: `Votre cours n'a pas été publié. Motif : ${reviewComment}`,
+        });
+      }
+      return;
     }
 
     if (type === "internship_review") {
@@ -381,6 +457,14 @@ async function rejectContent(req: Request, res: Response, next: NextFunction) {
     }
     const updatedQuestion = await prisma.question.findUniqueOrThrow({ where: { id } });
     res.status(200).json({ question: updatedQuestion });
+    if (updatedQuestion.authoredBy && updatedQuestion.authoredBy !== userId) {
+      void createNotificationBestEffort({
+        userId: updatedQuestion.authoredBy,
+        category: "systeme",
+        title: "Question refusée",
+        body: `Votre question n'a pas été publiée. Motif : ${reviewComment}`,
+      });
+    }
   } catch (err) {
     next(err);
   }

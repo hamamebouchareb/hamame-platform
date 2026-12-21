@@ -10,6 +10,7 @@ import { prisma } from "../lib/prisma";
 import { canAccessQuestion, getUserEntitlements, resolvePremiumScope } from "../lib/entitlements";
 import { loadPackConfigsMap } from "../lib/pack-scope";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
+import { computeNextReviewSchedule } from "../lib/srs";
 
 // Spaced repetition engine (FR-26/27, V2): ReviewSettings + ReviewQueueItem. Manual
 // enqueue lives here (POST /enqueue); sessions.routes.ts's finalizeSession also
@@ -18,8 +19,6 @@ import { resolveViewerUniversityId, universityScopeFilter } from "../lib/univers
 const router = Router();
 
 router.use(requireAuth);
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 // ============================================================================
 // SM-2 INSPIRATION, NOT BYTE-EXACT SM-2 — read before judging the algorithm.
@@ -67,19 +66,20 @@ async function updateReviewSettings(req: Request, res: Response, next: NextFunct
   try {
     const userId = req.auth!.userId;
     const { isEnabled, notificationsEnabled, scheduleDays } = req.body as z.infer<typeof updateSettingsSchema>;
+    const normalizedScheduleDays = Array.from(new Set(scheduleDays)).sort((a, b) => a - b);
 
     const settings = await prisma.reviewSettings.upsert({
       where: { userId },
       update: {
         isEnabled,
         notificationsEnabled,
-        scheduleDays: scheduleDays as Prisma.InputJsonValue,
+        scheduleDays: normalizedScheduleDays as Prisma.InputJsonValue,
       },
       create: {
         userId,
         isEnabled,
         notificationsEnabled,
-        scheduleDays: scheduleDays as Prisma.InputJsonValue,
+        scheduleDays: normalizedScheduleDays as Prisma.InputJsonValue,
       },
     });
 
@@ -307,7 +307,15 @@ async function getDueReviews(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
     const { limit, summary } = req.query as unknown as z.infer<typeof dueReviewsQuerySchema>;
-    const where = { userId, dueAt: { lte: new Date() } };
+    const where: Prisma.ReviewQueueItemWhereInput = {
+      userId,
+      dueAt: { lte: new Date() },
+      OR: [
+        { questionId: { not: null }, question: { status: "approved" } },
+        { lessonId: { not: null }, lesson: { currentVersionId: { not: null } } },
+        { flashcardId: { not: null } },
+      ],
+    };
 
     // Sequential awaits (avoid parallel queries over Supabase Transaction Pooler).
     const totalDue = await prisma.reviewQueueItem.count({ where });
@@ -420,55 +428,52 @@ async function completeReview(req: Request, res: Response, next: NextFunction) {
     }
 
     const now = new Date();
-
-    // Quality 0-2 = failed/hard: back to the start of the learning sequence. dueAt = now
-    // + 1 day. easeFactor is deliberately left UNCHANGED (rather than dropping it): a
-    // lapse reflects timing, not a lower intrinsic difficulty, and keeping EF stable
-    // avoids compounding punishment into an unretrievable item. lastReviewedAt is also
-    // left untouched so "lastReviewedAt === null" keeps meaning "never succeeded yet"
-    // for the first-success interval branch below.
-    if (quality < 3) {
-      const updated = await prisma.reviewQueueItem.update({
-        where: { id },
-        data: { dueAt: new Date(now.getTime() + DAY_MS) },
-      });
-      return res.status(200).json({ item: updated });
-    }
-
-    // Quality 3-5 = passed. Standard SM-2 ease-factor update (verbatim formula).
-    const newEaseFactor = Math.max(
-      1.3,
-      item.easeFactor.toNumber() + (0.1 - (5 - quality) * (0.08 + (5 - quality) * 0.02))
-    );
-
-    // Simplified interval (no repetition-count/previous-interval field on the schema —
-    // see the SM-2 note at the top): first success = 1 day; later success = the actual
-    // elapsed interval since lastReview times the new EF, floored at 1 day (a same-day
-    // success shouldn't re-due within the same day) and capped at 180 days.
-    let intervalDays: number;
-    if (item.lastReviewedAt === null) {
-      intervalDays = 1;
-    } else {
-      const daysSinceLastReview = (now.getTime() - item.lastReviewedAt.getTime()) / DAY_MS;
-      intervalDays = Math.max(1, daysSinceLastReview * newEaseFactor);
-    }
-    const dueDays = Math.min(intervalDays, 180);
+    const schedule = computeNextReviewSchedule({
+      easeFactor: item.easeFactor.toNumber(),
+      lastReviewedAt: item.lastReviewedAt,
+      quality,
+      now,
+    });
 
     const updated = await prisma.reviewQueueItem.update({
       where: { id },
-      data: {
-        easeFactor: new Prisma.Decimal(newEaseFactor),
-        lastReviewedAt: now,
-        dueAt: new Date(now.getTime() + dueDays * DAY_MS),
-      },
+      data:
+        quality < 3
+          ? { dueAt: schedule.dueAt }
+          : {
+              easeFactor: new Prisma.Decimal(schedule.easeFactor),
+              lastReviewedAt: schedule.lastReviewedAt,
+              dueAt: schedule.dueAt,
+            },
     });
 
-    res.status(200).json({ item: updated });
+    res.status(200).json({ item: updated, intervalDays: schedule.intervalDays });
   } catch (err) {
     next(err);
   }
 }
 
 router.post("/:id/complete", validateParams(uuidParam("id")), validateBody(completeSchema), completeReview);
+
+// DELETE /api/reviews/:id — remove an item from the caller's review queue.
+// Ownership check returns 404 (not 403) so a caller can't probe other users' items.
+async function deleteReviewQueueItem(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params;
+    const userId = req.auth!.userId;
+
+    const item = await prisma.reviewQueueItem.findUnique({ where: { id }, select: { id: true, userId: true } });
+    if (!item || item.userId !== userId) {
+      throw new ApiError(404, "REVIEW_QUEUE_ITEM_NOT_FOUND", "No review queue item exists with this id.");
+    }
+
+    await prisma.reviewQueueItem.delete({ where: { id } });
+    res.status(204).send();
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.delete("/:id", validateParams(uuidParam("id")), deleteReviewQueueItem);
 
 export default router;

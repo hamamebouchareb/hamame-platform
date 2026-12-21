@@ -10,8 +10,9 @@ import { enqueueReviewQueueItem } from "./reviews.routes";
 import {
   FLASHCARD_TEXT_MAX_LENGTH,
   createFlashcardFromQuestion,
-  findFlashcardSourceQuestion,
 } from "../lib/flashcard-from-question";
+import { canAccessQuestion, getUserEntitlements, resolvePremiumScope } from "../lib/entitlements";
+import { loadPackConfigsMap } from "../lib/pack-scope";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 
 // Flashcard content type (prisma/schema.prisma's Flashcard model) — user-generated
@@ -151,9 +152,75 @@ async function createFromQuestion(req: Request, res: Response, next: NextFunctio
 
     const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
 
-    const source = await findFlashcardSourceQuestion(prisma, questionId, viewerUniversityId);
+    const source = await prisma.question.findFirst({
+      where: {
+        id: questionId,
+        status: "approved",
+        unit: { module: { year: { faculty: { rolloutStatus: { in: ["beta", "live"] } } } } },
+        AND: [universityScopeFilter(viewerUniversityId)],
+      },
+      select: {
+        id: true,
+        bodyRichtext: true,
+        explanationRichtext: true,
+        examYear: true,
+        category: true,
+        sittingLabel: true,
+        unit: {
+          select: {
+            moduleId: true,
+            module: {
+              select: {
+                yearId: true,
+                year: {
+                  select: {
+                    label: true,
+                    facultyId: true,
+                    faculty: { select: { slug: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
     if (!source) {
       throw new ApiError(404, "QUESTION_NOT_FOUND", "No approved question exists with this id.");
+    }
+
+    // Prevent harvesting explanations via arbitrary unseen/unentitled questionIds:
+    // enforce the same entitlement + prior-attempt gate as POST /api/reviews/enqueue.
+    const userEnt = await getUserEntitlements(prisma, userId);
+    const premiumScope = await resolvePremiumScope(prisma, userId);
+    const configsMap = await loadPackConfigsMap(prisma);
+    const entitled = canAccessQuestion({
+      userEnt,
+      premiumScope,
+      configsMap,
+      q: {
+        yearId: source.unit.module.yearId,
+        yearLabel: source.unit.module.year.label,
+        moduleId: source.unit.moduleId,
+        facultyId: source.unit.module.year.facultyId,
+        facultySlug: source.unit.module.year.faculty.slug,
+        examYear: source.examYear,
+        sittingLabel: source.sittingLabel,
+        category: source.category,
+      },
+    });
+    if (!entitled) {
+      const priorAttempt = await prisma.attempt.findFirst({
+        where: { sessionQuestion: { questionId, session: { userId } } },
+        select: { id: true },
+      });
+      if (!priorAttempt) {
+        throw new ApiError(
+          403,
+          "PACK_REQUIRED",
+          "Vous ne pouvez créer une flashcard qu'à partir des questions déjà tentées ou incluses dans votre pack actif."
+        );
+      }
     }
 
     const { flashcard, created } = await createFlashcardFromQuestion(prisma, userId, source);
@@ -172,15 +239,14 @@ async function listFlashcards(req: Request, res: Response, next: NextFunction) {
     const userId = req.auth!.userId;
     const { page, limit } = req.query as unknown as z.infer<typeof paginationQuery>;
 
-    const [total, flashcards] = await Promise.all([
-      prisma.flashcard.count({ where: { userId } }),
-      prisma.flashcard.findMany({
-        where: { userId },
-        orderBy: { createdAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-    ]);
+    // Sequential awaits (avoid parallel queries over Supabase Session Pooler).
+    const total = await prisma.flashcard.count({ where: { userId } });
+    const flashcards = await prisma.flashcard.findMany({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * limit,
+      take: limit,
+    });
 
     res.status(200).json({
       flashcards: flashcards.map(toFlashcardResponse),
