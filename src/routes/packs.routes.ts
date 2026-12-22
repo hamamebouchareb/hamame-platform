@@ -308,7 +308,7 @@ async function loadPacksCatalogBase(
   // Single-pass query: computes faculty counts (for switcher), per-year Externat (global or faculty-scoped),
   // per-faculty Résidanat, and Free Annales Officielles (Résidanat concours papers with exam_year IS NOT NULL).
   const extSittingWhere = selectedSittingFac
-    ? Prisma.sql`(q.sitting_label = ${selectedSittingFac} OR q.sitting_label LIKE ${`${selectedSittingFac} %`} OR ${selectedSittingFac} = ANY(q.pack_faculties))`
+    ? Prisma.sql`(q.sitting_label = ${selectedSittingFac} OR q.sitting_label LIKE ${`${selectedSittingFac} %`})`
     : Prisma.sql`TRUE`;
 
   const annalesFacultyWhere = selectedFac
@@ -350,7 +350,6 @@ async function loadPacksCatalogBase(
         q.type,
         q.source,
         q.sitting_label,
-        q.pack_faculties,
         q.category,
         q.exam_year
       FROM questions q
@@ -405,7 +404,7 @@ async function loadPacksCatalogBase(
       OR (
         b.year_label <> 'Résidanat'
         AND COALESCE(btrim(b.category), '') <> ALL(${excludedCategories}::text[])
-        AND (b.sitting_label = fac.sitting_fac OR b.sitting_label LIKE fac.sitting_fac || ' %' OR fac.sitting_fac = ANY(b.pack_faculties))
+        AND (b.sitting_label = fac.sitting_fac OR b.sitting_label LIKE fac.sitting_fac || ' %')
       )
     )
     GROUP BY fac.faculty_id, fac.faculty_slug, fac.faculty_name
@@ -655,7 +654,7 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
         ? catalog.faculties.find((f) => f.slug === catalog.selectedFaculty) ?? null
         : null;
       const extSittingWhere = selectedOpt
-        ? Prisma.sql`(q.sitting_label = ${selectedOpt.sittingFaculty} OR q.sitting_label LIKE ${`${selectedOpt.sittingFaculty} %`} OR ${selectedOpt.sittingFaculty} = ANY(q.pack_faculties))`
+        ? Prisma.sql`(q.sitting_label = ${selectedOpt.sittingFaculty} OR q.sitting_label LIKE ${`${selectedOpt.sittingFaculty} %`})`
         : Prisma.sql`TRUE`;
       const annalesFacultyWhere = selectedOpt
         ? Prisma.sql`q.faculty_id = ${selectedOpt.facultyId}::uuid`
@@ -693,7 +692,6 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
             q.category,
             q.exam_year,
             q.sitting_label,
-            q.pack_faculties,
             l.is_correct
           FROM latest l
           INNER JOIN questions q ON q.id = l.question_id
@@ -732,7 +730,7 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
           OR (
             j.year_label <> 'Résidanat'
             AND COALESCE(btrim(j.category), '') <> ALL(${excludedCategories}::text[])
-            AND (j.sitting_label = fac.sitting_fac OR j.sitting_label LIKE fac.sitting_fac || ' %' OR fac.sitting_fac = ANY(j.pack_faculties))
+            AND (j.sitting_label = fac.sitting_fac OR j.sitting_label LIKE fac.sitting_fac || ' %')
           )
         )
         GROUP BY fac.faculty_slug
@@ -1080,12 +1078,11 @@ export function invalidatePacksCaches(): void {
 function buildSittingFacSql(sittingFaculties: string[] | undefined, colPrefix = ""): Prisma.Sql | null {
   if (!sittingFaculties || sittingFaculties.length === 0) return null;
   const col = colPrefix ? Prisma.raw(`${colPrefix}sitting_label`) : Prisma.raw("sitting_label");
-  const packFacCol = colPrefix ? Prisma.raw(`${colPrefix}pack_faculties`) : Prisma.raw("pack_faculties");
   return Prisma.sql`(${Prisma.join(
     sittingFaculties.map((fac) =>
       fac === UNSPECIFIED_SITTING_FACULTY
         ? Prisma.sql`(${col} IS NULL OR btrim(${col}) = '' OR ${col} = 'Externat' OR ${col} LIKE 'Externat %' OR ${col} = 'Résidanat' OR ${col} LIKE 'Résidanat %')`
-        : Prisma.sql`(${col} = ${fac} OR ${col} LIKE ${`${fac} %`} OR ${fac} = ANY(${packFacCol}))`
+        : Prisma.sql`(${col} = ${fac} OR ${col} LIKE ${`${fac} %`})`
     ),
     " OR "
   )})`;
@@ -1203,7 +1200,6 @@ async function loadPackDetailBase(
         q.type,
         q.exam_year,
         q.sitting_label,
-        q.pack_faculties,
         q.period,
         q.category,
         q.subcategory
