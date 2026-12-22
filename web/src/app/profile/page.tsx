@@ -324,7 +324,7 @@ export default function ProfilePage() {
     );
   }
 
-  const profileIncomplete = !user.facultyId || !user.yearId || !user.wilaya;
+  const profileIncomplete = !user.facultyId || !user.yearId;
 
   return (
     <>

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } fr
 import { useParams, useRouter } from "next/navigation";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useLanguage } from "@/context/LanguageContext";
-import { useApiResource } from "@/lib/useApiResource";
+import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { extractParagraphs, extractRichContent } from "@/lib/richtext";
 import { EnqueueReviewButton, LoadingSkeleton, Modal, NoteComposer, NotesDrawerButton, QuestionCard, StudyTimer } from "@/components";
@@ -595,6 +595,8 @@ export default function SessionQuestionPage() {
         // sessionStorage may be unavailable — targeted redo still falls back to faculties.
       }
       await apiFetch(`/sessions/${sessionId}/submit`, { method: "POST" });
+      invalidateApiResourceCache("/progress/me");
+      invalidateApiResourceCache("/progress/readiness");
       clearActiveSession();
       clearPersistedSessionState(sessionId);
       setExitOpen(false);

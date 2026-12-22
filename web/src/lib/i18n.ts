@@ -27,7 +27,7 @@ export function isUiLanguage(value: unknown): value is UiLanguage {
 // Locale for Intl formatters. French keeps the exact pre-toggle behavior
 // ("fr-DZ" everywhere it was used); English uses "en".
 export function localeFor(lang: UiLanguage): string {
-  return lang === "en" ? "en" : "fr-DZ";
+  return lang === "en" ? "en" : "fr-FR";
 }
 
 const fr = {

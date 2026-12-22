@@ -53,7 +53,10 @@ async function listSimulations(req: Request, res: Response, next: NextFunction) 
       where: {
         ...(facultyId ? { facultyId } : {}),
         ...(yearId ? { yearId } : {}),
-        faculty: { rolloutStatus: { in: ["beta", "live"] } },
+        faculty: {
+          rolloutStatus: { in: ["beta", "live"] },
+          ...(facultyId ? {} : { slug: { not: "medicine" } }),
+        },
       },
       include: {
         faculty: { select: { id: true, name: true } },

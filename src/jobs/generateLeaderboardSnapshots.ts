@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 
 // BR-12 gamification job: regenerate the monthly leaderboard snapshots.
@@ -14,16 +14,110 @@ import { prisma } from "../lib/prisma";
 const PERIOD = "monthly";
 const WINDOW_DAYS = 30;
 
+/**
+ * Pure mirror of the SQL QA/smoke-test exclusion predicate used in both
+ * leaderboard jobs so unit tests can verify filtering rules directly.
+ */
+export function isLeaderboardExcludedUser(user: {
+  email?: string | null;
+  fullName?: string | null;
+}): boolean {
+  const email = (user.email ?? "").toLowerCase();
+  const fullName = (user.fullName ?? "").toLowerCase();
+  if (email.includes("smoke")) return true;
+  if (/qa[^@]*@/.test(email)) return true;
+  if (fullName.startsWith("qa audit")) return true;
+  if (fullName.startsWith("smoketest")) return true;
+  return false;
+}
+
+export function rankScoreEntries(
+  averages: Array<{ userId: string; avgScore: string | number | null }>
+): Array<{ userId: string; avgScore: number; rank: number }> {
+  return averages
+    .map((entry) => ({
+      userId: entry.userId,
+      avgScore:
+        entry.avgScore === null
+          ? 0
+          : typeof entry.avgScore === "number"
+            ? entry.avgScore
+            : new Prisma.Decimal(entry.avgScore).toNumber(),
+    }))
+    .filter((entry) => entry.avgScore > 0)
+    .sort((a, b) => b.avgScore - a.avgScore)
+    .map((entry, index) => ({ ...entry, rank: index + 1 }));
+}
+
+/**
+ * Refreshes the monthly score leaderboard snapshot for a single (facultyId, yearId)
+ * cohort using sequential Prisma queries. Never throws (best-effort post-submit hook).
+ */
+export async function refreshLeaderboardForCohort(
+  facultyId: string,
+  yearId: string,
+  db: PrismaClient = prisma
+): Promise<number | null> {
+  try {
+    const since = new Date(Date.now() - WINDOW_DAYS * 24 * 60 * 60 * 1000);
+    const averageRows = await db.$queryRaw<
+      Array<{ userId: string; avgScore: string | null }>
+    >`
+      SELECT s.user_id AS "userId",
+             AVG(s.score)::text AS "avgScore"
+      FROM study_sessions s
+      JOIN users u ON u.id = s.user_id
+      WHERE u.status <> 'deleted'
+        AND u.faculty_id = ${facultyId}::uuid
+        AND u.year_id = ${yearId}::uuid
+        AND u.email NOT ILIKE '%smoke%'
+        AND u.email NOT ILIKE '%qa%@%'
+        AND COALESCE(u.full_name, '') NOT ILIKE 'QA Audit%'
+        AND COALESCE(u.full_name, '') NOT ILIKE 'SmokeTest%'
+        AND s.completed_at IS NOT NULL
+        AND s.completed_at >= ${since}
+        AND s.score IS NOT NULL
+      GROUP BY s.user_id
+      HAVING AVG(s.score) > 0`;
+
+    const ranked = rankScoreEntries(averageRows);
+    const now = new Date();
+
+    await db.$transaction([
+      db.leaderboardSnapshot.deleteMany({
+        where: { facultyId, yearId, period: PERIOD },
+      }),
+      ...(ranked.length > 0
+        ? [
+            db.leaderboardSnapshot.createMany({
+              data: ranked.map((entry) => ({
+                facultyId,
+                yearId,
+                period: PERIOD,
+                userId: entry.userId,
+                rank: entry.rank,
+                score: new Prisma.Decimal(entry.avgScore),
+                generatedAt: now,
+              })),
+            }),
+          ]
+        : []),
+    ]);
+
+    return ranked.length;
+  } catch (err) {
+    console.error("[leaderboard] Failed to refresh score cohort snapshot:", err);
+    return null;
+  }
+}
+
 export async function generateLeaderboardSnapshots(): Promise<number | null> {
   try {
     const since = new Date(Date.now() - WINDOW_DAYS * 24 * 60 * 60 * 1000);
 
     // Every (facultyId, yearId) pair that has at least one completed-and-scored
-    // StudySession in the last 30 days. The pair is the USER's own faculty/year
-    // (User.facultyId / User.yearId — see prisma/schema.prisma line 69-70) — the session
-    // itself carries no faculty/year, so the pairing is resolved via the user, never the
-    // session.
-    // One grouped read for every cohort. Average is still SQL AVG(numeric) per user.
+    // StudySession in the last 30 days. Excludes deleted, QA/smoke accounts,
+    // and 0%-average abandoned/test runs.
     const averageRows = await prisma.$queryRaw<
       Array<{ facultyId: string; yearId: string; userId: string; avgScore: string | null }>
     >`
@@ -34,10 +128,15 @@ export async function generateLeaderboardSnapshots(): Promise<number | null> {
       WHERE u.status <> 'deleted'
         AND u.faculty_id IS NOT NULL
         AND u.year_id IS NOT NULL
+        AND u.email NOT ILIKE '%smoke%'
+        AND u.email NOT ILIKE '%qa%@%'
+        AND COALESCE(u.full_name, '') NOT ILIKE 'QA Audit%'
+        AND COALESCE(u.full_name, '') NOT ILIKE 'SmokeTest%'
         AND s.completed_at IS NOT NULL
         AND s.completed_at >= ${since}
         AND s.score IS NOT NULL
-      GROUP BY u.faculty_id, u.year_id, s.user_id`;
+      GROUP BY u.faculty_id, u.year_id, s.user_id
+      HAVING AVG(s.score) > 0`;
     const pairs = new Map<string, { facultyId: string; yearId: string; averages: typeof averageRows }>();
     for (const row of averageRows) {
       const key = `${row.facultyId}:${row.yearId}`;
@@ -50,20 +149,9 @@ export async function generateLeaderboardSnapshots(): Promise<number | null> {
     const activePairs: Array<{ facultyId: string; yearId: string }> = [];
 
     for (const { facultyId, yearId, averages } of pairs.values()) {
-      // Rank descending by average score — rank 1 = highest. (No tie-breaker: equal
-      // averages share no rule in this pass, stable-sort order decides.)
-      const ranked = averages
-        .map((entry) => ({
-          userId: entry.userId,
-          avgScore: entry.avgScore === null ? 0 : new Prisma.Decimal(entry.avgScore).toNumber(),
-        }))
-        .sort((a, b) => b.avgScore - a.avgScore)
-        .map((entry, index) => ({ ...entry, rank: index + 1 }));
-
+      const ranked = rankScoreEntries(averages);
       if (ranked.length === 0) continue;
 
-      // Full replace, not merge: delete this pair's existing 'monthly' rows, then insert
-      // the freshly computed ranking.
       await prisma.$transaction([
         prisma.leaderboardSnapshot.deleteMany({
           where: { facultyId, yearId, period: PERIOD },

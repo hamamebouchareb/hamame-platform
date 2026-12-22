@@ -7,6 +7,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { saveOrAppendQuestionNote } from "@/lib/notes-sync";
 import type { AnswerExplanation, ExplainAnswerResponse } from "@/lib/types";
 import { dispatchAiCreditsSync, liveCreditsFromResponse } from "@/lib/ai-credits-ui";
+import { invalidateApiResourceCache } from "@/lib/useApiResource";
 import { AiUpgradePrompt } from "@/components/AiUpgradePrompt";
 import { MarkdownContent } from "@/components/MarkdownContent";
 import { useToast } from "@/components/Toast";
@@ -83,6 +84,7 @@ export function AiExplainPanel({
       setDailyAllowance(data.dailyAllowance);
       setIsUnlimited(Boolean(data.isUnlimited));
       dispatchAiCreditsSync(liveCreditsFromResponse(data));
+      invalidateApiResourceCache("/ai/credits");
       setLoaded(true);
     } catch (err) {
       setErrorCode(err instanceof ApiError ? err.code : "UNKNOWN_ERROR");

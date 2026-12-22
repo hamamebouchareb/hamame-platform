@@ -21,6 +21,8 @@ import { computeSessionScore, gradeAnswer, isAutoGradableType } from "../lib/sco
 import { shuffle } from "../lib/shuffle";
 import { awardSessionPoints } from "../lib/points";
 import { autoReviewEnabled } from "../lib/review-policy";
+import { refreshLeaderboardForCohort } from "../jobs/generateLeaderboardSnapshots";
+import { refreshContributorsLeaderboardForCohort } from "../jobs/generateContributorsLeaderboardSnapshots";
 import {
   canAccessQuestion,
   getUserEntitlements,
@@ -1462,6 +1464,25 @@ async function finalizeSession(req: Request, res: Response, next: NextFunction) 
         score: serializeScore(completedResult.score),
       },
     });
+
+    // Best-effort non-blocking refresh of the student's cohort leaderboard
+    // snapshots so their rank updates immediately without waiting for the 03:00 cron.
+    if (!session.completedAt) {
+      void (async () => {
+        try {
+          const owner = await prisma.user.findUnique({
+            where: { id: session.userId },
+            select: { facultyId: true, yearId: true },
+          });
+          if (owner?.facultyId && owner?.yearId) {
+            await refreshLeaderboardForCohort(owner.facultyId, owner.yearId);
+            await refreshContributorsLeaderboardForCohort(owner.facultyId, owner.yearId);
+          }
+        } catch (err) {
+          console.error("[sessions:submit] leaderboard refresh failed:", err);
+        }
+      })();
+    }
   } catch (err) {
     next(err);
   }

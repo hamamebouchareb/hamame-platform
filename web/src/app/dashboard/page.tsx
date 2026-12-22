@@ -7,7 +7,8 @@ import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, readinessLabel, type I18nKey, type UiLanguage } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
-import { useApiResource } from "@/lib/useApiResource";
+import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
+import { subscribeAiCreditsSync } from "@/lib/ai-credits-ui";
 import { apiFetch, ApiError } from "@/lib/api";
 import { isAllPacksFree } from "@/lib/pack-free-mode";
 import { cx } from "@/lib/cx";
@@ -180,6 +181,7 @@ export default function DashboardPage() {
   const progress = useApiResource<ProgressSummary>(canFetch ? "/progress/me" : null);
   const readiness = useApiResource<ExamReadiness>(canFetch ? "/progress/readiness" : null);
   const credits = useApiResource<AiCredits>(canFetch ? "/ai/credits" : null);
+  const refetchCredits = credits.refetch;
   const dueReviews = useApiResource<{ items: { id: string; dueAt: string }[]; totalDue?: number }>(
     canFetch ? "/reviews/due?summary=1" : null
   );
@@ -218,6 +220,13 @@ export default function DashboardPage() {
     }
   }, [activeSession, progress.data]);
   /* eslint-enable react-hooks/set-state-in-effect */
+
+  useEffect(() => {
+    return subscribeAiCreditsSync(() => {
+      invalidateApiResourceCache("/ai/credits");
+      refetchCredits();
+    });
+  }, [refetchCredits]);
 
   function dismissActiveSession() {
     try {
@@ -456,7 +465,7 @@ export default function DashboardPage() {
                   days: progress.data?.streak.longestStreakDays ?? 0,
                 })}
                 icon={
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-control bg-accent-primary/12 text-accent-primary">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-control bg-accent-primary/12 text-accent-soft">
                     <Icon name="flame" size={16} />
                   </span>
                 }
@@ -548,7 +557,7 @@ export default function DashboardPage() {
                           className={cx(
                             "inline-flex h-9 w-9 items-center justify-center rounded-control border transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                             editingGoal
-                              ? "border-accent-primary/50 bg-accent-primary/15 text-accent-primary"
+                              ? "border-accent-primary/50 bg-accent-primary/15 text-accent-soft"
                               : "border-transparent bg-surface-2 text-text-secondary hover:border-border hover:text-text-primary"
                           )}
                         >
@@ -562,7 +571,7 @@ export default function DashboardPage() {
                           "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-control",
                           dailyGoal?.goalMet
                             ? "bg-success/15 text-success"
-                            : "bg-accent-primary/12 text-accent-primary"
+                            : "bg-accent-primary/12 text-accent-soft"
                         )}
                       >
                         <Icon name="target" size={12} />

@@ -122,7 +122,7 @@ const ALGERIAN_FACULTIES: readonly string[] = [
   "Tlemcen",
   "Blida",
   "Batna",
-  "Béjaïa",
+  "Sidi Bel Abbès",
   "Tizi Ouzou",
   "Résidanat National",
 ];
