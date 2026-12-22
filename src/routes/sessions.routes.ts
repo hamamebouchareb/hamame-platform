@@ -526,9 +526,41 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
 
   // 2. Pack quick-filters (onlyIncorrect / onlyUnanswered) resolved before candidate fetch
   // so onlyIncorrect pushes its small ID list straight into the indexed WHERE clause.
+  // When module/unit/category filters are present, scope the attempt scan to those
+  // questions instead of walking the user's entire global attempt history.
   let answeredIds: Set<string> | null = null;
   let effectiveQuestionIds = questionIds;
   if (onlyUnanswered || onlyIncorrect) {
+    const scopedCategories = category ? [category] : categories ?? [];
+    const scopeParts: Prisma.Sql[] = [Prisma.sql`s.user_id = ${userId}::uuid`];
+    const needsQuestionJoin =
+      (unitIds && unitIds.length > 0) ||
+      (moduleIds && moduleIds.length > 0) ||
+      scopedCategories.length > 0;
+    const needsUnitJoin = Boolean(moduleIds && moduleIds.length > 0);
+
+    if (unitIds && unitIds.length > 0) {
+      scopeParts.push(Prisma.sql`q.unit_id IN (${Prisma.join(unitIds.map((uid) => Prisma.sql`${uid}::uuid`))})`);
+    }
+    if (moduleIds && moduleIds.length > 0) {
+      scopeParts.push(Prisma.sql`u.module_id IN (${Prisma.join(moduleIds.map((mid) => Prisma.sql`${mid}::uuid`))})`);
+    }
+    if (scopedCategories.length > 0) {
+      if (scopedCategories.includes("Autre")) {
+        scopeParts.push(
+          Prisma.sql`(q.category IN (${Prisma.join(scopedCategories)}) OR q.category IS NULL OR q.category = '')`
+        );
+      } else {
+        scopeParts.push(Prisma.sql`q.category IN (${Prisma.join(scopedCategories)})`);
+      }
+    }
+
+    const joinSql = needsQuestionJoin
+      ? needsUnitJoin
+        ? Prisma.sql`INNER JOIN questions q ON q.id = sq.question_id INNER JOIN units u ON u.id = q.unit_id`
+        : Prisma.sql`INNER JOIN questions q ON q.id = sq.question_id`
+      : Prisma.empty;
+
     const latestRows = await prisma.$queryRaw<{ question_id: string; is_correct: boolean | null }[]>`
       SELECT DISTINCT ON (sq.question_id)
         sq.question_id,
@@ -536,7 +568,8 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
       FROM attempts a
       INNER JOIN session_questions sq ON sq.id = a.session_question_id
       INNER JOIN study_sessions s ON s.id = sq.session_id
-      WHERE s.user_id = ${userId}::uuid
+      ${joinSql}
+      WHERE ${Prisma.join(scopeParts, " AND ")}
       ORDER BY sq.question_id, a.answered_at DESC, a.id DESC`;
     if (onlyIncorrect) {
       const incorrectSet = new Set<string>();
@@ -648,7 +681,9 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     // exam_year, etc.). Avoid `ORDER BY id ASC` here so Postgres doesn't walk the 117k-row
     // PK btree looking for matching rows.
     const extraForUnanswered = answeredIds ? answeredIds.size : 0;
-    const boundedTake = Math.min(Math.max(size * 6, 1000), Math.max(size, 5000)) + extraForUnanswered;
+    const multiplier = needsStrictPackCheck ? 5 : 3;
+    const floor = needsStrictPackCheck ? 120 : 60;
+    const boundedTake = Math.min(Math.max(size * multiplier, floor), Math.max(size, 2500)) + extraForUnanswered;
     let pool: CandidateRow[] = await fetchCandidates({
       where,
       take: boundedTake,
@@ -663,7 +698,8 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
   } else {
     const pivot = randomUUID();
     const extraForUnanswered = answeredIds ? answeredIds.size : 0;
-    const poolLimit = Math.min(Math.max(size * 4, 400), Math.max(size, 2000)) + extraForUnanswered;
+    const poolMultiplier = needsStrictPackCheck ? 4 : 3;
+    const poolLimit = Math.min(Math.max(size * poolMultiplier, 60), Math.max(size, 2000)) + extraForUnanswered;
 
     let pool: CandidateRow[] = await fetchCandidates({
       where: { AND: [where, { id: { gte: pivot } }] },
@@ -1357,11 +1393,13 @@ export async function completeSessionInTransaction(
   tx: Prisma.TransactionClient,
   { id, userId }: Pick<StudySession, "id" | "userId">
 ) {
-  const [locked] = await tx.$queryRaw<Array<Pick<StudySession, "completedAt" | "score">>>`
-    SELECT completed_at AS "completedAt", score FROM study_sessions
+  const [locked] = await tx.$queryRaw<
+    Array<Pick<StudySession, "completedAt" | "score" | "mode" | "timeLimitSeconds">>
+  >`
+    SELECT completed_at AS "completedAt", score, mode, time_limit_seconds AS "timeLimitSeconds" FROM study_sessions
     WHERE id = ${id}::uuid AND user_id = ${userId}::uuid FOR UPDATE`;
   if (!locked) throw new ApiError(404, "SESSION_NOT_FOUND", "No session exists with this id.");
-  if (locked.completedAt) return { ...locked, newlyAwardedBadgeIds: [] };
+  if (locked.completedAt) return { completedAt: locked.completedAt, score: locked.score, newlyAwardedBadgeIds: [] };
 
   const rows = await tx.$queryRaw<
     Array<{ question_id: string; question_type: string; is_correct: boolean | null; has_attempt: boolean }>
@@ -1383,10 +1421,15 @@ export async function completeSessionInTransaction(
     attempts: row.has_attempt ? [{ isCorrect: row.is_correct }] : [],
   }));
   const gradable = sessionQuestions.filter((sq) => isAutoGradableType(sq.question.type));
+  const isUntimedPractice =
+    locked.mode === "practice" && !(locked.timeLimitSeconds !== null && locked.timeLimitSeconds > 0);
   const completedAt = new Date();
   const completed = await tx.studySession.update({
     where: { id, userId, completedAt: null },
-    data: { completedAt, score: computeSessionScore(sessionQuestions) },
+    data: {
+      completedAt,
+      score: computeSessionScore(sessionQuestions, { mode: isUntimedPractice ? "practice" : "exam" }),
+    },
     select: { completedAt: true, score: true },
   });
 
@@ -1502,6 +1545,7 @@ type SessionResultRow = {
   exam_year: number | null;
   category: string | null;
   sitting_label: string | null;
+  unit_id: string;
   module_id: string;
   year_id: string;
   year_label: string;
@@ -1583,6 +1627,7 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
         q.exam_year,
         q.category,
         q.sitting_label,
+        q.unit_id,
         u.module_id,
         m.year_id,
         y.label AS year_label,
@@ -1667,11 +1712,66 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
       partsByQuestionId.get(row.question_id) ?? []
     ));
 
+    // Compute remaining unanswered count for untimed practice sessions scoped to
+    // a small set of modules/units so results can offer "Continuer les QCM restantes".
+    let continuation: {
+      remainingUnansweredCount: number;
+      unitIds?: string[];
+      moduleIds?: string[];
+    } | null = null;
+    const isUntimedPractice =
+      session.mode === "practice" && !(session.timeLimitSeconds !== null && session.timeLimitSeconds > 0);
+    if (isUntimedPractice && rows.length > 0) {
+      const sessionUnitIds = [...new Set(rows.map((r) => r.unit_id))];
+      const sessionModuleIds = [...new Set(rows.map((r) => r.module_id))];
+      const scopeByModule = sessionModuleIds.length === 1 && sessionUnitIds.length > 1;
+      if (scopeByModule || (sessionUnitIds.length > 0 && sessionUnitIds.length <= 20)) {
+        const viewerRow = await prisma.user.findUnique({
+          where: { id: session.userId },
+          select: { universityId: true },
+        });
+        const viewerUniversityId = viewerRow?.universityId ?? null;
+        const scopeClause = scopeByModule
+          ? Prisma.sql`u.module_id = ${sessionModuleIds[0]!}::uuid`
+          : Prisma.sql`q.unit_id IN (${Prisma.join(sessionUnitIds.map((uid) => Prisma.sql`${uid}::uuid`))})`;
+        const universityClause = viewerUniversityId
+          ? Prisma.sql`(q.university_id IS NULL OR q.university_id = ${viewerUniversityId}::uuid)`
+          : Prisma.sql`q.university_id IS NULL`;
+        const [remRow] = await prisma.$queryRaw<Array<{ remaining: bigint | number }>>`
+          SELECT COUNT(*)::bigint AS remaining
+          FROM questions q
+          INNER JOIN units u ON u.id = q.unit_id
+          INNER JOIN modules m ON m.id = u.module_id
+          INNER JOIN years y ON y.id = m.year_id
+          INNER JOIN faculties f ON f.id = y.faculty_id
+          WHERE q.status = 'approved'
+            AND f.rollout_status IN ('beta', 'live')
+            AND ${universityClause}
+            AND ${scopeClause}
+            AND NOT EXISTS (
+              SELECT 1
+              FROM session_questions sq
+              INNER JOIN study_sessions s ON s.id = sq.session_id
+              INNER JOIN attempts a ON a.session_question_id = sq.id
+              WHERE sq.question_id = q.id
+                AND s.user_id = ${session.userId}::uuid
+            )`;
+        const remainingUnansweredCount = Number(remRow?.remaining ?? 0);
+        if (remainingUnansweredCount > 0) {
+          continuation = {
+            remainingUnansweredCount,
+            ...(scopeByModule ? { moduleIds: sessionModuleIds } : { unitIds: sessionUnitIds }),
+          };
+        }
+      }
+    }
+
     res.status(200).json({
       session: {
         id: session.id,
         name: session.name,
         mode: session.mode,
+        timeLimitSeconds: session.timeLimitSeconds,
         // Read-side of the FR-16 toggle: false tells the results UI to render a plain
         // score without the detailed accuracy/breakdown section.
         showStats: session.showStats,
@@ -1679,6 +1779,7 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
         startedAt: session.startedAt,
         completedAt: session.completedAt,
         score: serializeScore(session.score),
+        continuation,
       },
       results,
     });

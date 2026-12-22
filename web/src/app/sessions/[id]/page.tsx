@@ -84,6 +84,7 @@ interface PersistedSessionState {
   answers: Record<string, AnswerState>;
   markedForReview: Record<string, boolean>;
   currentIndex: number;
+  activeElapsedSeconds?: number;
 }
 
 function readPersistedSessionState(id: string): PersistedSessionState | null {
@@ -98,6 +99,10 @@ function readPersistedSessionState(id: string): PersistedSessionState | null {
           ? parsed.markedForReview
           : {},
       currentIndex: typeof parsed.currentIndex === "number" ? parsed.currentIndex : 0,
+      activeElapsedSeconds:
+        typeof parsed.activeElapsedSeconds === "number" && Number.isFinite(parsed.activeElapsedSeconds)
+          ? Math.max(0, Math.floor(parsed.activeElapsedSeconds))
+          : 0,
     };
   } catch {
     return null;
@@ -156,6 +161,7 @@ export default function SessionQuestionPage() {
   const [finishError, setFinishError] = useState<string | null>(null);
   const [exitOpen, setExitOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [activeElapsedSeconds, setActiveElapsedSeconds] = useState(0);
   const [focusMode, setFocusMode] = useState(false);
   const [textSize, setTextSize] = useState<PlayerTextSize>("md");
   const hydratedSessionIdRef = useRef<string | null>(null);
@@ -216,6 +222,7 @@ export default function SessionQuestionPage() {
     setIsFinishing(false);
     setFinishingTarget(null);
     setFinishError(null);
+    setActiveElapsedSeconds(0);
     setTimeUp(false);
     autoFinishRef.current = false;
     setNavOpen(false);
@@ -256,6 +263,9 @@ export default function SessionQuestionPage() {
     const hasRestoredMarks = Boolean(saved && Object.keys(saved.markedForReview).length > 0);
     if (hasRestoredAnswers) setAnswers(mergedAnswers);
     if (hasRestoredMarks && saved) setMarkedForReview(saved.markedForReview);
+    if (saved?.activeElapsedSeconds && saved.activeElapsedSeconds > 0) {
+      setActiveElapsedSeconds(saved.activeElapsedSeconds);
+    }
 
     if (session.questions.length > 0) {
       if (saved && saved.currentIndex > 0 && saved.currentIndex < session.questions.length) {
@@ -275,12 +285,12 @@ export default function SessionQuestionPage() {
     try {
       window.sessionStorage.setItem(
         sessionStateKey(session.id),
-        JSON.stringify({ answers, markedForReview, currentIndex })
+        JSON.stringify({ answers, markedForReview, currentIndex, activeElapsedSeconds })
       );
     } catch {
       // Ignore quota errors
     }
-  }, [session, answers, markedForReview, currentIndex]);
+  }, [session, answers, markedForReview, currentIndex, activeElapsedSeconds]);
 
   // A completed session has nothing left to answer here — drop the resume marker and
   // send the user straight to its results instead of showing (now-frozen) question UI.
@@ -306,12 +316,30 @@ export default function SessionQuestionPage() {
   }, [session, sessionId]);
 
   const timed = session?.timeLimitSeconds != null && session.timeLimitSeconds > 0;
+  const questions = useMemo(() => session?.questions ?? [], [session]);
+  const currentEntry: SessionQuestionEntry | undefined = questions[currentIndex];
+  const currentAnswer = currentEntry
+    ? (answers[currentEntry.sessionQuestionId] ?? emptyAnswerState())
+    : emptyAnswerState();
+  const isPracticeTimerPaused = Boolean(session && !timed && currentAnswer.submitted);
 
+  // Timed/exam mode countdown: untouched, ticks continuously from server startedAt.
   useEffect(() => {
-    if (!session) return;
+    if (!session || !timed) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [session]);
+  }, [session, timed]);
+
+  // Untimed practice mode elapsed timer: counts active seconds only and pauses
+  // automatically while the current question has been submitted (reading the
+  // correction or AI explanation). Resumes when navigating to an unanswered question.
+  useEffect(() => {
+    if (!session || session.completedAt || timed || currentAnswer.submitted) return;
+    const id = window.setInterval(() => {
+      setActiveElapsedSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [session, timed, currentAnswer.submitted]);
 
   const remainingSeconds = useMemo(() => {
     if (!session?.timeLimitSeconds) return null;
@@ -319,18 +347,8 @@ export default function SessionQuestionPage() {
     return Math.max(0, Math.floor((endsAt - nowMs) / 1000));
   }, [session, nowMs]);
 
-  // Task 3a — practice elapsed timer (count-up): same 1s tick, derived from the
-  // existing startedAt field. Exam mode keeps its countdown above, unchanged.
-  const elapsedSeconds = useMemo(() => {
-    if (!session || timed) return null;
-    return Math.max(0, Math.floor((nowMs - new Date(session.startedAt).getTime()) / 1000));
-  }, [session, timed, nowMs]);
+  const elapsedSeconds = session && !timed ? activeElapsedSeconds : null;
 
-  const questions = useMemo(() => session?.questions ?? [], [session]);
-  const currentEntry: SessionQuestionEntry | undefined = questions[currentIndex];
-  const currentAnswer = currentEntry
-    ? (answers[currentEntry.sessionQuestionId] ?? emptyAnswerState())
-    : emptyAnswerState();
   const isMarked = currentEntry ? !!markedForReview[currentEntry.sessionQuestionId] : false;
 
   const answeredCount = useMemo(
@@ -970,10 +988,13 @@ export default function SessionQuestionPage() {
                     "mr-1 rounded-pill border px-2.5 py-1 text-meta font-semibold tabular-nums sm:text-body",
                     timed && remainingSeconds !== null && remainingSeconds <= 60
                       ? "border-danger text-danger"
-                      : "border-border text-text-secondary",
+                      : isPracticeTimerPaused
+                        ? "border-border text-text-tertiary"
+                        : "border-border text-text-secondary",
                   ].join(" ")}
                 >
                   {formatRemaining(timerSeconds)}
+                  {isPracticeTimerPaused ? " ❚❚" : ""}
                 </span>
               ) : null}
               <div
@@ -1451,7 +1472,7 @@ export default function SessionQuestionPage() {
                 max={questions.length}
                 value={jumpValue}
                 onChange={(event) => setJumpValue(event.target.value)}
-                className={`min-h-touch-target w-full min-w-0 rounded-input border border-border bg-surface-2 px-3 text-body tabular-nums text-text-primary ${focusRing}`}
+                className={`min-h-touch-target w-full min-w-0 rounded-input border border-border bg-surface-2 px-3 text-base tabular-nums text-text-primary ${focusRing}`}
               />
               <button type="submit" className={barButton}>
                 {t("player.jumpGo")}

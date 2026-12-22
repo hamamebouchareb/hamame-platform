@@ -82,4 +82,48 @@ describe("computeSessionScore", () => {
   it("keeps today's float division (no rounding)", () => {
     assert.equal(computeSessionScore([qcm(true), qcm(false), qcm(false)]), (1 / 3) * 100);
   });
+
+  it("explicit exam mode counts unanswered gradable questions as wrong", () => {
+    const rows: ScorableQuestion[] = [
+      qcm(true),
+      qcm(true),
+      qcm(false),
+      ...Array.from({ length: 37 }, () => typed("QCM", null, false)),
+    ];
+    assert.equal(computeSessionScore(rows, { mode: "exam" }), (2 / 40) * 100);
+  });
+
+  it("practice mode scores over answered gradable questions only", () => {
+    const rows: ScorableQuestion[] = [
+      qcm(true),
+      qcm(true),
+      qcm(false),
+      ...Array.from({ length: 37 }, () => typed("QCM", null, false)),
+    ];
+    assert.equal(computeSessionScore(rows, { mode: "practice" }), (2 / 3) * 100);
+  });
+
+  it("practice mode returns null when 0 gradable questions are answered", () => {
+    const rows: ScorableQuestion[] = [
+      typed("QCM", null, false),
+      typed("QCS", null, false),
+      typed("QROC", null, true),
+    ];
+    assert.equal(computeSessionScore(rows, { mode: "practice" }), null);
+    assert.equal(computeSessionScore([], { mode: "practice" }), null);
+  });
+
+  it("practice mode uses newest attempt and excludes non-gradable types", () => {
+    const latestWrong = qcm(false);
+    latestWrong.attempts.push({ isCorrect: true });
+    const latestCorrect = typed("QCS", true);
+    latestCorrect.attempts.push({ isCorrect: false });
+    const rows: ScorableQuestion[] = [
+      latestCorrect,
+      latestWrong,
+      typed("QCS", null, false),
+      typed("QROC", null, true),
+    ];
+    assert.equal(computeSessionScore(rows, { mode: "practice" }), 50);
+  });
 });

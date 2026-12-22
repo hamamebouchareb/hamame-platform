@@ -74,7 +74,8 @@ const TYPE_OPTIONS: { value: QuestionType; labelKey: I18nKey }[] = [
   { value: "QROC", labelKey: "rb.typeQroc" },
 ];
 
-const SESSION_SIZE_PRESETS = [20, 40, 60, 100];
+const SESSION_SIZE_PRESETS = [10, 20, 40, 100, 500, 1000] as const;
+const MAX_SESSION_SIZE = 1000;
 const EXAM_SECONDS_PER_QUESTION = 90;
 type ExamTimerChoice = "auto" | "none" | number;
 const EXAM_TIMER_PRESETS: readonly ExamTimerChoice[] = ["auto", 15, 30, 45, 60, 90, 120, "none"];
@@ -175,7 +176,7 @@ export default function PackDetailClient({
   const [periods, setPeriods] = useState<string[]>([]);
   const [examYears, setExamYears] = useState<number[]>([]);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [sessionSize, setSessionSize] = useState<number>(40);
+  const [sessionSize, setSessionSize] = useState<number>(20);
   const [sessionMode, setSessionMode] = useState<"practice" | "exam">("practice");
   const [examTimerChoice, setExamTimerChoice] = useState<ExamTimerChoice>("auto");
   const [customModules, setCustomModules] = useState<string[]>([]);
@@ -427,7 +428,7 @@ export default function PackDetailClient({
     const poolCount = eligibleCountFor(statusFilter, opts.total, opts.progress);
     if (poolCount <= 0) return;
 
-    const size = Math.max(1, Math.min(sessionSize, poolCount));
+    const size = Math.max(1, Math.min(sessionSize, poolCount, MAX_SESSION_SIZE));
     const effectiveMode = opts.mode ?? "practice";
     const mergedSubcategories =
       opts.subcategories && opts.subcategories.length > 0
@@ -584,7 +585,7 @@ export default function PackDetailClient({
       accuracy: resolved > 0 ? Math.round((correct / resolved) * 100) : null,
     };
     const eligibleCount = eligibleCountFor(statusFilter, total, progress);
-    const launchCount = Math.min(eligibleCount, sessionSize);
+    const launchCount = Math.min(eligibleCount, sessionSize, MAX_SESSION_SIZE);
     return { total, progress, eligibleCount, launchCount };
   }, [pack, activeCustomModules, activeCustomCours, availableCustomCours, statusFilter, sessionSize]);
 
@@ -602,8 +603,66 @@ export default function PackDetailClient({
       ? Math.min(100, Math.round((pack.progress.resolved / pack.totalQuestions) * 100))
       : 0;
   const heroPoolCount = pack ? eligibleCountFor(statusFilter, pack.totalQuestions, pack.progress) : 0;
-  const heroLaunchCount = Math.min(heroPoolCount, sessionSize);
+  const heroLaunchCount = Math.min(heroPoolCount, sessionSize, MAX_SESSION_SIZE);
   const canLaunchHero = !!pack && !isPackLocked && startingKey === null && heroPoolCount > 0;
+
+  function renderSessionSizePicker(poolCount: number) {
+    const allTarget = poolCount > 0 ? Math.min(poolCount, MAX_SESSION_SIZE) : MAX_SESSION_SIZE;
+    const isAllSelected = poolCount > 0 && sessionSize === allTarget;
+    return (
+      <fieldset className="border-t border-border pt-3">
+        <legend className="mb-2 text-meta font-medium text-text-secondary">
+          {t("packs.sessionSizeLabel")}
+        </legend>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="-mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-1">
+            {SESSION_SIZE_PRESETS.map((preset) => (
+              <div key={preset} className="shrink-0">
+                <Pill
+                  selected={sessionSize === preset}
+                  onClick={() => setSessionSize(preset)}
+                  disabled={startingKey !== null || isPackLocked}
+                >
+                  {preset.toLocaleString(numLocale)}
+                </Pill>
+              </div>
+            ))}
+            <div className="shrink-0">
+              <Pill
+                selected={isAllSelected}
+                onClick={() => setSessionSize(allTarget)}
+                disabled={startingKey !== null || isPackLocked || poolCount <= 0}
+                title={allTarget.toLocaleString(numLocale)}
+              >
+                {t("packs.sessionSizeAll")}
+                {poolCount > 0 ? ` (${allTarget.toLocaleString(numLocale)})` : ""}
+              </Pill>
+            </div>
+          </div>
+
+          <label className="flex shrink-0 items-center gap-2 text-caption text-text-secondary">
+            <span className="sr-only">{t("packs.sessionSizeCustomLabel")}</span>
+            <input
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={MAX_SESSION_SIZE}
+              value={sessionSize}
+              disabled={startingKey !== null || isPackLocked}
+              aria-label={t("packs.sessionSizeCustomAria")}
+              onChange={(e) => {
+                const raw = Number.parseInt(e.target.value, 10);
+                if (!Number.isFinite(raw)) return;
+                setSessionSize(Math.max(1, Math.min(raw, MAX_SESSION_SIZE)));
+              }}
+              className="min-h-touch-target w-24 rounded-input border border-border bg-surface-2 px-3 text-base font-semibold tabular-nums text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
+            />
+            <span className="text-caption text-text-tertiary">QCM</span>
+          </label>
+        </div>
+      </fieldset>
+    );
+  }
 
   function renderModuleRow(
     item: { mod: PackModuleEntry; matchingCours: PackModuleEntry["cours"]; forceExpand: boolean },
@@ -1319,23 +1378,7 @@ export default function PackDetailClient({
                         </fieldset>
                       ) : null}
 
-                      <fieldset className="border-t border-border pt-3">
-                        <legend className="mb-2 text-meta font-medium text-text-secondary">
-                          {t("packs.sessionSizeLabel")}
-                        </legend>
-                        <div className="flex flex-wrap gap-2">
-                          {SESSION_SIZE_PRESETS.map((preset) => (
-                            <Pill
-                              key={preset}
-                              selected={sessionSize === preset}
-                              onClick={() => setSessionSize(preset)}
-                              disabled={startingKey !== null}
-                            >
-                              {preset}
-                            </Pill>
-                          ))}
-                        </div>
-                      </fieldset>
+                      {renderSessionSizePicker(customSelectionStats.eligibleCount)}
                     </Card>
 
                     {startError ? <ErrorState message={startError} /> : null}
@@ -1582,6 +1625,9 @@ export default function PackDetailClient({
                   </button>
                 </div>
 
+                {/* Always-visible session-length picker (1 to 1,000) above the module/cours list */}
+                {renderSessionSizePicker(heroPoolCount)}
+
                 {/* Pack Annales Officielles: direct Année du concours & Épreuve pickers always visible */}
                 {pack.kind === "annales" && (pack.byExamYear.length > 0 || pack.byPeriod.length > 0) ? (
                   <div className="flex flex-col gap-3 border-t border-border pt-3">
@@ -1771,24 +1817,6 @@ export default function PackDetailClient({
                       </fieldset>
                     ) : null}
 
-                    {/* Session size preset */}
-                    <fieldset>
-                      <legend className="mb-2 text-meta font-medium text-text-secondary">
-                        {t("packs.sessionSizeLabel")}
-                      </legend>
-                      <div className="flex flex-wrap gap-2">
-                        {SESSION_SIZE_PRESETS.map((preset) => (
-                          <Pill
-                            key={preset}
-                            selected={sessionSize === preset}
-                            onClick={() => setSessionSize(preset)}
-                            disabled={startingKey !== null || isPackLocked}
-                          >
-                            {preset}
-                          </Pill>
-                        ))}
-                      </div>
-                    </fieldset>
                   </div>
                 ) : null}
               </section>

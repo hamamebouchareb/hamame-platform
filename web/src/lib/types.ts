@@ -471,6 +471,12 @@ export interface LeaderboardEntry {
   isCurrentUser?: boolean;
 }
 
+export interface SessionContinuationInfo {
+  remainingUnansweredCount: number;
+  unitIds?: string[];
+  moduleIds?: string[];
+}
+
 export interface SessionSummary {
   id: string;
   name: string;
@@ -481,6 +487,8 @@ export interface SessionSummary {
   score: number | null;
   /** Present on submit/results responses (FR-16) — false hides detailed stats UI. */
   showStats?: boolean;
+  /** Present on completed untimed practice results when scoped module/units have unanswered questions. */
+  continuation?: SessionContinuationInfo | null;
 }
 
 // GET /api/progress/me

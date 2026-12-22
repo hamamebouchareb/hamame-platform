@@ -32,9 +32,26 @@ export interface ScorableQuestion {
   attempts: { isCorrect: boolean | null }[];
 }
 
-export function computeSessionScore(questions: ScorableQuestion[]): number | null {
+export interface ComputeSessionScoreOptions {
+  /**
+   * When "practice" (untimed practice sessions only), compute the score over
+   * ANSWERED gradable questions only (returns null if 0 answered).
+   * Default / "exam" keeps every gradable question in the denominator so
+   * unanswered gradable questions count as incorrect.
+   */
+  mode?: "practice" | "exam";
+}
+
+export function computeSessionScore(
+  questions: ScorableQuestion[],
+  options?: ComputeSessionScoreOptions
+): number | null {
   const gradableQuestions = questions.filter((sq) => isAutoGradableType(sq.question.type));
-  const correctCount = gradableQuestions.filter((sq) => sq.attempts[0]?.isCorrect === true).length;
-  const score = gradableQuestions.length > 0 ? (correctCount / gradableQuestions.length) * 100 : null;
+  const denominator =
+    options?.mode === "practice"
+      ? gradableQuestions.filter((sq) => sq.attempts.length > 0)
+      : gradableQuestions;
+  const correctCount = denominator.filter((sq) => sq.attempts[0]?.isCorrect === true).length;
+  const score = denominator.length > 0 ? (correctCount / denominator.length) * 100 : null;
   return score;
 }

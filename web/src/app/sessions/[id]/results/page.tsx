@@ -89,6 +89,7 @@ export default function SessionResultsPage() {
   const [pendingScrollId, setPendingScrollId] = useState<string | null>(null);
   const [redoError, setRedoError] = useState<string | null>(null);
   const [isRedoing, setIsRedoing] = useState(false);
+  const [isContinuing, setIsContinuing] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
   const [isEnqueuingErrors, setIsEnqueuingErrors] = useState(false);
   const [enqueuedSessionId, setEnqueuedSessionId] = useState<string | null>(null);
@@ -117,6 +118,7 @@ export default function SessionResultsPage() {
       correct,
       incorrect,
       unanswered,
+      answeredGradable: correct + incorrect,
       marked,
       weak,
       incorrectItems,
@@ -318,6 +320,30 @@ export default function SessionResultsPage() {
     }
   }
 
+  async function startContinuationSession() {
+    const cont = data?.session.continuation;
+    if (!data || !cont || cont.remainingUnansweredCount <= 0 || isContinuing) return;
+    setRedoError(null);
+    setIsContinuing(true);
+    try {
+      const { session } = await apiFetch<{ session: SessionDetail }>("/sessions", {
+        method: "POST",
+        body: JSON.stringify({
+          name: t("results.continueRemainingName", { name: data.session.name }),
+          mode: "practice",
+          onlyUnanswered: true,
+          size: Math.min(cont.remainingUnansweredCount, 1000),
+          ...(cont.moduleIds && cont.moduleIds.length > 0 ? { moduleIds: cont.moduleIds } : {}),
+          ...(cont.unitIds && cont.unitIds.length > 0 ? { unitIds: cont.unitIds } : {}),
+        }),
+      });
+      router.push(`/sessions/${session.id}`);
+    } catch (err) {
+      setRedoError(err instanceof ApiError ? err.message : t("player.submitError"));
+      setIsContinuing(false);
+    }
+  }
+
   if (!isHydrated || !user) {
     return (
       <main className="flex min-h-dvh items-center justify-center px-card-padding">
@@ -353,9 +379,13 @@ export default function SessionResultsPage() {
     ? formatDuration(data.session.startedAt, data.session.completedAt, data.session.timeLimitSeconds)
     : null;
   const ratioTotal = stats.correct + stats.incorrect + stats.unanswered;
+  const isUntimedPractice =
+    data?.session.mode === "practice" &&
+    !(data.session.timeLimitSeconds !== null && data.session.timeLimitSeconds !== undefined && data.session.timeLimitSeconds > 0);
+  const continuation = data?.session.continuation ?? null;
 
   return (
-    <main className="min-h-dvh bg-background pb-16 text-text-primary">
+    <main className="min-h-dvh overflow-x-clip bg-background pb-16 text-text-primary">
       <div className="h-0.5 w-full bg-accent-qcm" aria-hidden />
 
       {/* Sticky top navigation bar — users can always jump straight to Dashboard,
@@ -483,7 +513,18 @@ export default function SessionResultsPage() {
                   <p className="mt-2 text-body text-text-secondary">
                     {roundedScore === null
                       ? t("results.noGraded")
-                      : t(stats.gradableCount === 1 ? "results.accuracyOne" : "results.accuracyMany", { count: stats.gradableCount })}
+                      : isUntimedPractice
+                        ? stats.unanswered > 0
+                          ? t("results.answeredSummaryPractice", {
+                              correct: stats.correct,
+                              answered: stats.answeredGradable,
+                              unanswered: stats.unanswered,
+                            })
+                          : t("results.answeredSummaryPracticeAll", {
+                              correct: stats.correct,
+                              answered: stats.answeredGradable,
+                            })
+                        : t(stats.gradableCount === 1 ? "results.accuracyOne" : "results.accuracyMany", { count: stats.gradableCount })}
                   </p>
 
                   <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -546,6 +587,27 @@ export default function SessionResultsPage() {
                 </div>
               )}
             </section>
+
+            {/* Continue remaining unanswered QCM (untimed practice scoped to module/unit) */}
+            {continuation && continuation.remainingUnansweredCount > 0 && (
+              <div className="mt-6">
+                <button
+                  type="button"
+                  onClick={() => void startContinuationSession()}
+                  disabled={isContinuing || isRedoing}
+                  className="inline-flex min-h-touch-target w-full items-center justify-center gap-2 rounded-pill bg-accent-qcm px-5 text-body font-semibold text-on-accent shadow-glow-qcm transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
+                >
+                  <Icon name="qcm" size={18} />
+                  <span>
+                    {isContinuing
+                      ? t("results.continueRemainingBusy")
+                      : t("results.continueRemaining", {
+                          count: Math.min(continuation.remainingUnansweredCount, 1000),
+                        })}
+                  </span>
+                </button>
+              </div>
+            )}
 
             {/* Primary actions — visually distinct */}
             <div className="mt-6 flex flex-col gap-3 sm:flex-row">
@@ -789,7 +851,7 @@ export default function SessionResultsPage() {
                               {t("results.markedBadge")}
                             </span>
                           ) : null}
-                          <span className="ml-auto">
+                          <span className="ms-auto">
                             <ShareWithFriend
                               questionId={result.question.id}
                               preview={{

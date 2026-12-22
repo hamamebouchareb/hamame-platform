@@ -74,7 +74,7 @@ test("results recheck each question, preserving free annales alongside locked pa
     sq_id: "sq", presented_order: 1, option_order: ["b", "a"],
     question_id: "q", question_type: "QCM", question_source: "official_exam", question_difficulty: null,
     exam_year: question.examYear, category: question.category, sitting_label: question.sittingLabel,
-    module_id: "module", year_id: "year", year_label: "Year 4", faculty_id: "faculty", faculty_slug: "medicine",
+    module_id: "module", unit_id: "unit-1", year_id: "year", year_label: "Year 4", faculty_id: "faculty", faculty_slug: "medicine",
     body_richtext: { images: ["prompt.png"] }, explanation_richtext: question.explanationRichtext,
     has_attempt: true, selected_option_ids: ["b"], free_text_answer: null, is_correct: false,
   };
