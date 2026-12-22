@@ -5,8 +5,8 @@ import { computeNextReviewSchedule, DAY_MS, MAX_INTERVAL_DAYS, MIN_EASE_FACTOR }
 const NOW = new Date("2026-06-15T12:00:00.000Z");
 
 describe("computeNextReviewSchedule", () => {
-  it("quality < 3 (0, 1, 2) resets to 1 day and preserves easeFactor and lastReviewedAt", () => {
-    const prevReview = new Date(NOW.getTime() - 10 * DAY_MS);
+  it("quality < 3 (0, 1, 2) resets to 1 day, preserves easeFactor, clears lastReviewedAt, and restarts next quality 4 at 3 days", () => {
+    const prevReview = new Date(NOW.getTime() - 30 * DAY_MS);
 
     for (const quality of [0, 1, 2]) {
       const fromNull = computeNextReviewSchedule({
@@ -28,8 +28,18 @@ describe("computeNextReviewSchedule", () => {
       });
       assert.equal(fromReviewed.intervalDays, 1);
       assert.equal(fromReviewed.easeFactor, 2.1);
-      assert.equal(fromReviewed.lastReviewedAt, prevReview);
+      assert.equal(fromReviewed.lastReviewedAt, null);
       assert.equal(fromReviewed.dueAt.getTime(), NOW.getTime() + DAY_MS);
+
+      // Next passing review (quality 4) restarts at 3 days instead of multiplying by stale daysSince
+      const nextPass = computeNextReviewSchedule({
+        easeFactor: fromReviewed.easeFactor,
+        lastReviewedAt: fromReviewed.lastReviewedAt,
+        quality: 4,
+        now: new Date(NOW.getTime() + DAY_MS),
+      });
+      assert.equal(nextPass.intervalDays, 3);
+      assert.equal(nextPass.lastReviewedAt?.getTime(), NOW.getTime() + DAY_MS);
     }
   });
 

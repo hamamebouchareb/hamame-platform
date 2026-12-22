@@ -836,9 +836,12 @@ export interface DueReviewsResponse {
   items: DueReviewItem[];
   totalDue: number;
   modules: Array<{ id: string; name: string }>;
+  availableTypes?: Array<"question" | "lesson" | "flashcard">;
   stats: {
     totalQueued: number;
     masteredCount: number;
+    dueLaterToday: number;
+    nextDueAt: string | null;
     forecast: Array<{ date: string; count: number }>;
   };
 }

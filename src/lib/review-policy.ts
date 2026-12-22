@@ -10,10 +10,20 @@ function algeriaDate(value: Date) {
   return new Date(value.getTime() + 3_600_000).toISOString().slice(0, 10);
 }
 
-export function newReviewStats(now: Date) {
+export interface ReviewStats {
+  totalQueued: number;
+  masteredCount: number;
+  dueLaterToday: number;
+  nextDueAt: string | null;
+  forecast: Array<{ date: string; count: number }>;
+}
+
+export function newReviewStats(now: Date): ReviewStats {
   return {
     totalQueued: 0,
     masteredCount: 0,
+    dueLaterToday: 0,
+    nextDueAt: null,
     forecast: Array.from({ length: 7 }, (_, i) => ({
       date: algeriaDate(new Date(now.getTime() + (i + 1) * DAY_MS)),
       count: 0,
@@ -22,14 +32,24 @@ export function newReviewStats(now: Date) {
 }
 
 export function countReview(
-  stats: ReturnType<typeof newReviewStats>,
-  item: { dueAt: Date; lastReviewedAt: Date | null }
+  stats: ReviewStats,
+  item: { dueAt: Date; lastReviewedAt: Date | null },
+  now: Date = new Date()
 ) {
   stats.totalQueued++;
   if (item.lastReviewedAt && item.dueAt.getTime() - item.lastReviewedAt.getTime() >= 21 * DAY_MS) {
     stats.masteredCount++;
   }
+  const dueMs = item.dueAt.getTime();
   const date = algeriaDate(item.dueAt);
+  if (dueMs > now.getTime()) {
+    if (date === algeriaDate(now)) {
+      stats.dueLaterToday++;
+    }
+    if (!stats.nextDueAt || dueMs < Date.parse(stats.nextDueAt)) {
+      stats.nextDueAt = item.dueAt.toISOString();
+    }
+  }
   const day = stats.forecast.find((entry) => entry.date === date);
   if (day) day.count++;
 }

@@ -31,7 +31,7 @@ export function computeNextReviewSchedule({
     const intervalDays = 1;
     return {
       easeFactor,
-      lastReviewedAt,
+      lastReviewedAt: null,
       dueAt: new Date(now.getTime() + intervalDays * DAY_MS),
       intervalDays,
     };

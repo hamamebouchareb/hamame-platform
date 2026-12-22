@@ -261,10 +261,16 @@ const dueReviewsQuerySchema = z.object({
 
 async function getDueReviews(req: Request, res: Response, next: NextFunction) {
   try {
+    res.set("Cache-Control", "private, no-store");
     const userId = req.auth!.userId;
     const { limit, summary, type, moduleId } = req.query as unknown as z.infer<typeof dueReviewsQuerySchema>;
     const now = new Date();
     const visible = await studyVisibility(prisma, userId);
+    const allTargets: Prisma.ReviewQueueItemWhereInput[] = [
+      { question: visible.question },
+      { lesson: visible.lesson },
+      { flashcard: visible.flashcard },
+    ];
     const targets: Prisma.ReviewQueueItemWhereInput[] = [];
     if (!type || type === "question") targets.push({ question: visible.question });
     if (!type || type === "lesson") targets.push({ lesson: visible.lesson });
@@ -287,31 +293,40 @@ async function getDueReviews(req: Request, res: Response, next: NextFunction) {
       return res.status(200).json({ items: [], totalDue });
     }
 
-    // Fetch schedule metadata in bounded pages, never loading card bodies for
-    // the forecast. Keep the module picker independent of its current selection.
+    // Fetch schedule metadata in bounded pages across all visible queue types,
+    // never loading card bodies for the forecast. Computes availableTypes,
+    // module picker (scoped to the active type filter), and stats in one scan.
     const stats = newReviewStats(now);
     const names = new Map<string, string>();
+    const presentTypes = new Set<"question" | "lesson" | "flashcard">();
     const moduleRef = { select: { unit: { select: { module: { select: { id: true, name: true } } } } } };
     let after: string | undefined;
     for (;;) {
       const batch = await prisma.reviewQueueItem.findMany({
-        where: { ...queue, ...(after && { id: { gt: after } }) },
+        where: { userId, OR: allTargets, ...(after && { id: { gt: after } }) },
         orderBy: { id: "asc" }, take: 1000,
         select: {
-          id: true, dueAt: true, lastReviewedAt: true, question: moduleRef, lesson: moduleRef,
+          id: true, dueAt: true, lastReviewedAt: true,
+          questionId: true, lessonId: true, flashcardId: true,
+          question: moduleRef, lesson: moduleRef,
           flashcard: { select: { sourceQuestion: moduleRef, sourceLesson: moduleRef } },
         },
       });
       for (const row of batch) {
+        const rowType: "question" | "lesson" | "flashcard" | null =
+          row.questionId ? "question" : row.lessonId ? "lesson" : row.flashcardId ? "flashcard" : null;
+        if (rowType) presentTypes.add(rowType);
+        if (type && rowType !== type) continue;
         const module = (row.question ?? row.lesson ?? row.flashcard?.sourceQuestion ?? row.flashcard?.sourceLesson)?.unit.module;
         if (module) names.set(module.id, module.name);
-        if (!moduleId || module?.id === moduleId) countReview(stats, row);
+        if (!moduleId || module?.id === moduleId) countReview(stats, row, now);
       }
       if (batch.length < 1000) break;
       after = batch[batch.length - 1].id;
     }
+    const availableTypes = (["question", "lesson", "flashcard"] as const).filter((k) => presentTypes.has(k));
     const modules = Array.from(names, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, "fr"));
-    if (!totalDue) return res.json({ items: [], totalDue, stats, modules });
+    if (!totalDue) return res.json({ items: [], totalDue, stats, modules, availableTypes });
 
     const rawItems = await prisma.reviewQueueItem.findMany({
       where,
@@ -363,7 +378,7 @@ async function getDueReviews(req: Request, res: Response, next: NextFunction) {
       };
     });
 
-    res.set("Cache-Control", "private, no-store").json({ items, totalDue, stats, modules });
+    res.json({ items, totalDue, stats, modules, availableTypes });
     if (questionCount) triggerQcmAbuseCheck(req, questionCount);
   } catch (err) {
     next(err);
@@ -372,11 +387,13 @@ async function getDueReviews(req: Request, res: Response, next: NextFunction) {
 
 router.get("/due", validateQuery(dueReviewsQuerySchema), (req, res, next) => {
   if (req.query.summary === "1" || req.query.summary === "true" || req.query.type === "lesson") return next();
+  if (req.query.type === "flashcard") return requireQcmAccess(req, res, next);
   requireQcmAccess(req, res, (err) => err ? next(err) : limitQcmBurst(req, res, next));
 }, getDueReviews);
 
-// POST /api/reviews/:id/complete — SM-2 quality rating (0-5). Ownership check returns
-// 404 (not 403) so a caller can't probe whether other users' queue items exist.
+// POST /api/reviews/:id/complete — SM-2 quality rating (0-5). Ownership and visibility
+// checks return 404 (not 403) so a caller can't probe other users' or hidden items;
+// locked paid packs return 403 PACK_REQUIRED.
 const completeSchema = z.object({
   quality: z.number().int().min(0).max(5),
 });
@@ -387,9 +404,33 @@ async function completeReview(req: Request, res: Response, next: NextFunction) {
     const { quality } = req.body as z.infer<typeof completeSchema>;
     const userId = req.auth!.userId;
 
-    const item = await prisma.reviewQueueItem.findUnique({ where: { id } });
-    if (!item || item.userId !== userId) {
+    // Sequential awaits (avoid parallel queries over Supabase pooler).
+    const visible = await studyVisibility(prisma, userId);
+    const item = await prisma.reviewQueueItem.findFirst({
+      where: {
+        id,
+        userId,
+        OR: [
+          { question: visible.question },
+          { lesson: visible.lesson },
+          { flashcard: visible.flashcard },
+        ],
+      },
+      include: {
+        question: { select: sourceSelect },
+        flashcard: { select: { sourceQuestion: { select: sourceSelect } } },
+      },
+    });
+    if (!item) {
       throw new ApiError(404, "REVIEW_QUEUE_ITEM_NOT_FOUND", "No review queue item exists with this id.");
+    }
+
+    const source = item.question ?? item.flashcard?.sourceQuestion ?? null;
+    if (source) {
+      const allowed = await loadQuestionAccess(prisma, userId);
+      if (!allowed(source)) {
+        throw new ApiError(403, "PACK_REQUIRED", "This review item requires an active pack.");
+      }
     }
 
     const now = new Date();
@@ -404,7 +445,7 @@ async function completeReview(req: Request, res: Response, next: NextFunction) {
       where: { id },
       data:
         quality < 3
-          ? { dueAt: schedule.dueAt }
+          ? { dueAt: schedule.dueAt, lastReviewedAt: null }
           : {
               easeFactor: new Prisma.Decimal(schedule.easeFactor),
               lastReviewedAt: schedule.lastReviewedAt,

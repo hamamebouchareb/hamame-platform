@@ -4,9 +4,10 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
-import { revisionCopy, type RevisionLanguage } from "@/lib/i18n";
+import { localeFor } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { apiFetch } from "@/lib/api";
+import { invalidateReviewQueue } from "@/lib/review-queue";
 import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { cx } from "@/lib/cx";
 import { AppHeader, EmptyState, Footer, LoadingSkeleton, ProgressBar } from "@/components";
@@ -30,9 +31,10 @@ function formatDuration(seconds: number, t: DurationT): string {
   return t("revision.minutes", { count: minutes });
 }
 
-function MemorySummary({ stats, language }: { stats: DueReviewsResponse["stats"]; language: RevisionLanguage }) {
-  const { t, locale } = revisionCopy(language);
-  const peak = Math.max(1, ...stats.forecast.map((day) => day.count));
+function MemorySummary({ stats }: { stats: DueReviewsResponse["stats"] }) {
+  const { lang, t } = useLanguage();
+  const locale = localeFor(lang);
+  const peak = Math.max(5, ...stats.forecast.map((day) => day.count));
   const weekday = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "Africa/Algiers" });
   const dateLabel = new Intl.DateTimeFormat(locale, { dateStyle: "long", timeZone: "Africa/Algiers" });
   return (
@@ -72,8 +74,9 @@ function MemorySummary({ stats, language }: { stats: DueReviewsResponse["stats"]
   );
 }
 
-function ReviewPreferences({ language }: { language: RevisionLanguage }) {
-  const { t, locale } = revisionCopy(language);
+function ReviewPreferences() {
+  const { lang, t } = useLanguage();
+  const locale = localeFor(lang);
   const resource = useApiResource<{ settings: ReviewSettings }>("/reviews/settings");
   const [draft, setDraft] = useState<ReviewSettings | null>(null);
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
@@ -163,10 +166,8 @@ export default function RevisionPage() {
   const { logout } = useAuth();
   const router = useRouter();
   const { user, isHydrated } = useRequireAuth();
-  const { lang, t: appText } = useLanguage();
-  const [arabic, setArabic] = useState(false);
-  const language = arabic ? "ar" : lang;
-  const { t, locale } = revisionCopy(language);
+  const { lang, t } = useLanguage();
+  const locale = localeFor(lang);
   const canFetch = isHydrated && !!user;
 
   const [type, setType] = useState("");
@@ -183,6 +184,10 @@ export default function RevisionPage() {
 
   const queue = dueItems.data?.items ?? [];
   const totalDue = dueItems.data?.totalDue ?? queue.length;
+  const availableTypes = dueItems.data?.availableTypes ?? [];
+  const modules = dueItems.data?.modules ?? [];
+  const showTypeFilter = availableTypes.length > 1 || Boolean(type);
+  const showModuleFilter = modules.length > 1 || Boolean(moduleId);
   const hasItems = queue.length > 0;
   const express = queue.filter((card) => !isReviewLocked(card)).slice(0, 5);
   const estimatedTime = (session?.queue.length ?? queue.length) * ESTIMATED_SECONDS_PER_ITEM;
@@ -235,6 +240,7 @@ export default function RevisionPage() {
       const next = { ...session, queue: session.queue.slice(1), turn: session.turn + 1 };
       if (action === "remove") {
         await apiFetch<void>(`/reviews/${currentItem.id}`, { method: "DELETE" });
+        invalidateReviewQueue();
       } else if (action === "rate" && quality !== undefined) {
         const { item } = await apiFetch<ReviewCompleteResponse>(`/reviews/${currentItem.id}/complete`, {
           method: "POST", body: JSON.stringify({ quality }),
@@ -277,17 +283,11 @@ export default function RevisionPage() {
     <>
       <AppHeader user={user} onLogout={handleLogout} />
 
-      <main lang={language} dir={arabic ? "rtl" : "ltr"}
-        className="mx-auto w-full max-w-3xl flex-1 overflow-x-clip px-card-padding pt-section-gap pb-24">
+      <main className="mx-auto w-full max-w-3xl flex-1 overflow-x-clip px-card-padding pt-section-gap pb-[calc(6rem+env(safe-area-inset-bottom))]">
         {/* Hero */}
         <section aria-label={t("revision.heroAria")} className="text-center">
-          <div className="mx-auto flex max-w-xl items-center justify-between gap-2">
-            <p className="text-meta font-medium text-accent-soft">{t("revision.kicker")}</p>
-            <Button variant="ghost" size="sm" lang={arabic ? lang : "ar"} onClick={() => setArabic(!arabic)}>
-              {arabic ? appText(lang === "fr" ? "language.french" : "language.english") : appText("revision.arabic")}
-            </Button>
-          </div>
-          <h1 className="font-display text-h1 font-bold leading-tight text-text-primary">{t("nav.revision")}</h1>
+          <p className="text-meta font-medium text-accent-soft">{t("revision.kicker")}</p>
+          <h1 className="mt-1 font-display text-h1 font-bold leading-tight text-text-primary">{t("nav.revision")}</h1>
           {!session && (
             <p className="mx-auto mt-2 max-w-xl text-body text-text-secondary">{t("revision.heroSubtitle")}</p>
           )}
@@ -296,33 +296,54 @@ export default function RevisionPage() {
         {/* Landing view */}
         {!session && (
           <div className="mx-auto mt-5 flex max-w-xl flex-col gap-4">
-            <div className="grid grid-cols-2 gap-3">
-              <label className="min-w-0 text-meta font-medium text-text-secondary">
-                {t("revision.type")}
-                <select value={type} onChange={(event) => setType(event.target.value)}
-                  className="mt-1 block min-h-touch-target w-full rounded-input border border-border bg-surface-1 px-2 text-base text-text-primary">
-                  <option value="">{t("revision.allTypes")}</option>
-                  <option value="question">{t("revision.questions")}</option>
-                  <option value="lesson">{t("revision.lessons")}</option>
-                  <option value="flashcard">{t("revision.flashcards")}</option>
-                </select>
-              </label>
-              <label className="min-w-0 text-meta font-medium text-text-secondary">
-                {t("revision.module")}
-                <select value={moduleId} onChange={(event) => {
-                  setSelectedModule(dueItems.data?.modules.find((entry) => entry.id === event.target.value) ?? null);
-                }}
-                  className="mt-1 block min-h-touch-target w-full rounded-input border border-border bg-surface-1 px-2 text-base text-text-primary">
-                  <option value="">{t("revision.allModules")}</option>
-                  {selectedModule && !dueItems.data?.modules?.some((entry) => entry.id === moduleId) && (
-                    <option value={moduleId}>{selectedModule.name}</option>
-                  )}
-                  {dueItems.data?.modules?.map((module) => (
-                    <option key={module.id} value={module.id}>{module.name}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
+            {(showTypeFilter || showModuleFilter) && (
+              <div className={cx("grid gap-3", showTypeFilter && showModuleFilter ? "grid-cols-2" : "grid-cols-1")}>
+                {showTypeFilter && (
+                  <label className="min-w-0 text-meta font-medium text-text-secondary">
+                    {t("revision.type")}
+                    <select
+                      value={type}
+                      onChange={(event) => {
+                        setType(event.target.value);
+                        setSelectedModule(null);
+                      }}
+                      className="mt-1 block min-h-touch-target w-full rounded-input border border-border bg-surface-1 px-2 text-base text-text-primary"
+                    >
+                      <option value="">{t("revision.allTypes")}</option>
+                      {(availableTypes.includes("question") || type === "question") && (
+                        <option value="question">{t("revision.questions")}</option>
+                      )}
+                      {(availableTypes.includes("lesson") || type === "lesson") && (
+                        <option value="lesson">{t("revision.lessons")}</option>
+                      )}
+                      {(availableTypes.includes("flashcard") || type === "flashcard") && (
+                        <option value="flashcard">{t("revision.flashcards")}</option>
+                      )}
+                    </select>
+                  </label>
+                )}
+                {showModuleFilter && (
+                  <label className="min-w-0 text-meta font-medium text-text-secondary">
+                    {t("revision.module")}
+                    <select
+                      value={moduleId}
+                      onChange={(event) => {
+                        setSelectedModule(modules.find((entry) => entry.id === event.target.value) ?? null);
+                      }}
+                      className="mt-1 block min-h-touch-target w-full rounded-input border border-border bg-surface-1 px-2 text-base text-text-primary"
+                    >
+                      <option value="">{t("revision.allModules")}</option>
+                      {selectedModule && !modules.some((entry) => entry.id === moduleId) && (
+                        <option value={moduleId}>{selectedModule.name}</option>
+                      )}
+                      {modules.map((module) => (
+                        <option key={module.id} value={module.id}>{module.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+            )}
             {dueItems.isLoading ? (
               <div className="mx-auto mt-section-gap flex max-w-lg flex-col gap-4">
                 <div className="rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
@@ -345,13 +366,46 @@ export default function RevisionPage() {
                 </button>
               </div>
             ) : !hasItems ? (
-              <EmptyState
-                title={t("revision.emptyTitle")}
-                description={t(type || moduleId ? "revision.noMatch" : "revision.emptyDesc")}
-                action={type || moduleId
-                  ? { label: t("revision.reset"), onClick: () => { setType(""); setSelectedModule(null); } }
-                  : { label: t("dashboard.createQcm"), href: "/qcm" }}
-              />
+              <div className="flex flex-col gap-2">
+                <EmptyState
+                  title={t("revision.emptyTitle")}
+                  description={t(type || moduleId ? "revision.noMatch" : "revision.emptyDesc")}
+                  action={type || moduleId
+                    ? { label: t("revision.reset"), onClick: () => { setType(""); setSelectedModule(null); } }
+                    : { label: t("dashboard.createQcm"), href: "/qcm" }}
+                />
+                {dueItems.data?.stats && (dueItems.data.stats.dueLaterToday > 0 || dueItems.data.stats.nextDueAt) && (
+                  <p className="text-center text-meta text-text-secondary">
+                    {dueItems.data.stats.dueLaterToday > 0 && dueItems.data.stats.nextDueAt
+                      ? t(
+                          dueItems.data.stats.dueLaterToday === 1
+                            ? "revision.laterTodayOne"
+                            : "revision.laterTodayMany",
+                          {
+                            count: dueItems.data.stats.dueLaterToday,
+                            time: new Intl.DateTimeFormat(locale, {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              timeZone: "Africa/Algiers",
+                            }).format(new Date(dueItems.data.stats.nextDueAt)),
+                          }
+                        )
+                      : dueItems.data.stats.nextDueAt
+                        ? t("revision.nextScheduled", {
+                            date: new Intl.DateTimeFormat(locale, {
+                              dateStyle: "medium",
+                              timeZone: "Africa/Algiers",
+                            }).format(new Date(dueItems.data.stats.nextDueAt)),
+                            time: new Intl.DateTimeFormat(locale, {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              timeZone: "Africa/Algiers",
+                            }).format(new Date(dueItems.data.stats.nextDueAt)),
+                          })
+                        : null}
+                  </p>
+                )}
+              </div>
             ) : (
               <div>
                 <article
@@ -391,9 +445,9 @@ export default function RevisionPage() {
               </div>
             )}
             {!dueItems.isLoading && !dueItems.error && dueItems.data?.stats && (
-              <MemorySummary stats={dueItems.data.stats} language={language} />
+              <MemorySummary stats={dueItems.data.stats} />
             )}
-            <ReviewPreferences language={language} />
+            <ReviewPreferences />
           </div>
         )}
 
@@ -444,7 +498,6 @@ export default function RevisionPage() {
             <RevisionCard
               key={`${currentItem.id}:${session.turn}`}
               item={currentItem}
-              language={language}
               retrying={session.retries.has(currentItem.id)}
               isSubmitting={isSubmitting}
               error={error}

@@ -4,7 +4,7 @@ import { useEffect, useEffectEvent, useMemo, useState } from "react";
 import Link from "next/link";
 import { cx } from "@/lib/cx";
 import { useLanguage } from "@/context/LanguageContext";
-import { revisionCopy, type RevisionKey, type RevisionLanguage } from "@/lib/i18n";
+import { localeFor, type I18nKey } from "@/lib/i18n";
 import { extractRichContent } from "@/lib/richtext";
 import type { DueReviewItem } from "@/lib/types";
 import { Button, ButtonLink } from "@/components/Button";
@@ -20,8 +20,8 @@ export type RevisionOutcome = "correct" | "partial" | "wrong" | "revealed";
 
 export interface QualityOption {
   value: number;
-  labelKey: RevisionKey;
-  descriptionKey: RevisionKey;
+  labelKey: I18nKey;
+  descriptionKey: I18nKey;
   tone: "danger" | "warning" | "primary" | "success";
 }
 
@@ -73,7 +73,10 @@ export function isReviewLocked(item: DueReviewItem): boolean {
     !!(item.flashcard && (item.flashcard.front == null || item.flashcard.back == null));
 }
 
-function itemTargetType(item: DueReviewItem, t: ReturnType<typeof revisionCopy>["t"]): string {
+function itemTargetType(
+  item: DueReviewItem,
+  t: (key: I18nKey, vars?: Record<string, string | number | null | undefined>) => string
+): string {
   if (item.lesson) return t("rcard.lesson");
   if (item.flashcard || item.flashcardId) return t("revision.flashcard");
   if (item.question) return t("revision.question", { type: item.question.type });
@@ -101,7 +104,6 @@ function formatDueDate(iso: string, t: DueDateT): string {
 
 export interface RevisionCardProps {
   item: DueReviewItem;
-  language?: RevisionLanguage;
   retrying?: boolean;
   onSkip: () => void;
   onAgain: () => void;
@@ -119,10 +121,10 @@ export interface RevisionCardProps {
  * - Highlights the recommended SM-2 rating button with next-interval hints.
  */
 export function RevisionCard({
-  item, language, retrying, isSubmitting = false, error, onRate, onSkip, onAgain, className,
+  item, retrying, isSubmitting = false, error, onRate, onSkip, onAgain, className,
 }: RevisionCardProps) {
-  const { lang } = useLanguage();
-  const { t, locale } = revisionCopy(language ?? lang);
+  const { lang, t } = useLanguage();
+  const locale = localeFor(lang);
   const locked = isReviewLocked(item);
   const [mountedAt] = useState(() => Date.now());
   // The parent keys each presentation, including a one-card retry.
@@ -137,7 +139,9 @@ export function RevisionCard({
   const lesson = locked ? null : item.lesson;
 
   const isChoiceQuestion = Boolean(
-    question && (question.type === "QCM" || question.type === "QCS") && question.options.length > 0
+    question &&
+      (question.type === "QCM" || question.type === "QCS" || question.type === "CLINICAL_CASE") &&
+      question.options.length > 0
   );
   const isSingleChoice = question?.type === "QCS";
 
@@ -265,7 +269,7 @@ export function RevisionCard({
             {type}
           </span>
           {item.moduleName && <span className="text-caption text-text-secondary">{item.moduleName}</span>}
-          {question?.category ? (
+          {question?.category && question.category.toLowerCase() !== item.moduleName?.toLowerCase() ? (
             <span className="rounded-pill border border-border bg-surface-2 px-2 py-0.5 text-caption font-medium text-text-secondary">
               {question.category}
             </span>
