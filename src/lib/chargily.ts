@@ -56,8 +56,19 @@ async function chargilyRequest<T>(path: string, init: RequestInit): Promise<T> {
     },
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
-  const body = (await response.json().catch(() => null)) as T | null;
-  if (!response.ok || !body) {
+  const text = await response.text().catch(() => "");
+  if (!response.ok) {
+    const mode = process.env.CHARGILY_MODE === "live" ? "live" : "test";
+    console.error("[chargily] checkout failed", { mode, status: response.status, body: text.slice(0, 500) });
+    throw new Error(`Chargily ${init.method ?? "GET"} ${path} failed with HTTP ${response.status}`);
+  }
+  let body: T | null = null;
+  try {
+    body = text ? (JSON.parse(text) as T) : null;
+  } catch {
+    body = null;
+  }
+  if (!body) {
     throw new Error(`Chargily ${init.method ?? "GET"} ${path} failed with HTTP ${response.status}`);
   }
   return body;

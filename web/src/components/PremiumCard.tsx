@@ -23,6 +23,8 @@ export interface PremiumCardProps {
   isCancelling?: boolean;
   cancelError?: string | null;
   successMessage?: string | null;
+  freeDailyAiCredits?: number | null;
+  isUnlimitedAiCredits?: boolean;
   className?: string;
 }
 
@@ -47,6 +49,8 @@ export function PremiumCard({
   isCancelling,
   cancelError,
   successMessage,
+  freeDailyAiCredits,
+  isUnlimitedAiCredits,
   className,
 }: PremiumCardProps) {
   const { t } = useLanguage();
@@ -95,7 +99,11 @@ export function PremiumCard({
         <>
           <p className={cx(titleBase, "mt-2 text-text-primary")}>{t("premium.freeTitle")}</p>
           <p className="mt-1 text-meta text-text-secondary">
-            {t("premium.freeDesc")}
+            {isUnlimitedAiCredits
+              ? t("premium.freeDescUnlimited")
+              : typeof freeDailyAiCredits === "number"
+                ? t("premium.freeDescWithCredits", { dailyAllowance: freeDailyAiCredits })
+                : t("premium.freeDesc")}
           </p>
           {!isNative && upgradeHref ? (
             <Link

@@ -171,8 +171,12 @@ function OffersPageContent() {
 
   const faculties = packsRes.data?.faculties ?? [];
   const activeFacultyObj = faculties.find((f) => f.slug === selectedFaculty) ?? null;
+  const userFacultySlug = useMemo(
+    () => (userFacultyId ? (faculties.find((f) => f.facultyId === userFacultyId)?.slug ?? null) : null),
+    [userFacultyId, faculties]
+  );
 
-  const freePacks = useMemo(
+  const annalesPacks = useMemo(
     () => (packsRes.data?.packs ?? []).filter((p) => p.kind === "annales" && p.accessMode !== "hidden"),
     [packsRes.data]
   );
@@ -184,6 +188,9 @@ function OffersPageContent() {
     () => (packsRes.data?.packs ?? []).filter((p) => p.kind === "residanat" && p.accessMode !== "hidden"),
     [packsRes.data]
   );
+  const annalesAreFree = annalesPacks.length > 0 && annalesPacks.every((p) => p.accessMode === "free");
+  const externatAreFree = externatPacks.length > 0 && externatPacks.every((p) => p.accessMode === "free");
+  const residanatAreFree = residanatPacks.length > 0 && residanatPacks.every((p) => p.accessMode === "free");
 
   const settings = packsRes.data?.pricingSettings ?? ordersRes.data?.pricingSettings;
   const freePlan = plans.data?.plans.find((plan) => plan.name === "free");
@@ -206,10 +213,22 @@ function OffersPageContent() {
   ];
 
   const pastOrders = useMemo(() => ordersRes.data?.orders ?? [], [ordersRes.data]);
-  const pendingOrdersCount = useMemo(
-    () => pastOrders.filter((o) => o.status === "pending").length,
+  const pendingOrders = useMemo(
+    () => pastOrders.filter((o) => o.status === "pending"),
     [pastOrders]
   );
+  const pendingOrdersCount = pendingOrders.length;
+
+  function jumpToMyOrders() {
+    if (tab !== "mine") {
+      setTab("mine");
+      window.setTimeout(() => {
+        document.getElementById("offers-my-orders")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
+    } else {
+      document.getElementById("offers-my-orders")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
 
   function copyReferralCode() {
     const code = ordersRes.data?.referralCode;
@@ -232,7 +251,51 @@ function OffersPageContent() {
   const catalogLoading = packsRes.isLoading && !packsRes.data;
 
   const content = (
-    <div className="mt-section-gap flex flex-col gap-section-gap" data-offers>
+    <div className="mt-section-gap flex flex-col gap-section-gap overflow-x-clip" data-offers>
+      {/* Top Pending-Order Status Banner (high-contrast, visible immediately on /offres) */}
+      {isAuthed && !isStaff && pendingOrders.length > 0 ? (
+        <div role="status">
+          <Card
+            data-pending-orders-banner
+            className="flex flex-col gap-3 border-warning/60 bg-warning/10 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center rounded-pill border border-warning/50 bg-warning/20 px-2.5 py-0.5 text-caption font-bold text-warning">
+                  {t("sub.statusPending")}
+                </span>
+                <code className="rounded bg-surface-1 px-2 py-0.5 font-mono text-caption font-bold text-text-primary">
+                  {pendingOrders[0].orderRef}
+                </code>
+              </div>
+              <p className="mt-1.5 font-display text-body font-bold text-text-primary">
+                {pendingOrders.length === 1
+                  ? t("offers.pendingBannerTitleOne")
+                  : t("offers.pendingBannerTitleMany", { count: pendingOrders.length })}
+              </p>
+              <p className="mt-0.5 text-meta text-text-secondary">
+                {t("offers.pendingBannerMeta", {
+                  ref: pendingOrders[0].orderRef,
+                  pack: pendingOrders[0].facultyName
+                    ? `${pendingOrders[0].packSlug} · ${pendingOrders[0].facultyName}`
+                    : pendingOrders[0].packSlug,
+                })}
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-pending-orders-cta
+              onClick={jumpToMyOrders}
+              className="w-full shrink-0 sm:w-auto"
+            >
+              {t("offers.pendingBannerCta")} →
+            </Button>
+          </Card>
+        </div>
+      ) : null}
+
       {/* 2-Tab Switcher for logged-in students */}
       {isAuthed ? (
         <div role="tablist" aria-label={t("nav.offers")} className="flex flex-wrap gap-2">
@@ -492,15 +555,24 @@ function OffersPageContent() {
                     </div>
                   ) : null}
 
-                  {/* Pack Cards — Annales Officielles */}
-                  {freePacks.length > 0 ? (
+                  {/* Pack Cards — Annales Officielles (free badge/copy shown dynamically from effective accessMode) */}
+                  {annalesPacks.length > 0 ? (
                     <section aria-labelledby="offers-annales-heading">
-                      <h2 id="offers-annales-heading" className="font-display text-h3 font-bold text-text-primary">
-                        {t("packs.freeSection")}
-                      </h2>
-                      <p className="mt-1 text-meta text-text-secondary">{t("packs.freeSectionSub")}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 id="offers-annales-heading" className="font-display text-h3 font-bold text-text-primary">
+                          {t("packs.annalesSection")}
+                        </h2>
+                        {annalesAreFree ? (
+                          <span className="rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success">
+                            {t("packs.freeBadge")}
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 text-meta text-text-secondary">
+                        {annalesAreFree ? t("packs.freeSectionSub") : t("packs.annalesSectionSub")}
+                      </p>
                       <div className="mt-4 grid grid-cols-1 gap-card-gap md:grid-cols-2">
-                        {freePacks.map((pack) => (
+                        {annalesPacks.map((pack) => (
                           <PackCard
                             key={pack.packKey}
                             pack={pack}
@@ -515,9 +587,16 @@ function OffersPageContent() {
                   {/* Pack Cards — Externat */}
                   {externatPacks.length > 0 ? (
                     <section aria-labelledby="offers-externat-heading">
-                      <h2 id="offers-externat-heading" className="font-display text-h3 font-bold text-text-primary">
-                        {t("packs.externatSection")}
-                      </h2>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 id="offers-externat-heading" className="font-display text-h3 font-bold text-text-primary">
+                          {t("packs.externatSection")}
+                        </h2>
+                        {externatAreFree ? (
+                          <span className="rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success">
+                            {t("packs.freeBadge")}
+                          </span>
+                        ) : null}
+                      </div>
                       <p className="mt-1 text-meta text-text-secondary">{t("packs.externatSectionSub")}</p>
                       <div className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
                         {externatPacks.map((pack) => {
@@ -547,9 +626,16 @@ function OffersPageContent() {
                   {/* Pack Cards — Résidanat */}
                   {residanatPacks.length > 0 ? (
                     <section aria-labelledby="offers-residanat-heading">
-                      <h2 id="offers-residanat-heading" className="font-display text-h3 font-bold text-text-primary">
-                        {t("packs.residanatSection")}
-                      </h2>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 id="offers-residanat-heading" className="font-display text-h3 font-bold text-text-primary">
+                          {t("packs.residanatSection")}
+                        </h2>
+                        {residanatAreFree ? (
+                          <span className="rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success">
+                            {t("packs.freeBadge")}
+                          </span>
+                        ) : null}
+                      </div>
                       <p className="mt-1 text-meta text-text-secondary">{t("packs.residanatSectionSub")}</p>
                       <div className="mt-4 grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
                         {residanatPacks.map((pack) => {
@@ -562,16 +648,14 @@ function OffersPageContent() {
                             ) ||
                             (ownedPackAccesses.length === 0 &&
                               ((pack.facultyId !== null && pack.facultyId === userFacultyId) ||
-                                (pack.packKey === "residanat-national" && userYearLabel === "Résidanat")));
+                                (userFacultySlug !== null && pack.packKey === `residanat-${userFacultySlug}`)));
                           return (
                             <PackCard
                               key={pack.packKey}
                               pack={pack}
                               selectedFacultySlug={activeFacultyObj?.slug ?? null}
                               isUserMatch={isMatch}
-                              matchBadgeLabel={
-                                pack.facultyId !== null ? t("packs.myFacultyBadge") : t("packs.myYearBadge")
-                              }
+                              matchBadgeLabel={t("packs.myFacultyBadge")}
                               showProgress={isAuthed}
                             />
                           );

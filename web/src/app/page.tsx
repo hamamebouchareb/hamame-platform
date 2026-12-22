@@ -25,6 +25,7 @@ interface PublicStats {
   totalQuestions: number;
   externatQuestions: number;
   residanatQuestions: number;
+  annalesQuestions?: number;
   explainedPercent: number;
   totalModules: number;
   totalFaculties: number;
@@ -35,6 +36,7 @@ const FALLBACK_STATS: PublicStats = {
   totalQuestions: 113000,
   externatQuestions: 86000,
   residanatQuestions: 26000,
+  annalesQuestions: 26000,
   explainedPercent: 99,
   totalModules: 89,
   totalFaculties: 10,
@@ -64,9 +66,9 @@ const FALLBACK_STATS: PublicStats = {
       durationDays: 30,
     },
     {
-      id: "residanat-national",
-      slug: "residanat-national",
-      title: "Résidanat National",
+      id: "residanat-fac-alger",
+      slug: "residanat-fac-alger",
+      title: "Résidanat — Alger",
       accessMode: "premium",
       priceDzd: 700,
       durationDays: 30,
@@ -124,7 +126,6 @@ const ALGERIAN_FACULTIES: readonly string[] = [
   "Batna",
   "Sidi Bel Abbès",
   "Tizi Ouzou",
-  "Résidanat National",
 ];
 
 /** Thin stroke icons, inline so the landing page adds no icon dependency. */
@@ -204,6 +205,12 @@ export default function Home() {
           totalQuestions: data.totalQuestions,
           externatQuestions: data.externatQuestions > 0 ? data.externatQuestions : FALLBACK_STATS.externatQuestions,
           residanatQuestions: data.residanatQuestions > 0 ? data.residanatQuestions : FALLBACK_STATS.residanatQuestions,
+          annalesQuestions:
+            typeof data.annalesQuestions === "number" && data.annalesQuestions > 0
+              ? data.annalesQuestions
+              : data.residanatQuestions > 0
+                ? data.residanatQuestions
+                : FALLBACK_STATS.annalesQuestions,
           explainedPercent: data.explainedPercent > 0 ? data.explainedPercent : FALLBACK_STATS.explainedPercent,
           totalModules: data.totalModules > 0 ? data.totalModules : FALLBACK_STATS.totalModules,
           totalFaculties: data.totalFaculties > 0 ? data.totalFaculties : FALLBACK_STATS.totalFaculties,
@@ -227,9 +234,10 @@ export default function Home() {
   const externatDisplay = isLiveStats
     ? fmt.format(stats.externatQuestions)
     : `${fmt.format(FALLBACK_STATS.externatQuestions)}+`;
+  const residanatAnnalesCount = stats.annalesQuestions ?? stats.residanatQuestions;
   const residanatDisplay = isLiveStats
-    ? fmt.format(stats.residanatQuestions)
-    : `${fmt.format(FALLBACK_STATS.residanatQuestions)}+`;
+    ? fmt.format(residanatAnnalesCount)
+    : `${fmt.format(FALLBACK_STATS.annalesQuestions ?? FALLBACK_STATS.residanatQuestions)}+`;
   const explainedDisplay =
     lang === "fr" ? `${stats.explainedPercent} %` : `${stats.explainedPercent}%`;
 
@@ -506,7 +514,7 @@ export default function Home() {
                     {t("landing.externatBadge")}
                   </span>
                   <span className="rounded-pill bg-surface-2 px-3 py-1 text-caption font-semibold tabular-nums text-text-primary">
-                    {t("landing.qcmCountBadge", { count: externatDisplay })}
+                    {t("landing.externatQcmBadge", { count: externatDisplay })}
                   </span>
                 </div>
                 <h3 className="mt-3 font-display text-h3 font-bold text-text-primary">
@@ -548,7 +556,7 @@ export default function Home() {
                     {t("landing.residanatBadge")}
                   </span>
                   <span className="rounded-pill bg-surface-2 px-3 py-1 text-caption font-semibold tabular-nums text-text-primary">
-                    {t("landing.qcmCountBadge", { count: residanatDisplay })}
+                    {t("landing.residanatQcmBadge", { count: residanatDisplay })}
                   </span>
                 </div>
                 <h3 className="mt-3 font-display text-h3 font-bold text-text-primary">
@@ -597,12 +605,7 @@ export default function Home() {
               {ALGERIAN_FACULTIES.map((fac) => (
                 <li
                   key={fac}
-                  className={cx(
-                    "rounded-pill border px-3.5 py-1.5 text-caption font-semibold",
-                    fac === "Résidanat National"
-                      ? "border-accent-secondary/40 bg-accent-secondary/15 text-accent-soft"
-                      : "border-border bg-surface-2 text-text-primary"
-                  )}
+                  className="rounded-pill border border-border bg-surface-2 px-3.5 py-1.5 text-caption font-semibold text-text-primary"
                 >
                   {fac}
                 </li>

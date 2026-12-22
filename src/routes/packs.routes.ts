@@ -306,9 +306,9 @@ async function loadPacksCatalogBase(
   const selectedSittingFac = selectedFac ? SLUG_TO_SITTING_FACULTY[selectedFac.slug] ?? facultyShortName(selectedFac.name) : null;
 
   // Single-pass query: computes faculty counts (for switcher), per-year Externat (global or faculty-scoped),
-  // Résidanat (global + per-faculty), and Free Annales Officielles (Résidanat concours papers with exam_year IS NOT NULL).
+  // per-faculty Résidanat, and Free Annales Officielles (Résidanat concours papers with exam_year IS NOT NULL).
   const extSittingWhere = selectedSittingFac
-    ? Prisma.sql`(q.sitting_label = ${selectedSittingFac} OR q.sitting_label LIKE ${`${selectedSittingFac} %`})`
+    ? Prisma.sql`(q.sitting_label = ${selectedSittingFac} OR q.sitting_label LIKE ${`${selectedSittingFac} %`} OR ${selectedSittingFac} = ANY(q.pack_faculties))`
     : Prisma.sql`TRUE`;
 
   const annalesFacultyWhere = selectedFac
@@ -350,6 +350,7 @@ async function loadPacksCatalogBase(
         q.type,
         q.source,
         q.sitting_label,
+        q.pack_faculties,
         q.category,
         q.exam_year
       FROM questions q
@@ -381,25 +382,6 @@ async function loadPacksCatalogBase(
     UNION ALL
 
     SELECT
-      'residanat_all'::text AS bucket,
-      NULL::text AS k1,
-      NULL::text AS k2,
-      NULL::text AS k3,
-      COUNT(*)::int AS total,
-      COUNT(*) FILTER (WHERE type = 'QCS')::int AS qcs,
-      COUNT(*) FILTER (WHERE type = 'QCM')::int AS qcm,
-      COUNT(*) FILTER (WHERE type = 'QROC')::int AS qroc,
-      COUNT(DISTINCT NULLIF(btrim(category), ''))::int AS module_count,
-      COALESCE(MIN(exam_year) FILTER (WHERE year_label = 'Résidanat'), MIN(exam_year))::int AS min_exam_year,
-      COALESCE(MAX(exam_year) FILTER (WHERE year_label = 'Résidanat'), MAX(exam_year))::int AS max_exam_year,
-      COUNT(DISTINCT exam_year) FILTER (WHERE year_label = 'Résidanat')::int AS exam_year_count
-    FROM base
-    WHERE year_label = 'Résidanat'
-       OR (year_label <> 'Résidanat' AND COALESCE(btrim(category), '') <> ALL(${excludedCategories}::text[]))
-
-    UNION ALL
-
-    SELECT
       'residanat_fac'::text AS bucket,
       fac.faculty_id AS k1,
       fac.faculty_slug AS k2,
@@ -423,7 +405,7 @@ async function loadPacksCatalogBase(
       OR (
         b.year_label <> 'Résidanat'
         AND COALESCE(btrim(b.category), '') <> ALL(${excludedCategories}::text[])
-        AND (b.sitting_label = fac.sitting_fac OR b.sitting_label LIKE fac.sitting_fac || ' %')
+        AND (b.sitting_label = fac.sitting_fac OR b.sitting_label LIKE fac.sitting_fac || ' %' OR fac.sitting_fac = ANY(b.pack_faculties))
       )
     )
     GROUP BY fac.faculty_id, fac.faculty_slug, fac.faculty_name
@@ -486,7 +468,6 @@ async function loadPacksCatalogBase(
   `);
 
   const extByYear = new Map<string, (typeof rows)[number]>();
-  let resAllRow: (typeof rows)[number] | null = null;
   const resFacRows: (typeof rows)[number][] = [];
   let annalesRow: (typeof rows)[number] | null = null;
   const extCountBySlug = new Map<string, number>();
@@ -496,9 +477,6 @@ async function loadPacksCatalogBase(
     switch (r.bucket) {
       case "externat_year":
         if (r.k1) extByYear.set(r.k1, r);
-        break;
-      case "residanat_all":
-        resAllRow = r;
         break;
       case "residanat_fac":
         if (r.k2 && r.total > 0) {
@@ -583,30 +561,10 @@ async function loadPacksCatalogBase(
     });
   }
 
-  // 3. Résidanat packs (if a faculty is selected, show that faculty's Résidanat pack; else National + all 10)
+  // 3. Résidanat packs — strictly per faculty/wilaya (if a faculty is selected, show that faculty's pack; else all faculties)
   resFacRows.sort((a, b) => b.total - a.total || (a.k3 ?? "").localeCompare(b.k3 ?? ""));
 
   if (!selectedFac) {
-    if (resAllRow && resAllRow.total > 0) {
-      packs.push({
-        packKey: "residanat-national",
-        kind: "residanat",
-        isFree: false,
-        yearLabel: "Résidanat",
-        yearNumber: null,
-        facultyId: null,
-        facultySlug: null,
-        facultyName: null,
-        shortFacultyName: null,
-        sittingFaculty: null,
-        totalQuestions: resAllRow.total,
-        byType: { QCS: resAllRow.qcs, QCM: resAllRow.qcm, QROC: resAllRow.qroc },
-        moduleCount: resAllRow.module_count,
-        minExamYear: resAllRow.min_exam_year,
-        maxExamYear: resAllRow.max_exam_year,
-        examYearCount: resAllRow.exam_year_count,
-      });
-    }
     for (const rf of resFacRows) {
       packs.push({
         packKey: `residanat-${rf.k2}`,
@@ -697,7 +655,7 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
         ? catalog.faculties.find((f) => f.slug === catalog.selectedFaculty) ?? null
         : null;
       const extSittingWhere = selectedOpt
-        ? Prisma.sql`(q.sitting_label = ${selectedOpt.sittingFaculty} OR q.sitting_label LIKE ${`${selectedOpt.sittingFaculty} %`})`
+        ? Prisma.sql`(q.sitting_label = ${selectedOpt.sittingFaculty} OR q.sitting_label LIKE ${`${selectedOpt.sittingFaculty} %`} OR ${selectedOpt.sittingFaculty} = ANY(q.pack_faculties))`
         : Prisma.sql`TRUE`;
       const annalesFacultyWhere = selectedOpt
         ? Prisma.sql`q.faculty_id = ${selectedOpt.facultyId}::uuid`
@@ -735,6 +693,7 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
             q.category,
             q.exam_year,
             q.sitting_label,
+            q.pack_faculties,
             l.is_correct
           FROM latest l
           INNER JOIN questions q ON q.id = l.question_id
@@ -759,18 +718,6 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
         UNION ALL
 
         SELECT
-          'residanat_all'::text AS bucket,
-          NULL::text AS k1,
-          COUNT(*)::int AS resolved,
-          COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS NOT NULL)::int AS gradable,
-          COUNT(*) FILTER (WHERE type IN ('QCS', 'QCM') AND is_correct IS TRUE)::int AS correct
-        FROM joined
-        WHERE year_label = 'Résidanat'
-           OR (year_label <> 'Résidanat' AND COALESCE(btrim(category), '') <> ALL(${excludedCategories}::text[]))
-
-        UNION ALL
-
-        SELECT
           'residanat_fac'::text AS bucket,
           fac.faculty_slug AS k1,
           COUNT(*)::int AS resolved,
@@ -785,7 +732,7 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
           OR (
             j.year_label <> 'Résidanat'
             AND COALESCE(btrim(j.category), '') <> ALL(${excludedCategories}::text[])
-            AND (j.sitting_label = fac.sitting_fac OR j.sitting_label LIKE fac.sitting_fac || ' %')
+            AND (j.sitting_label = fac.sitting_fac OR j.sitting_label LIKE fac.sitting_fac || ' %' OR fac.sitting_fac = ANY(j.pack_faculties))
           )
         )
         GROUP BY fac.faculty_slug
@@ -806,8 +753,6 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
         if (r.bucket === "externat_year" && r.k1) {
           const ext = EXTERNAT_PACKS.find((p) => p.yearLabel === r.k1);
           if (ext) progressByKey.set(ext.packKey, { resolved: r.resolved, gradable: r.gradable, correct: r.correct });
-        } else if (r.bucket === "residanat_all") {
-          progressByKey.set("residanat-national", { resolved: r.resolved, gradable: r.gradable, correct: r.correct });
         } else if (r.bucket === "residanat_fac" && r.k1) {
           progressByKey.set(`residanat-${r.k1}`, { resolved: r.resolved, gradable: r.gradable, correct: r.correct });
         } else if (r.bucket === "annales_free") {
@@ -839,10 +784,6 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
           } else if (base.kind === "externat" && !selectedFacObj) {
             groupSummary = summarizeParentGroupModes(
               activeFacSlugs.map((slug) => resolvePackConfig(configsMap, base.packKey, slug).accessMode)
-            );
-          } else if (base.packKey === "residanat-national") {
-            groupSummary = summarizeParentGroupModes(
-              activeFacSlugs.map((slug) => resolveResidanatFacultyConfig(configsMap, slug).accessMode)
             );
           }
         }
@@ -1139,11 +1080,12 @@ export function invalidatePacksCaches(): void {
 function buildSittingFacSql(sittingFaculties: string[] | undefined, colPrefix = ""): Prisma.Sql | null {
   if (!sittingFaculties || sittingFaculties.length === 0) return null;
   const col = colPrefix ? Prisma.raw(`${colPrefix}sitting_label`) : Prisma.raw("sitting_label");
+  const packFacCol = colPrefix ? Prisma.raw(`${colPrefix}pack_faculties`) : Prisma.raw("pack_faculties");
   return Prisma.sql`(${Prisma.join(
     sittingFaculties.map((fac) =>
       fac === UNSPECIFIED_SITTING_FACULTY
         ? Prisma.sql`(${col} IS NULL OR btrim(${col}) = '' OR ${col} = 'Externat' OR ${col} LIKE 'Externat %' OR ${col} = 'Résidanat' OR ${col} LIKE 'Résidanat %')`
-        : Prisma.sql`(${col} = ${fac} OR ${col} LIKE ${`${fac} %`})`
+        : Prisma.sql`(${col} = ${fac} OR ${col} LIKE ${`${fac} %`} OR ${fac} = ANY(${packFacCol}))`
     ),
     " OR "
   )})`;
@@ -1261,6 +1203,7 @@ async function loadPackDetailBase(
         q.type,
         q.exam_year,
         q.sitting_label,
+        q.pack_faculties,
         q.period,
         q.category,
         q.subcategory
@@ -1853,6 +1796,13 @@ async function quotePack(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
     const packKey = String(req.params.packKey ?? "");
+    if (packKey === "residanat-national") {
+      throw new ApiError(
+        400,
+        "RESIDANAT_FACULTY_REQUIRED",
+        "Le pack Résidanat National n'est pas disponible. Veuillez choisir le pack Résidanat de votre faculté."
+      );
+    }
     const scope = await resolvePackScope(packKey);
     const body = req.body as z.infer<typeof packQuoteBodySchema>;
 
@@ -1862,7 +1812,7 @@ async function quotePack(req: Request, res: Response, next: NextFunction) {
         ? body.facultySlug
         : null;
     const effectivePackKey =
-      scope.packKey === "residanat-national" && validBodyFac
+      scope.kind === "residanat" && validBodyFac
         ? `residanat-${validBodyFac}`
         : scope.packKey === "annales-national" && validBodyFac
           ? `annales-${validBodyFac}`
@@ -1900,6 +1850,13 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
   try {
     const userId = req.auth!.userId;
     const packKey = String(req.params.packKey ?? "");
+    if (packKey === "residanat-national") {
+      throw new ApiError(
+        400,
+        "RESIDANAT_FACULTY_REQUIRED",
+        "Le pack Résidanat National n'est pas disponible. Veuillez choisir le pack Résidanat de votre faculté."
+      );
+    }
     const scope = await resolvePackScope(packKey);
     const body = req.body as z.infer<typeof createPackOrderBodySchema>;
 
@@ -1909,12 +1866,13 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
         ? body.facultySlug
         : null;
     const effectivePackKey =
-      scope.packKey === "residanat-national" && validBodyFac
+      scope.kind === "residanat" && validBodyFac
         ? `residanat-${validBodyFac}`
         : scope.packKey === "annales-national" && validBodyFac
           ? `annales-${validBodyFac}`
           : scope.packKey;
-    const facSlugForCfg = scope.kind === "externat" ? validBodyFac : scope.facultySlug;
+    const facSlugForCfg =
+      scope.kind === "externat" ? validBodyFac : validBodyFac ?? scope.facultySlug;
     const cfg = resolvePackConfig(configsMap, effectivePackKey, scope.kind === "externat" ? validBodyFac : null);
 
     if (cfg.accessMode === "free") {
@@ -2180,7 +2138,7 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
         data: {
           orderRef,
           userId,
-          packSlug: scope.packKey,
+          packSlug: effectivePackKey,
           facultyId: target.facultyId,
           yearId: target.yearId,
           duration: quote.duration,
@@ -2226,12 +2184,13 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
           checkoutUrl: checkout.checkout_url ?? null,
         });
       } catch (err) {
+        console.error("[packs] chargily checkout error:", err instanceof Error ? err.message : err);
         await prisma.packOrder.update({ where: { id: order.id }, data: { status: "rejected", decisionNote: "Provider error" } });
         throw new ApiError(502, "PAYMENT_PROVIDER_ERROR", "Le prestataire de paiement est temporairement indisponible.");
       }
     }
 
-    // BaridiMob / CCP manual transfer with optional/uploaded receipt
+    // BaridiMob / CCP manual transfer with mandatory receipt when storage is configured
     const transferMethods = getPackPaymentMethods();
     if (
       (body.paymentMethod === "baridimob" && !transferMethods.baridimob.isConfigured) ||
@@ -2243,12 +2202,37 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
         "Ce moyen de virement n'est pas encore configuré. Merci d'utiliser un autre moyen de paiement."
       );
     }
+    const receiptStorageReady = isReceiptStorageConfigured();
+    if (!body.receiptBase64 && receiptStorageReady) {
+      throw new ApiError(
+        400,
+        "RECEIPT_REQUIRED",
+        "Veuillez joindre une photo ou capture d'écran de votre reçu de paiement."
+      );
+    }
+    const existingPendingOrder = await prisma.packOrder.findFirst({
+      where: {
+        userId,
+        packSlug: effectivePackKey,
+        ...(target.facultyId ? { facultyId: target.facultyId } : {}),
+        status: "pending",
+        paymentMethod: { in: ["baridimob", "ccp"] },
+      },
+      select: { id: true },
+    });
+    if (existingPendingOrder) {
+      throw new ApiError(
+        409,
+        "PENDING_ORDER_EXISTS",
+        "Vous avez déjà une commande en attente de validation pour ce pack."
+      );
+    }
     let receiptUrl: string | null = null;
     let receiptMime: string | null = null;
     if (body.receiptBase64) {
       // Never accept a receipt we cannot persist: a placeholder URL without the
       // image bytes would leave admins with an unverifiable order.
-      if (!isReceiptStorageConfigured()) {
+      if (!receiptStorageReady) {
         throw new ApiError(503, "RECEIPT_STORAGE_NOT_CONFIGURED", "Le stockage des reçus n'est pas configuré.");
       }
       const base64 = body.receiptBase64.replace(/^data:[^;]+;base64,/, "");
@@ -2296,8 +2280,7 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
           where: {
             userId,
             packSlug: effectivePackKey,
-            facultyId: target.facultyId,
-            yearId: target.yearId,
+            ...(target.facultyId ? { facultyId: target.facultyId } : {}),
             status: "pending",
             paymentMethod: { in: ["baridimob", "ccp"] },
           },
@@ -2306,8 +2289,8 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
         if (duplicatePending) {
           throw new ApiError(
             409,
-            "DUPLICATE_PENDING_ORDER",
-            "Vous avez déjà une commande en attente pour ce pack."
+            "PENDING_ORDER_EXISTS",
+            "Vous avez déjà une commande en attente de validation pour ce pack."
           );
         }
 
@@ -2382,6 +2365,45 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
       { maxWait: 10000, timeout: 20000 }
     );
 
+    // Notify active admins sequentially (no Promise.all around Prisma) about the new manual order.
+    try {
+      const buyer = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { fullName: true, email: true },
+      });
+      const activeAdmins = await prisma.user.findMany({
+        where: {
+          status: "active",
+          userRoles: {
+            some: {
+              role: { name: { in: ["admin", "super_admin"] } },
+            },
+          },
+        },
+        select: { id: true },
+      });
+      const studentLabel = buyer?.fullName
+        ? buyer.email
+          ? `${buyer.fullName} (${buyer.email})`
+          : buyer.fullName
+        : buyer?.email ?? userId;
+      const methodLabel = body.paymentMethod === "baridimob" ? "BaridiMob" : "CCP";
+      const packLabel = target.facultyName
+        ? `${effectivePackKey} (${target.facultyName})`
+        : effectivePackKey;
+      const notifBody = `${studentLabel} · ${packLabel} · ${order.finalPriceDzd} DA · ${methodLabel} · Réf ${order.orderRef}`;
+      for (const admin of activeAdmins) {
+        await createNotificationBestEffort({
+          userId: admin.id,
+          category: "prix",
+          title: "Nouvelle commande à vérifier",
+          body: notifBody,
+        });
+      }
+    } catch {
+      // Best-effort admin notification must never block order confirmation.
+    }
+
     res.status(201).json({
       order: {
         ...order,
@@ -2401,4 +2423,5 @@ router.post("/:packKey/quote", requireAuth, validateBody(packQuoteBodySchema), q
 router.post("/:packKey/orders", requireAuth, limitWalletActions, validateBody(createPackOrderBodySchema), createPackOrder);
 router.get("/:packKey", optionalAuth, validateQuery(packDetailQuerySchema), getPackDetail);
 
+export { createPackOrder, quotePack };
 export default router;

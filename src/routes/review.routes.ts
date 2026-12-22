@@ -23,29 +23,51 @@ function truncate(text: string): string {
   return text.length > SNIPPET_MAX_LENGTH ? `${text.slice(0, SNIPPET_MAX_LENGTH)}…` : text;
 }
 
-// bodyRichtext shapes vary by content ("{ text }" for questions, "{ blocks: [...] }" for
-// lessons per prisma/seed.ts) — this is just a triage snippet, not a rich-text renderer
-// (same scope decision as notes.routes.ts's extractQuestionLabel), so it degrades to an
-// empty string rather than trying to fully interpret unknown shapes.
-function extractSnippet(bodyRichtext: unknown): string {
-  if (bodyRichtext && typeof bodyRichtext === "object") {
-    const text = (bodyRichtext as { text?: unknown }).text;
-    if (typeof text === "string" && text.trim().length > 0) {
-      return truncate(text);
+// bodyRichtext / explanationRichtext shapes vary by content ("{ text }" for questions,
+// "{ blocks: [...] }" for lessons per prisma/seed.ts, or plain string).
+function extractFullText(richtext: unknown): string {
+  if (typeof richtext === "string") {
+    return richtext.trim();
+  }
+  if (richtext && typeof richtext === "object") {
+    const obj = richtext as { text?: unknown; markdown?: unknown; html?: unknown; blocks?: unknown };
+    if (typeof obj.text === "string" && obj.text.trim().length > 0) {
+      return obj.text.trim();
     }
-
-    const blocks = (bodyRichtext as { blocks?: unknown }).blocks;
-    if (Array.isArray(blocks)) {
-      for (const block of blocks) {
+    if (typeof obj.markdown === "string" && obj.markdown.trim().length > 0) {
+      return obj.markdown.trim();
+    }
+    if (typeof obj.html === "string" && obj.html.trim().length > 0) {
+      return obj.html.trim();
+    }
+    if (Array.isArray(obj.blocks)) {
+      const parts: string[] = [];
+      for (const block of obj.blocks) {
         const blockText = (block as { text?: unknown } | null)?.text;
         if (typeof blockText === "string" && blockText.trim().length > 0) {
-          return truncate(blockText);
+          parts.push(blockText.trim());
         }
+      }
+      if (parts.length > 0) {
+        return parts.join("\n\n");
       }
     }
   }
   return "";
 }
+
+function extractSnippet(bodyRichtext: unknown): string {
+  const full = extractFullText(bodyRichtext);
+  return full ? truncate(full) : "";
+}
+
+type ReviewQuestionOption = {
+  id: string;
+  label: string;
+  text: string;
+  isCorrect: boolean;
+  orderIndex: number;
+};
 
 type QueueItem =
   | {
@@ -63,6 +85,9 @@ type QueueItem =
       id: string;
       type: string;
       snippet: string;
+      bodyText: string;
+      options: ReviewQuestionOption[];
+      explanationText: string | null;
       authorFullName: string | null;
       createdAt: Date;
       submittedAt: Date | null;
@@ -163,17 +188,42 @@ async function getReviewQueue(req: Request, res: Response, next: NextFunction) {
           id: true,
           type: true,
           bodyRichtext: true,
+          explanationRichtext: true,
           createdAt: true,
           submittedAt: true,
           author: { select: { fullName: true } },
+          options: {
+            orderBy: { orderIndex: "asc" },
+            select: {
+              id: true,
+              bodyText: true,
+              isCorrect: true,
+              orderIndex: true,
+            },
+          },
         },
       });
       for (const question of pendingQuestions) {
+        const bodyText = extractFullText(question.bodyRichtext);
+        const explanationRaw = extractFullText(question.explanationRichtext);
         items.push({
           contentType: "question",
           id: question.id,
           type: question.type,
-          snippet: extractSnippet(question.bodyRichtext),
+          snippet: bodyText ? truncate(bodyText) : "",
+          bodyText,
+          options: question.options.map((opt, idx) => {
+            const letterCode =
+              opt.orderIndex >= 0 && opt.orderIndex < 26 ? 65 + opt.orderIndex : 65 + idx;
+            return {
+              id: opt.id,
+              label: String.fromCharCode(letterCode),
+              text: opt.bodyText,
+              isCorrect: opt.isCorrect,
+              orderIndex: opt.orderIndex,
+            };
+          }),
+          explanationText: explanationRaw || null,
           authorFullName: question.author?.fullName ?? null,
           createdAt: question.createdAt,
           submittedAt: question.submittedAt,

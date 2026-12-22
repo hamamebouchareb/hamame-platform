@@ -35,6 +35,10 @@ interface PackDetailWithCheckoutResponse {
   paymentMethods?: PackPaymentMethods;
 }
 
+interface MyOrdersResponse {
+  orders: PackOrderSummary[];
+}
+
 type CheckoutStep = 1 | 2 | 3;
 type PaymentTab = "transfer" | "online" | "code";
 type TransferChannel = "baridimob" | "ccp";
@@ -86,10 +90,13 @@ export default function PackCheckoutClient({
   const entitlementsRes = useApiResource<Entitlements>(
     canFetch ? "/subscriptions/me/entitlements" : null
   );
+  const myOrdersRes = useApiResource<MyOrdersResponse>(
+    canFetch ? "/packs/orders/me" : null
+  );
 
   const [step, setStep] = useState<CheckoutStep>(1);
   const [selectedFacultySlug, setSelectedFacultySlug] = useState<string>(initialFacultySlug ?? "");
-  const [duration, setDuration] = useState<PackDuration>("1y");
+  const [duration, setDuration] = useState<PackDuration>("1m");
 
   // Promo / Referral state
   const [promoInput, setPromoInput] = useState("");
@@ -147,18 +154,22 @@ export default function PackCheckoutClient({
   const needsFacultySelection = Boolean(
     pack &&
       (pack.kind === "externat" ||
-        packSlug === "residanat-national" ||
+        pack.kind === "residanat" ||
         packSlug === "annales-national")
   );
 
-  // Default faculty to user's profile faculty when a faculty pick is required and not specified in URL
+  // Default faculty to pack's faculty (for Résidanat) or user's profile faculty when not specified in URL
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     if (!needsFacultySelection || selectedFacultySlug) return;
+    if (pack?.kind === "residanat" && pack.facultySlug) {
+      setSelectedFacultySlug(pack.facultySlug);
+      return;
+    }
     if (!user?.facultyId || faculties.length === 0) return;
     const match = faculties.find((f) => f.facultyId === user.facultyId);
     if (match) setSelectedFacultySlug(match.slug);
-  }, [needsFacultySelection, selectedFacultySlug, user?.facultyId, faculties]);
+  }, [needsFacultySelection, selectedFacultySlug, pack?.kind, pack?.facultySlug, user?.facultyId, faculties]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // Handle return from Chargily hosted checkout (?orderId=...)
@@ -206,6 +217,18 @@ export default function PackCheckoutClient({
     ? selectedFacultySlug || null
     : pack?.facultySlug ?? null;
 
+  const effectivePackSlug =
+    pack?.kind === "residanat" && effectiveFacultySlug
+      ? `residanat-${effectiveFacultySlug}`
+      : packSlug;
+
+  const facultyHintText =
+    pack?.kind === "residanat"
+      ? t("checkout.selectFacultyHintResidanat")
+      : pack?.kind === "annales"
+        ? t("checkout.selectFacultyHintAnnales")
+        : t("checkout.selectFacultyHint");
+
   const isPackCurrentlyFree = Boolean(
     pack && (pack.isFree || pack.accessMode === "free" || pack.access === "free")
   );
@@ -227,7 +250,7 @@ export default function PackCheckoutClient({
       setQuoteError(null);
       try {
         const res = await apiFetch<{ quote: PackQuote }>(
-          `/packs/${encodeURIComponent(packSlug)}/quote`,
+          `/packs/${encodeURIComponent(effectivePackSlug)}/quote`,
           {
             method: "POST",
             body: JSON.stringify(payload),
@@ -249,7 +272,7 @@ export default function PackCheckoutClient({
   }, [
     canFetch,
     pack,
-    packSlug,
+    effectivePackSlug,
     isPackCurrentlyFree,
     step,
     needsFacultySelection,
@@ -278,7 +301,7 @@ export default function PackCheckoutClient({
       if (grp && grp.length > 0) payload.groupMemberEmails = grp;
 
       const res = await apiFetch<{ quote: PackQuote }>(
-        `/packs/${encodeURIComponent(packSlug)}/quote`,
+        `/packs/${encodeURIComponent(effectivePackSlug)}/quote`,
         {
           method: "POST",
           body: JSON.stringify(payload),
@@ -378,7 +401,7 @@ export default function PackCheckoutClient({
   function proceedToStep2() {
     setSubmitError(null);
     if (needsFacultySelection && !effectiveFacultySlug) {
-      setQuoteError(t("checkout.selectFacultyHint"));
+      setQuoteError(facultyHintText);
       return;
     }
     if (groupEnabledUI && !validatedGroupEmails) {
@@ -397,7 +420,7 @@ export default function PackCheckoutClient({
     method: "baridimob" | "ccp" | "edahabia_cib" | "activation_code" | "promo_100"
   ) {
     if (method === "promo_100" && needsFacultySelection && !effectiveFacultySlug) {
-      setQuoteError(t("checkout.selectFacultyHint"));
+      setQuoteError(facultyHintText);
       return;
     }
     setSubmitBusy(true);
@@ -425,7 +448,7 @@ export default function PackCheckoutClient({
       }
 
       const res = await apiFetch<{ order: PackOrderSummary; checkoutUrl?: string | null }>(
-        `/packs/${encodeURIComponent(packSlug)}/orders`,
+        `/packs/${encodeURIComponent(effectivePackSlug)}/orders`,
         {
           method: "POST",
           body: JSON.stringify(payload),
@@ -456,25 +479,27 @@ export default function PackCheckoutClient({
   const displayFinalDzd = quote?.finalPriceDzd ?? selectedDurPricing?.finalDzd ?? 0;
   const displayDiscountDzd = quote?.discountDzd ?? Math.max(0, displayOriginalDzd - displayFinalDzd);
 
+  const selectedFacultyShortName = effectiveFacultySlug
+    ? faculties.find((f) => f.slug === effectiveFacultySlug)?.shortName ?? null
+    : null;
+
   const packTitle = pack
     ? pack.kind === "residanat"
-      ? pack.shortFacultyName
-        ? t("packs.residanatFaculty", { faculty: pack.shortFacultyName })
-        : t("packs.residanatNational")
-      : `${pack.yearLabel}${effectiveFacultySlug ? ` · ${faculties.find((f) => f.slug === effectiveFacultySlug)?.shortName ?? effectiveFacultySlug}` : ""}`
+      ? t("packs.residanatFaculty", {
+          faculty: selectedFacultyShortName ?? pack.shortFacultyName ?? pack.facultyName ?? "",
+        })
+      : `${pack.yearLabel}${effectiveFacultySlug ? ` · ${selectedFacultyShortName ?? effectiveFacultySlug}` : ""}`
     : packSlug;
 
   const detailHref =
     pack?.kind === "externat" && effectiveFacultySlug
       ? `/qcm/packs/${encodeURIComponent(packSlug)}?faculty=${encodeURIComponent(effectiveFacultySlug)}`
-      : `/qcm/packs/${encodeURIComponent(packSlug)}`;
+      : `/qcm/packs/${encodeURIComponent(effectivePackSlug)}`;
 
   const directStudyHref = `/qcm?pack=${encodeURIComponent(
-    packSlug === "residanat-national" && effectiveFacultySlug
-      ? `residanat-${effectiveFacultySlug}`
-      : packSlug === "annales-national" && effectiveFacultySlug
-        ? `annales-${effectiveFacultySlug}`
-        : packSlug
+    packSlug === "annales-national" && effectiveFacultySlug
+      ? `annales-${effectiveFacultySlug}`
+      : effectivePackSlug
   )}${pack?.kind === "externat" && effectiveFacultySlug ? `&faculty=${encodeURIComponent(effectiveFacultySlug)}` : ""}`;
 
   const ownedPackAccesses = useMemo(() => {
@@ -507,6 +532,22 @@ export default function PackCheckoutClient({
   const isPromo100Free = Boolean(
     quote && quote.finalPriceDzd === 0 && !quote.isFree && appliedPromoCode
   );
+  const receiptRequired = Boolean(paymentMethods?.receiptUpload);
+
+  const matchingPendingOrder = useMemo(() => {
+    const orders = myOrdersRes.data?.orders ?? [];
+    return (
+      orders.find((o) => {
+        if (o.status !== "pending") return false;
+        const slugMatches = o.packSlug === effectivePackSlug || o.packSlug === packSlug;
+        if (!slugMatches) return false;
+        if (effectiveFacultySlug && o.facultySlug && o.facultySlug !== effectiveFacultySlug) {
+          return false;
+        }
+        return true;
+      }) ?? null
+    );
+  }, [myOrdersRes.data?.orders, effectivePackSlug, packSlug, effectiveFacultySlug]);
 
   if (isPackCurrentlyFree && step !== 3) {
     return (
@@ -577,6 +618,45 @@ export default function PackCheckoutClient({
           })}
         </ol>
       </nav>
+
+      {matchingPendingOrder && step !== 3 ? (
+        <div role="status" className="mt-section-gap">
+          <Card
+            data-checkout-pending-order-banner
+            className="flex flex-col gap-3 border-warning/60 bg-warning/10 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center rounded-pill border border-warning/50 bg-warning/20 px-2.5 py-0.5 text-caption font-bold text-warning">
+                  {t("sub.statusPending")}
+                </span>
+                <code className="rounded bg-surface-1 px-2 py-0.5 font-mono text-caption font-bold text-text-primary">
+                  {matchingPendingOrder.orderRef}
+                </code>
+              </div>
+              <p className="mt-1.5 font-display text-body font-bold text-text-primary">
+                {t("checkout.pendingOrderBannerTitle")}
+              </p>
+              <p className="mt-0.5 text-meta text-text-secondary">
+                {t("checkout.pendingOrderBannerDesc", {
+                  ref: matchingPendingOrder.orderRef,
+                  pack: matchingPendingOrder.facultyName
+                    ? `${matchingPendingOrder.packSlug} · ${matchingPendingOrder.facultyName}`
+                    : matchingPendingOrder.packSlug,
+                })}
+              </p>
+            </div>
+            <ButtonLink
+              href="/offres?tab=mine#offers-my-orders"
+              size="sm"
+              variant="outline"
+              className="w-full shrink-0 sm:w-auto"
+            >
+              {t("checkout.pendingOrderBannerCta")} →
+            </ButtonLink>
+          </Card>
+        </div>
+      ) : null}
 
       {returnCheck.state === "checking" ? (
         <p
@@ -687,7 +767,7 @@ export default function PackCheckoutClient({
                     </option>
                   ))}
                 </Select>
-                <p className="mt-1 text-caption text-text-tertiary">{t("checkout.selectFacultyHint")}</p>
+                <p className="mt-1 text-caption text-text-tertiary">{facultyHintText}</p>
               </div>
             ) : null}
 
@@ -1175,9 +1255,16 @@ export default function PackCheckoutClient({
 
               {/* Receipt Screenshot Upload */}
               <Card className="flex flex-col gap-3">
-                <label htmlFor="checkout-receipt-file" className="text-meta font-semibold text-text-primary">
-                  {t("checkout.receiptUploadLabel")}
-                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label htmlFor="checkout-receipt-file" className="text-meta font-semibold text-text-primary">
+                    {t("checkout.receiptUploadLabel")}
+                  </label>
+                  {receiptRequired ? (
+                    <span className="rounded-pill border border-warning/50 bg-warning/15 px-2 py-0.5 text-caption font-semibold text-warning">
+                      {t("checkout.receiptRequiredBadge")}
+                    </span>
+                  ) : null}
+                </div>
                 {paymentMethods && !paymentMethods.receiptUpload ? (
                   // Server has no receipt storage configured (POST would 503) —
                   // same gate as /wallet. The order can still be placed without a
@@ -1192,8 +1279,9 @@ export default function PackCheckoutClient({
                       data-receipt-input
                       type="file"
                       accept="image/jpeg,image/png,image/webp"
+                      required={receiptRequired}
                       onChange={(e) => void handleReceiptChange(e.target.files?.[0] ?? null)}
-                      className="text-meta text-text-secondary file:mr-3 file:rounded-pill file:border-0 file:bg-surface-2 file:px-4 file:py-2 file:text-meta file:font-semibold file:text-text-primary hover:file:bg-surface-3"
+                      className="text-base text-text-secondary file:mr-3 file:rounded-pill file:border-0 file:bg-surface-2 file:px-4 file:py-2 file:text-meta file:font-semibold file:text-text-primary hover:file:bg-surface-3 sm:text-meta"
                     />
                     {receiptName && receiptBase64 ? (
                       <div
@@ -1225,6 +1313,10 @@ export default function PackCheckoutClient({
                           {t("checkout.removeReceipt")}
                         </Button>
                       </div>
+                    ) : receiptRequired ? (
+                      <p data-receipt-required-hint className="text-caption font-medium text-warning">
+                        {t("checkout.receiptRequiredHint")}
+                      </p>
                     ) : (
                       <p className="text-caption text-text-tertiary">{t("checkout.receiptOptionalHint")}</p>
                     )}
@@ -1235,7 +1327,7 @@ export default function PackCheckoutClient({
                     type="button"
                     size="lg"
                     data-confirm-transfer-btn
-                    disabled={submitBusy || !activeTransferChannel}
+                    disabled={submitBusy || !activeTransferChannel || (receiptRequired && !receiptBase64)}
                     onClick={() => {
                       if (activeTransferChannel) void submitOrder(activeTransferChannel);
                     }}

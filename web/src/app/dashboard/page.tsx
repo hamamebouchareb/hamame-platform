@@ -944,6 +944,8 @@ export default function DashboardPage() {
                       : formatDateShort(currentSubscription.currentPeriodEnd, lang)
                   }
                   successMessage={isStaff ? t("premium.adminAll") : undefined}
+                  freeDailyAiCredits={credits.data?.dailyAllowance ?? null}
+                  isUnlimitedAiCredits={isUnlimitedCredits}
                   error={subscription.error}
                   onRetry={subscription.refetch}
                   upgradeHref="/offres"

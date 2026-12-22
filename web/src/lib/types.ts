@@ -753,6 +753,14 @@ export interface QuestionDraft {
 }
 
 // GET /api/review/queue
+export interface ReviewQuestionOption {
+  id: string;
+  label: string;
+  text: string;
+  isCorrect: boolean;
+  orderIndex: number;
+}
+
 export type ReviewQueueItem =
   | {
       contentType: "lesson";
@@ -768,6 +776,9 @@ export type ReviewQueueItem =
       id: string;
       type: QuestionType;
       snippet: string;
+      bodyText?: string;
+      options?: ReviewQuestionOption[];
+      explanationText?: string | null;
       authorFullName: string | null;
       createdAt: string;
     }

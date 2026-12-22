@@ -51,11 +51,9 @@ export function PackCard({
         : t("packs.annalesNational")
       : pack.kind === "externat" && pack.yearNumber && EXTERNAT_TITLE_KEYS[pack.yearNumber]
         ? t(EXTERNAT_TITLE_KEYS[pack.yearNumber])
-        : pack.packKey === "residanat-national"
-          ? t("packs.residanatNational")
-          : t("packs.residanatFaculty", {
-              faculty: pack.shortFacultyName ?? pack.facultyName ?? "",
-            });
+        : t("packs.residanatFaculty", {
+            faculty: pack.shortFacultyName ?? pack.facultyName ?? "",
+          });
 
   const facultyQuery =
     pack.kind === "externat" && selectedFacultySlug
@@ -165,8 +163,6 @@ export function PackCard({
             )}
             {!isFree && isUserMatch ? (
               <span className={cxBadge(tone)}>{matchBadgeLabel ?? t("packs.forYourYearBadge")}</span>
-            ) : !isFree && pack.packKey === "residanat-national" ? (
-              <span className={cxBadge("secondary")}>{t("packs.residanatNationalBadge")}</span>
             ) : null}
           </div>
         </div>

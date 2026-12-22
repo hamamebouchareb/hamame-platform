@@ -16,6 +16,7 @@ export interface PublicStatsResponse {
   totalQuestions: number;
   externatQuestions: number;
   residanatQuestions: number;
+  annalesQuestions: number;
   explainedPercent: number;
   totalModules: number;
   totalFaculties: number;
@@ -33,7 +34,7 @@ const FEATURED_PUBLIC_PACKS: readonly { slug: string; title: string }[] = [
   { slug: "annales-national", title: "Pack Annales Officielles" },
   { slug: "externat-y1", title: "Externat — 1re année" },
   { slug: "externat-y4", title: "Externat — 4e année" },
-  { slug: "residanat-national", title: "Résidanat National" },
+  { slug: "residanat-fac-alger", title: "Résidanat — Alger" },
   { slug: "externat-y2", title: "Externat — 2e année" },
   { slug: "externat-y3", title: "Externat — 3e année" },
   { slug: "externat-y5", title: "Externat — 5e année" },
@@ -73,6 +74,7 @@ async function loadPublicStats(): Promise<PublicStatsResponse> {
       total_questions: number;
       externat_questions: number;
       residanat_questions: number;
+      annales_questions: number;
       explained_questions: number;
       total_modules: number;
     }[]
@@ -81,6 +83,7 @@ async function loadPublicStats(): Promise<PublicStatsResponse> {
       COUNT(*)::int AS total_questions,
       COUNT(*) FILTER (WHERE y.label <> 'Résidanat')::int AS externat_questions,
       COUNT(*) FILTER (WHERE y.label = 'Résidanat')::int AS residanat_questions,
+      COUNT(*) FILTER (WHERE y.label = 'Résidanat' AND q.exam_year IS NOT NULL)::int AS annales_questions,
       COUNT(*) FILTER (
         WHERE q.explanation_richtext IS NOT NULL
           AND (
@@ -138,6 +141,7 @@ async function loadPublicStats(): Promise<PublicStatsResponse> {
   const totalQuestions = countsRow?.total_questions ?? 0;
   const externatQuestions = countsRow?.externat_questions ?? 0;
   const residanatQuestions = countsRow?.residanat_questions ?? 0;
+  const annalesQuestions = countsRow?.annales_questions ?? 0;
   const explainedQuestions = countsRow?.explained_questions ?? 0;
   const explainedPercent =
     totalQuestions > 0 ? Math.round((explainedQuestions / totalQuestions) * 100) : 0;
@@ -147,6 +151,7 @@ async function loadPublicStats(): Promise<PublicStatsResponse> {
     totalQuestions,
     externatQuestions,
     residanatQuestions,
+    annalesQuestions,
     explainedPercent,
     totalModules,
     totalFaculties,
