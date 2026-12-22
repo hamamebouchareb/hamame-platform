@@ -2,6 +2,7 @@
 
 import { cx } from "@/lib/cx";
 import { useLanguage } from "@/context/LanguageContext";
+import { renderInlineMarkdown } from "@/components/MarkdownContent";
 
 export interface AnswerOptionProps {
   optionId: string;
@@ -115,7 +116,7 @@ export function AnswerOption({
         {letter ?? (selected ? "✓" : "")}
       </span>
       <span className="min-w-0 flex-1 pt-0.5">
-        <span className={struck ? "line-through opacity-60" : undefined}>{label}</span>
+        <span className={struck ? "line-through opacity-60" : undefined}>{renderInlineMarkdown(label, true)}</span>
       </span>
       {onToggleStrike && !submitted ? (
         <span

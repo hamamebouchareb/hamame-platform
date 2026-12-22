@@ -212,9 +212,10 @@ function loadSessionWithQuestions(sessionId: string) {
 type SessionWithQuestions = NonNullable<Awaited<ReturnType<typeof loadSessionWithQuestions>>>;
 
 // Re-orders a question's options per the session_questions.option_order snapshot
-// (BR-4: option order is randomized once, per attempt, at session-creation time — not
-// re-shuffled on every read). Falls back to the stored (select) order if the snapshot
-// is missing or stale relative to the current option set.
+// Preserves a session's stored `optionOrder` snapshot (historical sessions may
+// have shuffled orders; new sessions store canonical `orderIndex` A–E order so
+// explanation letter references always match). Falls back to the stored (select)
+// order if the snapshot is missing or stale relative to the current option set.
 function reorderOptions<T extends { id: string }>(options: T[], optionOrder: Prisma.JsonValue): T[] {
   if (!Array.isArray(optionOrder)) {
     return options;
@@ -759,6 +760,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
   if (selected.length > 0) {
     const optionRows = await prisma.questionOption.findMany({
       where: { questionId: { in: selected.map((q) => q.id) } },
+      orderBy: { orderIndex: "asc" },
       select: { id: true, questionId: true },
     });
     for (const opt of optionRows) {
@@ -777,7 +779,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
       id: randomUUID(),
       questionId: question.id,
       presentedOrder: index,
-      optionOrder: optIds && optIds.length > 0 ? shuffle(optIds) : undefined,
+      optionOrder: optIds && optIds.length > 0 ? optIds : undefined,
     };
   });
 

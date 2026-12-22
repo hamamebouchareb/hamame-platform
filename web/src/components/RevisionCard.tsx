@@ -11,6 +11,7 @@ import { Button, ButtonLink } from "@/components/Button";
 import { Card } from "@/components/Card";
 import { ErrorState } from "@/components/ErrorState";
 import { ExplanationBody } from "@/components/ExplanationBody";
+import { MarkdownContent, renderInlineMarkdown } from "@/components/MarkdownContent";
 import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
 
 const LETTERS = "ABCDEFGHIJ".split("");
@@ -291,9 +292,13 @@ export function RevisionCard({
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-1.5">
               {questionParagraphs.map((para, i) => (
-                <p key={i} className="whitespace-pre-line text-body font-medium leading-relaxed text-text-primary">
-                  {para}
-                </p>
+                <MarkdownContent
+                  key={i}
+                  text={para}
+                  compact
+                  tone="primary"
+                  className="text-body font-medium leading-relaxed"
+                />
               ))}
             </div>
             {questionContent.images.length > 0 ? (
@@ -365,7 +370,7 @@ export function RevisionCard({
                           >
                             {letter}
                           </span>
-                          <span className="min-w-0 flex-1 whitespace-pre-line">{opt.bodyText}</span>
+                          <span className="min-w-0 flex-1 whitespace-pre-line">{renderInlineMarkdown(opt.bodyText, true)}</span>
                           {statusTag ? (
                             <span
                               className={cx(

@@ -7,6 +7,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { AnswerOption } from "@/components/AnswerOption";
 import { AiExplainPanel } from "@/components/AiExplainPanel";
 import { ExplanationBody } from "@/components/ExplanationBody";
+import { MarkdownContent, renderInlineMarkdown } from "@/components/MarkdownContent";
 import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
 import { ShareWithFriend } from "@/components/ShareWithFriend";
 import type { ClinicalCasePartRef, QuestionOptionRef, QuestionType } from "@/lib/types";
@@ -237,17 +238,23 @@ export function QuestionCard({
         <div className="mt-3 rounded-input border-l-4 border-accent-qcm/60 bg-surface-2 px-3 py-2.5">
           <p className="mb-1 text-caption font-semibold uppercase tracking-wide text-accent-soft">{t("qcard.caseLabel")}</p>
           {caseBlocks.map((block, index) => (
-            <p key={index} className={cx("mt-1.5 whitespace-pre-line text-text-secondary first:mt-0", caseTextClass)}>
-              {block}
-            </p>
+            <MarkdownContent
+              key={index}
+              text={block}
+              compact
+              className={cx("mt-1.5 first:mt-0", caseTextClass)}
+            />
           ))}
         </div>
       ) : null}
 
       {stem ? (
-        <p className={cx("mt-3 whitespace-pre-line font-semibold leading-relaxed text-text-primary", stemTextClass)}>
-          {stem}
-        </p>
+        <MarkdownContent
+          text={stem}
+          compact
+          tone="primary"
+          className={cx("mt-3 font-medium leading-relaxed", stemTextClass)}
+        />
       ) : null}
 
       {questionImages && questionImages.length > 0 ? (
@@ -259,7 +266,7 @@ export function QuestionCard({
           {clinicalCaseParts.map((part) => (
             <li key={part.id} className="rounded-input border border-border bg-surface-2 px-3 py-2 text-body text-text-primary">
               <span className="mr-1.5 font-semibold text-accent-soft">{part.partOrder}.</span>
-              <span className="whitespace-pre-line">{part.promptText}</span>
+              <span className="whitespace-pre-line">{renderInlineMarkdown(part.promptText, true)}</span>
             </li>
           ))}
         </ol>

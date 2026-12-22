@@ -9,12 +9,14 @@ interface MarkdownContentProps {
   className?: string;
   /** Compact spacing for inline items (e.g., per-option explanations or chat bubbles). */
   compact?: boolean;
+  /** Base text tone (defaults to secondary for explanations/notes; use primary for question stems). */
+  tone?: "primary" | "secondary";
 }
 
 const INLINE_TOKEN_RE = /(\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\n]+?\*|_[^_\n]+?_|`[^`\n]+?`|~~[^~\n]+?~~)/g;
 
 /** Safe inline Markdown parser returning React nodes (zero dangerouslySetInnerHTML). */
-export function renderInlineMarkdown(text: string): ReactNode[] {
+export function renderInlineMarkdown(text: string, inheritColor = false): ReactNode[] {
   const nodes: ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -28,13 +30,13 @@ export function renderInlineMarkdown(text: string): ReactNode[] {
     const token = match[0];
     if ((token.startsWith("**") && token.endsWith("**")) || (token.startsWith("__") && token.endsWith("__"))) {
       nodes.push(
-        <strong key={key++} className="font-semibold text-text-primary">
+        <strong key={key++} className={inheritColor ? "font-semibold" : "font-semibold text-text-primary"}>
           {token.slice(2, -2)}
         </strong>
       );
     } else if ((token.startsWith("*") && token.endsWith("*")) || (token.startsWith("_") && token.endsWith("_"))) {
       nodes.push(
-        <em key={key++} className="italic text-text-primary/95">
+        <em key={key++} className={inheritColor ? "italic" : "italic text-text-primary/95"}>
           {token.slice(1, -1)}
         </em>
       );
@@ -103,7 +105,7 @@ const INLINE_CALLOUT_RE = /^(?:⚠️\s*)?(?:\*\*)?(À retenir|A retenir|Point c
  * and AI explanations: headings, bold/italic/code, bullet & numbered lists, and
  * styled callout boxes for "À retenir / Point clé" and "Piège".
  */
-export function MarkdownContent({ text, className, compact = false }: MarkdownContentProps) {
+export function MarkdownContent({ text, className, compact = false, tone = "secondary" }: MarkdownContentProps) {
   const cleaned = parseNoteAccent(text).content.trim();
   if (!cleaned) return null;
 
@@ -284,7 +286,8 @@ export function MarkdownContent({ text, className, compact = false }: MarkdownCo
   return (
     <div
       className={cx(
-        "flex flex-col text-text-secondary",
+        "flex flex-col",
+        tone === "primary" ? "text-text-primary" : "text-text-secondary",
         compact ? "gap-1.5 text-[0.9rem]" : "gap-2.5 text-[0.9375rem]",
         className
       )}

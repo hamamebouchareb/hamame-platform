@@ -11,6 +11,7 @@ import { extractRichContent } from "@/lib/richtext";
 import { computeSessionDurationSeconds, formatStudyDuration } from "@/lib/format-duration";
 import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
 import { ExplanationBody } from "@/components/ExplanationBody";
+import { MarkdownContent, renderInlineMarkdown } from "@/components/MarkdownContent";
 import { AiExplainPanel } from "@/components/AiExplainPanel";
 import { EnqueueReviewButton } from "@/components/EnqueueReviewButton";
 import { Icon } from "@/components/Icon";
@@ -799,9 +800,15 @@ export default function SessionResultsPage() {
                           </span>
                         </div>
 
-                        <div className="mt-2 flex flex-col gap-2 text-body font-medium leading-relaxed text-text-primary">
+                        <div className="mt-2 flex flex-col gap-2">
                           {richBody.paragraphs.map((paragraph, i) => (
-                            <p key={i} className="whitespace-pre-line">{paragraph}</p>
+                            <MarkdownContent
+                              key={i}
+                              text={paragraph}
+                              compact
+                              tone="primary"
+                              className="text-body font-medium leading-relaxed"
+                            />
                           ))}
                         </div>
                         {richBody.images.length > 0 ? (
@@ -859,7 +866,7 @@ export default function SessionResultsPage() {
                                     {LETTERS[index]}
                                   </span>
                                   <span className="min-w-0 flex-1 pt-0.5">
-                                    {option.bodyText}
+                                    {renderInlineMarkdown(option.bodyText, true)}
                                     {wasSelected ? t("results.yourChoice") : ""}
                                     {option.isCorrect ? t("results.rightAnswer") : ""}
                                   </span>
