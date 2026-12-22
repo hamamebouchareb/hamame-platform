@@ -6,8 +6,6 @@ import { requireAuth } from "../middleware/auth";
 import { requireRole } from "../middleware/requireRole";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { isAiConfigured } from "../lib/ai/anthropic";
-import { EXPLAINABLE_QUESTION_TYPES, generateAndStoreMcqExplanation } from "../lib/ai/mcq-explanation";
 import { createNotificationBestEffort } from "./notifications.routes";
 
 // docs/hamame_api_contract.md — "Content Authoring & Validation (Instructor/Reviewer)".
@@ -233,27 +231,6 @@ const reviewTargetParamsSchema = z.object({
   id: z.string().uuid(),
 });
 
-// Generates the newly approved question's per-option AI explanation. Never throws and
-// never rejects: it runs after the approval response has already been sent, so there is no
-// caller left to handle an error. Silently ignores question types that have no options.
-async function generateApprovedQuestionExplanation(question: { id: string; type: string }): Promise<void> {
-  if (!(EXPLAINABLE_QUESTION_TYPES as readonly string[]).includes(question.type)) {
-    return;
-  }
-  if (!isAiConfigured()) {
-    console.warn(
-      `[review:approve] ANTHROPIC_API_KEY not set — skipped explanation generation for question ${question.id}`
-    );
-    return;
-  }
-
-  try {
-    await generateAndStoreMcqExplanation(prisma, question.id);
-  } catch (err) {
-    console.error(`[review:approve] explanation generation failed for question ${question.id}`, err);
-  }
-}
-
 // POST /api/review/:type/:id/approve — BR-2. Role-gated to Academic Reviewers (and
 // Admins) via requireRole below (PRD Section 6).
 async function approveContent(req: Request, res: Response, next: NextFunction) {
@@ -357,15 +334,6 @@ async function approveContent(req: Request, res: Response, next: NextFunction) {
         body: "Votre question a été approuvée et est maintenant visible dans la banque de questions.",
       });
     }
-
-    // Approval is the right trigger for AI explanation generation: rejected questions must
-    // never cost anything, and only approved questions are ever shown to students.
-    // Best-effort like the badge-award and review-enqueue hooks, but deliberately fired
-    // AFTER the response rather than inside the approval write — a multi-second network
-    // call must not sit in a transaction or delay the reviewer. A generation lost to a
-    // process restart is recovered by re-running the backfill script, which by default
-    // only touches questions still missing an explanation.
-    void generateApprovedQuestionExplanation(updatedQuestion);
   } catch (err) {
     next(err);
   }

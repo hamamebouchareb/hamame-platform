@@ -168,7 +168,6 @@ export default function SessionQuestionPage() {
   const autoFinishRef = useRef(false);
 
   // Hydrate focus mode & reading text size preferences once on mount
-  /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     try {
       const savedFocus = window.localStorage.getItem(PLAYER_FOCUS_KEY);
@@ -180,7 +179,6 @@ export default function SessionQuestionPage() {
       // Ignore storage errors
     }
   }, []);
-  /* eslint-enable react-hooks/set-state-in-effect */
 
   function toggleFocusMode() {
     setFocusMode((prev) => {
@@ -226,7 +224,6 @@ export default function SessionQuestionPage() {
   }, [sessionId]);
 
   // Hydrate persisted in-progress state (sessionStorage + defensive API attempts) once per session.
-  /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     if (!session || session.completedAt || hydratedSessionIdRef.current === session.id) return;
     hydratedSessionIdRef.current = session.id;
@@ -271,7 +268,6 @@ export default function SessionQuestionPage() {
       }
     }
   }, [session]);
-  /* eslint-enable react-hooks/set-state-in-effect */
 
   // Persist in-progress session state to sessionStorage so refresh/pause never loses progress.
   useEffect(() => {

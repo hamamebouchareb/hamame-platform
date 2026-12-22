@@ -1,5 +1,5 @@
 import { NextFunction, Request, Response, Router } from "express";
-import { Prisma } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { validateBody, validateParams, validateQuery } from "../middleware/validate";
 import { paginationQuery, uuidParam } from "../lib/common-schemas";
@@ -48,38 +48,28 @@ function toFlashcardResponse(flashcard: {
 }
 
 // POST /api/flashcards — create a flashcard, optionally tied to a question/lesson.
-const createFlashcardSchema = z.object({
+export const createFlashcardSchema = z.object({
   front: z.string().min(1).max(FLASHCARD_TEXT_MAX_LENGTH),
   back: z.string().min(1).max(FLASHCARD_TEXT_MAX_LENGTH),
   sourceQuestionId: z.string().uuid().optional(),
   sourceLessonId: z.string().uuid().optional(),
 });
 
-async function createFlashcard(req: Request, res: Response, next: NextFunction) {
-  try {
-    const userId = req.auth!.userId;
-    const { front, back, sourceQuestionId, sourceLessonId } = req.body as z.infer<typeof createFlashcardSchema>;
+export function createCreateFlashcardHandler(db: PrismaClient = prisma) {
+  return async function createFlashcard(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.auth!.userId;
+      const { front, back, sourceQuestionId, sourceLessonId } = req.body as z.infer<typeof createFlashcardSchema>;
 
-    // FK + visibility/rollout/university gates (BR-2, FR-10a): hidden or
-    // other-university targets resolve to 404 rather than leaking or P2003.
-    if (sourceQuestionId || sourceLessonId) {
-      const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
+      // FK + visibility/rollout/university/in-progress-exam/pack gates (BR-2, FR-10a):
+      // hidden, in-progress exam, or other-university targets resolve to 404, and
+      // unpaid/locked questions resolve to 403 PACK_REQUIRED via requireStudyQuestion.
       if (sourceQuestionId) {
-        const question = await prisma.question.findFirst({
-          where: {
-            id: sourceQuestionId,
-            status: "approved",
-            unit: { module: { year: { faculty: { rolloutStatus: { in: ["beta", "live"] } } } } },
-            AND: [universityScopeFilter(viewerUniversityId)],
-          },
-          select: { id: true },
-        });
-        if (!question) {
-          throw new ApiError(404, "QUESTION_NOT_FOUND", "No question exists with this id.");
-        }
+        await requireStudyQuestion(db, userId, sourceQuestionId);
       }
       if (sourceLessonId) {
-        const lesson = await prisma.lesson.findFirst({
+        const viewerUniversityId = await resolveViewerUniversityId(db, userId);
+        const lesson = await db.lesson.findFirst({
           where: {
             id: sourceLessonId,
             currentVersionId: { not: null },
@@ -92,36 +82,38 @@ async function createFlashcard(req: Request, res: Response, next: NextFunction) 
           throw new ApiError(404, "LESSON_NOT_FOUND", "No lesson exists with this id.");
         }
       }
-    }
 
-    // The (userId, sourceQuestionId) unique index added in migration 20260101000012
-    // applies here too, so a second card explicitly tagged to the same source question is
-    // now rejected rather than silently duplicated. Reported as 409 rather than made
-    // idempotent like POST /from-question: this caller supplied its own front/back, and
-    // quietly returning a pre-existing card with different content would be misleading.
-    // Caught rather than pre-checked so the concurrent case can't slip through as a
-    // generic 500 — safe here because this route uses the plain client, not a transaction.
-    let flashcard;
-    try {
-      flashcard = await prisma.flashcard.create({
-        data: { userId, front, back, sourceQuestionId, sourceLessonId },
-      });
-    } catch (err) {
-      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
-        throw new ApiError(
-          409,
-          "FLASHCARD_ALREADY_EXISTS",
-          "You already have a flashcard for this source question."
-        );
+      // The (userId, sourceQuestionId) unique index added in migration 20260101000012
+      // applies here too, so a second card explicitly tagged to the same source question is
+      // now rejected rather than silently duplicated. Reported as 409 rather than made
+      // idempotent like POST /from-question: this caller supplied its own front/back, and
+      // quietly returning a pre-existing card with different content would be misleading.
+      // Caught rather than pre-checked so the concurrent case can't slip through as a
+      // generic 500 — safe here because this route uses the plain client, not a transaction.
+      let flashcard;
+      try {
+        flashcard = await db.flashcard.create({
+          data: { userId, front, back, sourceQuestionId, sourceLessonId },
+        });
+      } catch (err) {
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+          throw new ApiError(
+            409,
+            "FLASHCARD_ALREADY_EXISTS",
+            "You already have a flashcard for this source question."
+          );
+        }
+        throw err;
       }
-      throw err;
-    }
 
-    res.status(201).json({ flashcard: toFlashcardResponse(flashcard) });
-  } catch (err) {
-    next(err);
-  }
+      res.status(201).json({ flashcard: toFlashcardResponse(flashcard) });
+    } catch (err) {
+      next(err);
+    }
+  };
 }
+
+const createFlashcard = createCreateFlashcardHandler(prisma);
 
 router.post("/", validateBody(createFlashcardSchema), createFlashcard);
 

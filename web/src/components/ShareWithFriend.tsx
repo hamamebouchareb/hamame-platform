@@ -28,7 +28,16 @@ export function MessageBody({ body }: { body: string }) {
     // (no navigation at all); only https photo links — a real external page —
     // keep the new-tab behaviour.
     const isAttachment = share.url.startsWith("data:");
-    const img = <img src={share.url} alt={share.name ?? ""} className="max-h-48 max-w-full rounded-control" />;
+    const img = (
+      // eslint-disable-next-line @next/next/no-img-element -- DM image attachments are data: URLs or arbitrary external HTTPS URLs with unknown intrinsic dimensions
+      <img
+        src={share.url}
+        alt={share.name ?? ""}
+        loading="lazy"
+        decoding="async"
+        className="max-h-48 max-w-full rounded-control object-contain"
+      />
+    );
     return (
       <div>
         {isAttachment ? (
@@ -52,11 +61,17 @@ export function MessageBody({ body }: { body: string }) {
             title={share.name ?? "Photo"}
             className="max-w-lg"
           >
-            <img src={share.url} alt={share.name ?? ""} className="max-h-[70vh] w-full rounded-control" />
+            {/* eslint-disable-next-line @next/next/no-img-element -- Lightbox renders inline data: URL attachments with unknown intrinsic dimensions */}
+            <img
+              src={share.url}
+              alt={share.name ?? ""}
+              decoding="async"
+              className="max-h-[70vh] w-full rounded-control object-contain"
+            />
             <a
               href={share.url}
               download={share.name ?? "photo"}
-              className="mt-3 inline-flex rounded-control border border-border px-3 py-1.5 text-caption font-medium text-text-primary transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+              className="mt-3 inline-flex min-h-touch-target items-center rounded-control border border-border px-3 py-1.5 text-caption font-medium text-text-primary transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
               {t("dms.downloadPhoto")}
             </a>
