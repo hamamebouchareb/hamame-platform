@@ -49,6 +49,10 @@ describe("normalizePhone & phone auth", () => {
     }> = [];
 
     const target = prisma as unknown as Record<string, unknown>;
+    const prevJwtSecret = process.env.JWT_SECRET;
+    if (!process.env.JWT_SECRET) {
+      process.env.JWT_SECRET = "test-jwt-secret-for-unit-tests-only-32chars";
+    }
     const prevUser = Object.getOwnPropertyDescriptor(target, "user");
     const prevRole = Object.getOwnPropertyDescriptor(target, "role");
     const prevUserRole = Object.getOwnPropertyDescriptor(target, "userRole");
@@ -156,6 +160,8 @@ describe("normalizePhone & phone auth", () => {
       assert.equal(loginStatus, 200);
       assert.ok((loginBody as { accessToken?: string } | null)?.accessToken);
     } finally {
+      if (prevJwtSecret === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = prevJwtSecret;
       if (prevUser) Object.defineProperty(target, "user", prevUser);
       if (prevRole) Object.defineProperty(target, "role", prevRole);
       if (prevUserRole) Object.defineProperty(target, "userRole", prevUserRole);
