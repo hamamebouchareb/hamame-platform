@@ -13,6 +13,7 @@ import {
   ButtonLink,
   Card,
   ErrorState,
+  Icon,
   Input,
   LoadingSkeleton,
   PageShell,
@@ -45,6 +46,57 @@ type TransferChannel = "baridimob" | "ccp";
 
 const RECEIPT_MAX_BYTES = 10 * 1024 * 1024;
 const RECEIPT_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const RECEIPT_MAX_DIMENSION = 1600;
+const RECEIPT_JPEG_QUALITY = 0.82;
+
+function estimateDataUrlBytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(",");
+  const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  return Math.ceil((b64.length * 3) / 4);
+}
+
+function fmtFileSize(bytes: number, lang: UiLanguage): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} ${lang === "en" ? "MB" : "Mo"}`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} ${lang === "en" ? "KB" : "Ko"}`;
+}
+
+async function compressReceiptImage(file: File): Promise<{ dataUrl: string; bytes: number }> {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    const dataUrl = await readAsDataUrl(file);
+    return { dataUrl, bytes: file.size };
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Image decode failed"));
+      el.src = objectUrl;
+    });
+    const maxDim = Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height);
+    const scale = maxDim > RECEIPT_MAX_DIMENSION ? RECEIPT_MAX_DIMENSION / maxDim : 1;
+    const width = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+    const height = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas context unavailable");
+    ctx.drawImage(img, 0, 0, width, height);
+    const compressed = canvas.toDataURL("image/jpeg", RECEIPT_JPEG_QUALITY);
+    const compressedBytes = estimateDataUrlBytes(compressed);
+    if (file.size <= RECEIPT_MAX_BYTES && scale === 1 && file.size <= compressedBytes) {
+      const original = await readAsDataUrl(file);
+      return { dataUrl: original, bytes: file.size };
+    }
+    return { dataUrl: compressed, bytes: compressedBytes };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 function fmtDzd(value: number, lang: UiLanguage): string {
   return `${new Intl.NumberFormat(localeFor(lang)).format(value)} DA`;
@@ -118,6 +170,9 @@ export default function PackCheckoutClient({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [receiptName, setReceiptName] = useState<string | null>(null);
   const [receiptBase64, setReceiptBase64] = useState<string | null>(null);
+  const [receiptSizeBytes, setReceiptSizeBytes] = useState<number | null>(null);
+  const [receiptCompressing, setReceiptCompressing] = useState(false);
+  const [receiptDragActive, setReceiptDragActive] = useState(false);
   const [activationCode, setActivationCode] = useState("");
   const [submitBusy, setSubmitBusy] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -134,6 +189,9 @@ export default function PackCheckoutClient({
   const pack = packRes.data?.pack ?? null;
   const settings = packRes.data?.pricingSettings ?? catalogRes.data?.pricingSettings;
   const paymentMethods = packRes.data?.paymentMethods;
+  const showOnlineTab = !paymentMethods || paymentMethods.online;
+  const activePaymentTab: PaymentTab =
+    paymentTab === "online" && paymentMethods && !paymentMethods.online ? "transfer" : paymentTab;
   const baridimobRip = paymentMethods?.baridimob.isConfigured ? paymentMethods.baridimob.rip : null;
   const ccpAccount = paymentMethods?.ccp.isConfigured ? paymentMethods.ccp.account : null;
   const ccpKey = paymentMethods?.ccp.key ?? null;
@@ -370,9 +428,37 @@ export default function PackCheckoutClient({
     }
   }
 
-  function copyValue(key: string, value: string) {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      void navigator.clipboard.writeText(value).catch(() => {});
+  async function copyValue(key: string, value: string) {
+    let copied = false;
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(value);
+        copied = true;
+      } catch {
+        // Fallback below for mobile in-app browsers (Instagram/Facebook/TikTok)
+      }
+    }
+    if (!copied && typeof document !== "undefined") {
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = value;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        textarea.style.pointerEvents = "none";
+        textarea.style.top = "0";
+        textarea.style.left = "0";
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        textarea.setSelectionRange(0, value.length);
+        copied = document.execCommand("copy");
+        document.body.removeChild(textarea);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
       setCopiedKey(key);
       setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
     }
@@ -383,19 +469,36 @@ export default function PackCheckoutClient({
     if (!file) {
       setReceiptName(null);
       setReceiptBase64(null);
+      setReceiptSizeBytes(null);
       return;
     }
     if (!RECEIPT_TYPES.includes(file.type)) {
       setSubmitError(t("wal.receiptBadType"));
       return;
     }
-    if (file.size > RECEIPT_MAX_BYTES) {
-      setSubmitError(t("wal.receiptTooBig"));
-      return;
+    setReceiptCompressing(true);
+    try {
+      let result: { dataUrl: string; bytes: number };
+      try {
+        result = await compressReceiptImage(file);
+      } catch {
+        if (file.size > RECEIPT_MAX_BYTES) {
+          setSubmitError(t("wal.receiptTooBig"));
+          return;
+        }
+        const rawDataUrl = await readAsDataUrl(file);
+        result = { dataUrl: rawDataUrl, bytes: file.size };
+      }
+      if (result.bytes > RECEIPT_MAX_BYTES) {
+        setSubmitError(t("wal.receiptTooBig"));
+        return;
+      }
+      setReceiptName(file.name);
+      setReceiptBase64(result.dataUrl);
+      setReceiptSizeBytes(result.bytes);
+    } finally {
+      setReceiptCompressing(false);
     }
-    const dataUrl = await readAsDataUrl(file);
-    setReceiptName(file.name);
-    setReceiptBase64(dataUrl);
   }
 
   function proceedToStep2() {
@@ -1071,9 +1174,20 @@ export default function PackCheckoutClient({
                 <p className="text-caption font-semibold uppercase tracking-wide text-text-secondary">
                   {t("checkout.step2Amount")}
                 </p>
-                <p className="font-display text-h1 font-bold text-text-primary tabular-nums">
-                  {fmtDzd(displayFinalDzd, lang)}
-                </p>
+                <div className="mt-0.5 flex flex-wrap items-center gap-2.5">
+                  <p className="font-display text-h1 font-bold text-text-primary tabular-nums">
+                    {fmtDzd(displayFinalDzd, lang)}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-copy-amount-btn
+                    onClick={() => void copyValue("amount", String(displayFinalDzd))}
+                  >
+                    {copiedKey === "amount" ? t("wal.copied") : t("checkout.copyAmount")}
+                  </Button>
+                </div>
                 {quote?.appliedLabel ? (
                   <p className="text-meta font-medium text-success">{quote.appliedLabel}</p>
                 ) : null}
@@ -1087,16 +1201,19 @@ export default function PackCheckoutClient({
             </p>
           </Card>
 
-          {/* Payment Method Tabs (No Espèces!) */}
-          <div role="tablist" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          {/* Payment Method Tabs (auto-hides Online tab when Chargily is not configured) */}
+          <div
+            role="tablist"
+            className={cx("grid grid-cols-1 gap-2", showOnlineTab ? "sm:grid-cols-3" : "sm:grid-cols-2")}
+          >
             {(
               [
                 { id: "transfer", label: t("checkout.tabTransfer") },
-                { id: "online", label: t("checkout.tabOnline") },
+                ...(showOnlineTab ? [{ id: "online", label: t("checkout.tabOnline") }] : []),
                 { id: "code", label: t("checkout.tabCode") },
-              ] as const
+              ] as Array<{ id: PaymentTab; label: string }>
             ).map((tab) => {
-              const active = paymentTab === tab.id;
+              const active = activePaymentTab === tab.id;
               return (
                 <button
                   key={tab.id}
@@ -1128,8 +1245,25 @@ export default function PackCheckoutClient({
           ) : null}
 
           {/* Tab 1: BaridiMob & CCP */}
-          {paymentTab === "transfer" ? (
+          {activePaymentTab === "transfer" ? (
             <div className="flex flex-col gap-card-gap">
+              {/* Compact 3-step visual mini-guide */}
+              <ol className="grid grid-cols-1 gap-2 rounded-card border border-border bg-surface-1 p-3 sm:grid-cols-3">
+                {(
+                  [
+                    { num: "1", label: t("checkout.guideStep1") },
+                    { num: "2", label: t("checkout.guideStep2") },
+                    { num: "3", label: t("checkout.guideStep3") },
+                  ] as const
+                ).map((item) => (
+                  <li key={item.num} className="flex items-center gap-2.5 text-caption font-medium text-text-primary">
+                    <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-pill bg-accent-primary/15 font-bold tabular-nums text-accent-soft">
+                      {item.num}
+                    </span>
+                    <span className="min-w-0">{item.label}</span>
+                  </li>
+                ))}
+              </ol>
               <div className="grid grid-cols-1 gap-card-gap sm:grid-cols-2">
                 {/* BaridiMob Card */}
                 <div
@@ -1274,15 +1408,46 @@ export default function PackCheckoutClient({
                   </p>
                 ) : (
                   <>
-                    <input
-                      id="checkout-receipt-file"
-                      data-receipt-input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      required={receiptRequired}
-                      onChange={(e) => void handleReceiptChange(e.target.files?.[0] ?? null)}
-                      className="text-base text-text-secondary file:mr-3 file:rounded-pill file:border-0 file:bg-surface-2 file:px-4 file:py-2 file:text-meta file:font-semibold file:text-text-primary hover:file:bg-surface-3 sm:text-meta"
-                    />
+                    <label
+                      htmlFor="checkout-receipt-file"
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setReceiptDragActive(true);
+                      }}
+                      onDragLeave={() => setReceiptDragActive(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setReceiptDragActive(false);
+                        const dropped = e.dataTransfer.files?.[0] ?? null;
+                        if (dropped) void handleReceiptChange(dropped);
+                      }}
+                      className={cx(
+                        "flex min-h-[112px] cursor-pointer flex-col items-center justify-center gap-2 rounded-card border-2 border-dashed px-4 py-5 text-center transition",
+                        receiptDragActive
+                          ? "border-accent-primary bg-accent-primary/10"
+                          : "border-border bg-surface-2/50 hover:border-border-strong hover:bg-surface-2"
+                      )}
+                    >
+                      <span className="flex h-10 w-10 items-center justify-center rounded-pill bg-surface-1 text-accent-soft shadow-card">
+                        <Icon name="camera" size={20} />
+                      </span>
+                      <span className="text-meta font-semibold text-text-primary">
+                        {receiptCompressing ? t("checkout.compressingReceipt") : t("checkout.dropzoneTitle")}
+                      </span>
+                      <span className="text-caption text-text-tertiary">
+                        {t("checkout.dropzoneSub")}
+                      </span>
+                      <input
+                        id="checkout-receipt-file"
+                        data-receipt-input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        required={receiptRequired}
+                        disabled={submitBusy || receiptCompressing}
+                        onChange={(e) => void handleReceiptChange(e.target.files?.[0] ?? null)}
+                        className="sr-only"
+                      />
+                    </label>
                     {receiptName && receiptBase64 ? (
                       <div
                         data-receipt-preview
@@ -1295,7 +1460,14 @@ export default function PackCheckoutClient({
                           className="h-16 w-16 shrink-0 rounded-control border border-border object-cover"
                         />
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-caption font-medium text-success">✓ {receiptName}</p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="truncate text-caption font-medium text-success">✓ {receiptName}</p>
+                            {receiptSizeBytes !== null ? (
+                              <span className="shrink-0 rounded-pill border border-border bg-surface-1 px-2 py-0.5 text-[11px] font-medium tabular-nums text-text-secondary">
+                                {fmtFileSize(receiptSizeBytes, lang)}
+                              </span>
+                            ) : null}
+                          </div>
                           <p className="mt-0.5 text-caption text-text-tertiary">
                             {t("checkout.receiptPreviewReady")}
                           </p>
@@ -1308,6 +1480,7 @@ export default function PackCheckoutClient({
                           onClick={() => {
                             setReceiptName(null);
                             setReceiptBase64(null);
+                            setReceiptSizeBytes(null);
                           }}
                         >
                           {t("checkout.removeReceipt")}
@@ -1340,7 +1513,7 @@ export default function PackCheckoutClient({
           ) : null}
 
           {/* Tab 2: Edahabia / CIB (Chargily Pay) */}
-          {paymentTab === "online" ? (
+          {activePaymentTab === "online" && showOnlineTab ? (
             <Card className="flex flex-col gap-3">
               <h3 className="font-display text-body font-semibold text-text-primary">
                 {t("checkout.tabOnline")}
@@ -1380,7 +1553,7 @@ export default function PackCheckoutClient({
           ) : null}
 
           {/* Tab 3: Activation Code */}
-          {paymentTab === "code" ? (
+          {activePaymentTab === "code" ? (
             <Card className="flex flex-col gap-3">
               <Input
                 id="checkout-activation-code"
@@ -1433,8 +1606,19 @@ export default function PackCheckoutClient({
           <dl className="grid grid-cols-1 gap-3 rounded-control border border-border bg-surface-2/60 p-4 text-meta sm:grid-cols-2">
             <div>
               <dt className="text-caption text-text-tertiary">{t("checkout.orderRefLabel")}</dt>
-              <dd className="font-mono font-bold text-text-primary" data-order-ref>
-                {confirmedOrder.orderRef}
+              <dd className="mt-0.5 flex flex-wrap items-center gap-2">
+                <span className="font-mono font-bold text-text-primary" data-order-ref>
+                  {confirmedOrder.orderRef}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-copy-order-ref-btn
+                  onClick={() => void copyValue("orderRef", confirmedOrder.orderRef)}
+                >
+                  {copiedKey === "orderRef" ? t("wal.copied") : t("wal.copy")}
+                </Button>
               </dd>
             </div>
             <div>
@@ -1480,8 +1664,39 @@ export default function PackCheckoutClient({
             </div>
           ) : null}
 
+          {confirmedOrder.status !== "approved" ? (
+            <ol
+              data-order-status-timeline
+              className="grid grid-cols-1 gap-2 rounded-card border border-border bg-surface-1 p-3.5 sm:grid-cols-3"
+            >
+              <li className="flex items-center gap-2.5 text-caption font-semibold text-success">
+                <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-pill border border-success/40 bg-success/15 text-success">
+                  ✓
+                </span>
+                <span>1. {t("checkout.timelineStep1")}</span>
+              </li>
+              <li className="flex items-center gap-2.5 text-caption font-semibold text-accent-soft">
+                <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-pill border border-accent-primary/40 bg-accent-primary/15 text-accent-soft">
+                  2
+                </span>
+                <span>2. {t("checkout.timelineStep2")}</span>
+              </li>
+              <li className="flex items-center gap-2.5 text-caption font-medium text-text-tertiary">
+                <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-pill border border-border bg-surface-2 text-text-tertiary">
+                  3
+                </span>
+                <span>3. {t("checkout.timelineStep3")}</span>
+              </li>
+            </ol>
+          ) : null}
+
           <div className="flex flex-wrap gap-3 pt-2">
             <ButtonLink href={detailHref}>{t("checkout.goToPack")}</ButtonLink>
+            {confirmedOrder.status !== "approved" ? (
+              <ButtonLink href="/qcm" variant="outline">
+                {t("checkout.tryFreeAnnalesWhileWaiting")}
+              </ButtonLink>
+            ) : null}
             <ButtonLink href="/subscription" variant="outline">
               {t("checkout.goToSub")}
             </ButtonLink>

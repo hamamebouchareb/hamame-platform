@@ -51,6 +51,7 @@ import {
   isChargilyConfigured,
 } from "../lib/chargily";
 import {
+  deleteReceipt,
   isReceiptStorageConfigured,
   RECEIPT_MAX_BYTES,
   sniffReceiptMime,
@@ -2230,6 +2231,68 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
         "Vous avez déjà une commande en attente de validation pour ce pack."
       );
     }
+
+    // Cheap pre-checks before uploading the receipt to R2/Supabase so rejected
+    // orders never leave orphaned receipt files (authoritative checks stay inside
+    // the pg_advisory_xact_lock transaction below for race safety).
+    const prePendingManualCount = await prisma.packOrder.count({
+      where: {
+        userId,
+        status: "pending",
+        paymentMethod: { in: ["baridimob", "ccp"] },
+      },
+    });
+    if (prePendingManualCount >= 3) {
+      throw new ApiError(
+        429,
+        "TOO_MANY_PENDING_ORDERS",
+        "Vous avez déjà 3 commandes manuelles en attente de validation."
+      );
+    }
+    if (quote.promoCodeId) {
+      const prePromoRow = await prisma.promoCode.findUnique({
+        where: { id: quote.promoCodeId },
+        select: { onePerUser: true },
+      });
+      if (prePromoRow?.onePerUser) {
+        const prePriorPromo = await prisma.packOrder.count({
+          where: {
+            userId,
+            promoCodeId: quote.promoCodeId,
+            status: { in: ["pending", "approved"] },
+          },
+        });
+        if (prePriorPromo > 0) {
+          throw new ApiError(
+            409,
+            "PROMO_CODE_ALREADY_USED",
+            "Vous avez déjà utilisé ce code promo."
+          );
+        }
+      }
+    }
+    if (quote.referralUserId) {
+      const preBuyerRow = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { referredById: true },
+      });
+      const prePriorRef = await prisma.packOrder.findFirst({
+        where: {
+          userId,
+          referralUserId: { not: null },
+          status: { in: ["pending", "approved"] },
+        },
+        select: { id: true },
+      });
+      if (preBuyerRow?.referredById || prePriorRef) {
+        throw new ApiError(
+          409,
+          "REFERRAL_ALREADY_USED",
+          "Vous avez déjà bénéficié d'une remise de parrainage."
+        );
+      }
+    }
+
     let receiptUrl: string | null = null;
     let receiptMime: string | null = null;
     if (body.receiptBase64) {
@@ -2260,7 +2323,9 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
     }
 
     const orderRef = generateOrderRef();
-    const order = await prisma.$transaction(
+    let order: Awaited<ReturnType<typeof prisma.packOrder.create>>;
+    try {
+      order = await prisma.$transaction(
       async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`pack_order:${userId}`}))`;
 
@@ -2367,6 +2432,12 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
       },
       { maxWait: 10000, timeout: 20000 }
     );
+    } catch (txErr) {
+      if (receiptUrl) {
+        await deleteReceipt(receiptUrl).catch(() => {});
+      }
+      throw txErr;
+    }
 
     // Notify active admins sequentially (no Promise.all around Prisma) about the new manual order.
     try {

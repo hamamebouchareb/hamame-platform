@@ -139,6 +139,38 @@ function toUserResponse(user: {
 // These endpoints are inherently pre-authentication, so no requireAuth here.
 const router = Router();
 
+export function normalizePhone(raw: string): string {
+  const cleaned = raw.trim().replace(/[\s\-().]+/g, "");
+  if (cleaned.startsWith("+213")) {
+    const rest = cleaned.slice(4);
+    return rest.startsWith("0") ? rest : `0${rest}`;
+  }
+  if (cleaned.startsWith("00213")) {
+    const rest = cleaned.slice(5);
+    return rest.startsWith("0") ? rest : `0${rest}`;
+  }
+  return cleaned;
+}
+
+function phoneLookupCandidates(normalized: string, rawTrimmed?: string): string[] {
+  const candidates = new Set<string>();
+  if (normalized) candidates.add(normalized);
+  if (rawTrimmed) candidates.add(rawTrimmed);
+  if (normalized.startsWith("0") && normalized.length >= 9) {
+    candidates.add(`+213${normalized.slice(1)}`);
+    candidates.add(`00213${normalized.slice(1)}`);
+  }
+  return [...candidates];
+}
+
+function preserveRawPhone(req: Request, _res: Response, next: NextFunction) {
+  const raw = (req.body as Record<string, unknown> | undefined)?.phone;
+  if (typeof raw === "string") {
+    (req as Request & { rawPhone?: string }).rawPhone = raw.trim();
+  }
+  next();
+}
+
 const identifierRefinement = <T extends { email?: string; phone?: string }>(data: T, ctx: z.RefinementCtx) => {
   if (!data.email && !data.phone) {
     ctx.addIssue({
@@ -153,7 +185,7 @@ const identifierRefinement = <T extends { email?: string; phone?: string }>(data
 const registerSchema = z
   .object({
     email: z.string().transform((s) => normalizeEmail(s)).pipe(z.string().email()).optional(),
-    phone: z.string().min(6).optional(),
+    phone: z.string().transform((s) => normalizePhone(s)).pipe(z.string().min(6)).optional(),
     password: z.string().min(8),
     fullName: z.string().min(1),
   })
@@ -162,10 +194,15 @@ const registerSchema = z
 async function register(req: Request, res: Response, next: NextFunction) {
   try {
     const { email, phone, password, fullName } = req.body as z.infer<typeof registerSchema>;
+    const rawPhone = (req as Request & { rawPhone?: string }).rawPhone;
+    const phoneCandidates = phone ? phoneLookupCandidates(phone, rawPhone) : [];
 
     const existing = await prisma.user.findFirst({
       where: {
-        OR: [...(email ? [{ email }] : []), ...(phone ? [{ phone }] : [])],
+        OR: [
+          ...(email ? [{ email }] : []),
+          ...(phoneCandidates.length > 0 ? [{ phone: { in: phoneCandidates } }] : []),
+        ],
       },
       select: { id: true },
     });
@@ -256,13 +293,13 @@ async function register(req: Request, res: Response, next: NextFunction) {
   }
 }
 
-router.post("/register", limitEmailSends, validateBody(registerSchema), register);
+router.post("/register", limitEmailSends, preserveRawPhone, validateBody(registerSchema), register);
 
 // POST /api/auth/login
 const loginSchema = z
   .object({
     email: z.string().transform((s) => normalizeEmail(s)).pipe(z.string().email()).optional(),
-    phone: z.string().min(6).optional(),
+    phone: z.string().transform((s) => normalizePhone(s)).pipe(z.string().min(6)).optional(),
     password: z.string().min(1),
   })
   .superRefine(identifierRefinement);
@@ -270,10 +307,15 @@ const loginSchema = z
 async function login(req: Request, res: Response, next: NextFunction) {
   try {
     const { email, phone, password } = req.body as z.infer<typeof loginSchema>;
+    const rawPhone = (req as Request & { rawPhone?: string }).rawPhone;
+    const phoneCandidates = phone ? phoneLookupCandidates(phone, rawPhone) : [];
 
     const user = await prisma.user.findFirst({
       where: {
-        OR: [...(email ? [{ email }] : []), ...(phone ? [{ phone }] : [])],
+        OR: [
+          ...(email ? [{ email }] : []),
+          ...(phoneCandidates.length > 0 ? [{ phone: { in: phoneCandidates } }] : []),
+        ],
       },
       select: { ...safeUserSelect, passwordHash: true, suspendedUntil: true, tokenVersion: true },
     });
@@ -317,13 +359,13 @@ async function login(req: Request, res: Response, next: NextFunction) {
   }
 }
 
-router.post("/login", limitLogins, validateBody(loginSchema), login);
+router.post("/login", limitLogins, preserveRawPhone, validateBody(loginSchema), login);
 
 // POST /api/auth/forgot-password
 const forgotPasswordSchema = z
   .object({
     email: z.string().transform((s) => normalizeEmail(s)).pipe(z.string().email()).optional(),
-    phone: z.string().min(6).optional(),
+    phone: z.string().transform((s) => normalizePhone(s)).pipe(z.string().min(6)).optional(),
   })
   .superRefine(identifierRefinement);
 
@@ -332,10 +374,15 @@ const RESET_TOKEN_GENERIC_MESSAGE = "If an account exists for that email or phon
 async function forgotPassword(req: Request, res: Response, next: NextFunction) {
   try {
     const { email, phone } = req.body as z.infer<typeof forgotPasswordSchema>;
+    const rawPhone = (req as Request & { rawPhone?: string }).rawPhone;
+    const phoneCandidates = phone ? phoneLookupCandidates(phone, rawPhone) : [];
 
     const user = await prisma.user.findFirst({
       where: {
-        OR: [...(email ? [{ email }] : []), ...(phone ? [{ phone }] : [])],
+        OR: [
+          ...(email ? [{ email }] : []),
+          ...(phoneCandidates.length > 0 ? [{ phone: { in: phoneCandidates } }] : []),
+        ],
       },
       select: { id: true, email: true, phone: true, fullName: true, status: true },
     });
@@ -386,7 +433,7 @@ async function forgotPassword(req: Request, res: Response, next: NextFunction) {
   }
 }
 
-router.post("/forgot-password", limitEmailSends, validateBody(forgotPasswordSchema), forgotPassword);
+router.post("/forgot-password", limitEmailSends, preserveRawPhone, validateBody(forgotPasswordSchema), forgotPassword);
 
 // POST /api/auth/reset-password
 const resetPasswordSchema = z.object({
@@ -812,4 +859,5 @@ router.get("/google/callback", async (req: Request, res: Response, next: NextFun
   }
 });
 
+export { forgotPasswordSchema, login, loginSchema, register, registerSchema };
 export default router;
