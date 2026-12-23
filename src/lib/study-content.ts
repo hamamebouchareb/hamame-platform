@@ -5,7 +5,7 @@ import { resolveViewerUniversityId, universityScopeFilter } from "./university-s
 import { ApiError } from "./errors";
 
 export const sourceSelect = {
-  examYear: true, category: true, sittingLabel: true,
+  examYear: true, category: true, sittingLabel: true, packFaculties: true,
   unit: { select: { module: { select: {
     id: true, name: true, yearId: true,
     year: { select: { label: true, facultyId: true, faculty: { select: { slug: true } } } },
@@ -26,7 +26,8 @@ export async function loadQuestionAccess(client: PrismaClient, userId: string) {
       q: {
         yearId: module.yearId, yearLabel: module.year.label, moduleId: module.id,
         facultyId: module.year.facultyId, facultySlug: module.year.faculty.slug,
-        examYear: source.examYear, sittingLabel: source.sittingLabel, category: source.category,
+        examYear: source.examYear, sittingLabel: source.sittingLabel,
+        packFaculties: source.packFaculties, category: source.category,
       },
     });
   };

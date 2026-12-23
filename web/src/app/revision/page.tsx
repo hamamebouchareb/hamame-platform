@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
@@ -11,7 +12,7 @@ import { invalidateReviewQueue } from "@/lib/review-queue";
 import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { cx } from "@/lib/cx";
 import { AppHeader, EmptyState, Footer, LoadingSkeleton, ProgressBar } from "@/components";
-import { Button } from "@/components/Button";
+import { Button, ButtonLink } from "@/components/Button";
 import { Card } from "@/components/Card";
 import { RevisionCard, isReviewLocked, type RevisionOutcome } from "@/components/RevisionCard";
 import { accentVar } from "@/components/FeatureCard";
@@ -189,8 +190,10 @@ export default function RevisionPage() {
   const showTypeFilter = availableTypes.length > 1 || Boolean(type);
   const showModuleFilter = modules.length > 1 || Boolean(moduleId);
   const hasItems = queue.length > 0;
-  const express = queue.filter((card) => !isReviewLocked(card)).slice(0, 5);
-  const estimatedTime = (session?.queue.length ?? queue.length) * ESTIMATED_SECONDS_PER_ITEM;
+  const playableQueue = queue.filter((card) => !isReviewLocked(card));
+  const lockedCount = queue.length - playableQueue.length;
+  const express = playableQueue.slice(0, 5);
+  const estimatedTime = (session?.queue.length ?? playableQueue.length) * ESTIMATED_SECONDS_PER_ITEM;
   const currentItem = session?.queue[0];
   const accuracyPct = session?.completedCount
     ? Math.round((session.passedCount / session.completedCount) * 100) : null;
@@ -217,16 +220,28 @@ export default function RevisionPage() {
 
   function again() {
     if (!session || !currentItem || pending.current || isReviewLocked(currentItem)) return;
-    // Rotate locally. Only a final rating (including "tomorrow") writes a
-    // schedule, so a retry never completes or counts the same item twice.
+    const itemId = currentItem.id;
+    // Rotate locally for same-session retry without incrementing completedCount,
+    // AND fire a best-effort lapse (quality = 1) so lastReviewedAt = null / dueAt = +1d
+    // is persisted even if the student exits early.
     setSession({
       ...session,
       queue: [...session.queue.slice(1), currentItem],
       turn: session.turn + 1,
-      retries: new Set(session.retries).add(currentItem.id),
+      retries: new Set(session.retries).add(itemId),
       currentStreak: 0,
     });
     setError(null);
+    void apiFetch<ReviewCompleteResponse>(`/reviews/${itemId}/complete`, {
+      method: "POST",
+      body: JSON.stringify({ quality: 1 }),
+    })
+      .then(() => {
+        invalidateApiResourceCache("/reviews/due");
+      })
+      .catch(() => {
+        // Best-effort lapse persistence; keep the local retry flow uninterrupted.
+      });
   }
 
   async function advance(action: "rate" | "remove" | "skip", quality?: number, outcome?: RevisionOutcome) {
@@ -406,8 +421,28 @@ export default function RevisionPage() {
                   </p>
                 )}
               </div>
+            ) : playableQueue.length === 0 && lockedCount > 0 ? (
+              <article
+                aria-live="polite"
+                className="flex flex-col gap-3 rounded-card border border-border bg-surface-1 p-card-padding shadow-card"
+                style={{ borderTop: `3px solid ${accentVar("revision")}` }}
+              >
+                <h2 className="font-display text-h3 font-semibold text-text-primary">
+                  {t("revision.allLockedTitle")}
+                </h2>
+                <p className="text-meta text-text-secondary">
+                  {t(lockedCount === 1 ? "revision.allLockedDescOne" : "revision.allLockedDescMany", {
+                    count: lockedCount,
+                  })}
+                </p>
+                <div className="pt-1">
+                  <ButtonLink href="/offres" width="full-mobile">
+                    {t("revision.offers")}
+                  </ButtonLink>
+                </div>
+              </article>
             ) : (
-              <div>
+              <div className="flex flex-col gap-2.5">
                 <article
                   aria-live="polite"
                   className="rounded-card border border-border bg-surface-1 p-card-padding shadow-card"
@@ -415,13 +450,19 @@ export default function RevisionPage() {
                 >
                   <div className="flex items-baseline justify-between gap-3">
                     <div>
-                      <p className="font-display text-display font-bold text-text-primary">{totalDue}</p>
-                      <p className="text-meta text-text-secondary">
-                        {t(totalDue > 1 ? "revision.itemsMany" : "revision.itemsOne")}
+                      <p className="font-display text-display font-bold text-text-primary">
+                        {lockedCount > 0 ? playableQueue.length : totalDue}
                       </p>
-                      {totalDue > queue.length && (
+                      <p className="text-meta text-text-secondary">
+                        {t(
+                          (lockedCount > 0 ? playableQueue.length : totalDue) > 1
+                            ? "revision.itemsMany"
+                            : "revision.itemsOne"
+                        )}
+                      </p>
+                      {lockedCount === 0 && totalDue > playableQueue.length && (
                         <p className="mt-0.5 text-caption text-text-tertiary">
-                          {t("revision.batchHint", { count: queue.length })}
+                          {t("revision.batchHint", { count: playableQueue.length })}
                         </p>
                       )}
                     </div>
@@ -433,15 +474,30 @@ export default function RevisionPage() {
                     </div>
                   </div>
 
-                  <Button width="full" className="mt-4" onClick={() => startSession(queue)}>
+                  <Button width="full" className="mt-4" onClick={() => startSession(playableQueue)}>
                     {t("revision.start")}
                   </Button>
-                  {express.length === 5 && queue.length > 5 && (
+                  {express.length === 5 && playableQueue.length > 5 && (
                     <Button width="full" variant="outline" className="mt-2" onClick={() => startSession(express)}>
                       {t("revision.express")}
                     </Button>
                   )}
                 </article>
+                {lockedCount > 0 ? (
+                  <p className="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-border bg-surface-2/70 px-3.5 py-2.5 text-caption text-text-secondary">
+                    <span>
+                      {t(lockedCount === 1 ? "revision.lockedNoteOne" : "revision.lockedNoteMany", {
+                        count: lockedCount,
+                      })}
+                    </span>
+                    <Link
+                      href="/offres"
+                      className="shrink-0 font-semibold text-accent-soft hover:underline"
+                    >
+                      {t("revision.offers")} →
+                    </Link>
+                  </p>
+                ) : null}
               </div>
             )}
             {!dueItems.isLoading && !dueItems.error && dueItems.data?.stats && (

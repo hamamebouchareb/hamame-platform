@@ -51,23 +51,30 @@ function makeNext() {
 function makeFakeDb(opts: {
   questionRow: Record<string, unknown> | null;
   hasPaidPack?: boolean;
+  paidFaculty?: { id: string; slug: string; name: string };
 }) {
   let createdCount = 0;
   let lastQuestionWhere: Record<string, unknown> | null = null;
+
+  const paidFac = opts.paidFaculty ?? {
+    id: FACULTY_ID,
+    slug: "fac-setif",
+    name: "Faculté de Médecine — Sétif",
+  };
 
   const activeSub = opts.hasPaidPack
     ? [
         {
           id: "sub-1",
-          facultyId: FACULTY_ID,
+          facultyId: paidFac.id,
           yearId: YEAR_ID,
           currentPeriodEnd: new Date("2028-01-01T00:00:00.000Z"),
-          faculty: { id: FACULTY_ID, slug: "fac-setif", name: "Faculté de Médecine — Sétif" },
+          faculty: paidFac,
           year: {
             id: YEAR_ID,
             label: "Year 3",
-            facultyId: FACULTY_ID,
-            faculty: { id: FACULTY_ID, slug: "fac-setif", name: "Faculté de Médecine — Sétif" },
+            facultyId: paidFac.id,
+            faculty: paidFac,
           },
           plan: { name: "premium", features: {} },
         },
@@ -110,7 +117,10 @@ function makeFakeDb(opts: {
       findMany: async () => [{ id: YEAR_ID, label: "Year 3" }],
     },
     faculty: {
-      findMany: async () => [{ id: FACULTY_ID, slug: "fac-setif" }],
+      findMany: async () => [
+        { id: FACULTY_ID, slug: "fac-setif" },
+        ...(paidFac.id !== FACULTY_ID ? [{ id: paidFac.id, slug: paidFac.slug }] : []),
+      ],
     },
     subscription: {
       findMany: async () => activeSub,
@@ -154,6 +164,7 @@ const EXTERNAT_Y3_QUESTION = {
   examYear: 2024,
   category: "Cardiologie",
   sittingLabel: "Sétif 2024",
+  packFaculties: ["Sétif"],
   bodyRichtext: { text: "Question ?" },
   explanationRichtext: { text: "Explication." },
   unit: {
@@ -240,5 +251,37 @@ describe("POST /api/flashcards with sourceQuestionId", () => {
     const flashcard = getBody().flashcard as Record<string, unknown>;
     assert.equal(flashcard.sourceQuestionId, QUESTION_ID);
     assert.equal(flashcard.front, "Front text");
+  });
+
+  it("allows a shared multi-faculty question via packFaculties when student owns the second city's pack", async () => {
+    const BEJAIA_FACULTY_ID = "66666666-6666-4666-8666-666666666666";
+    const sharedQuestion = {
+      ...EXTERNAT_Y3_QUESTION,
+      sittingLabel: "Constantine 2024",
+      packFaculties: ["Constantine", "Béjaïa"],
+    };
+    const { db, getCreatedCount } = makeFakeDb({
+      questionRow: sharedQuestion,
+      hasPaidPack: true,
+      paidFaculty: {
+        id: BEJAIA_FACULTY_ID,
+        slug: "fac-bejaia",
+        name: "Faculté de Médecine de Béjaïa",
+      },
+    });
+    const handler = createCreateFlashcardHandler(db);
+    const body = createFlashcardSchema.parse({
+      front: "Shared cardio front",
+      back: "Shared cardio back",
+      sourceQuestionId: QUESTION_ID,
+    });
+
+    const { res, getStatus } = makeRes();
+    const { next, getError } = makeNext();
+    await handler(makeReq(body), res, next);
+
+    assert.equal(getError(), null);
+    assert.equal(getStatus(), 201);
+    assert.equal(getCreatedCount(), 1);
   });
 });

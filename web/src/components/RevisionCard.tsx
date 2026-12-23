@@ -207,7 +207,7 @@ export function RevisionCard({
 
   function rate(quality: number) {
     if (!canRate || isSubmitting) return;
-    if (quality === 1) onAgain();
+    if (quality === 1 && !retrying) onAgain();
     else onRate(quality, outcome ?? "revealed");
   }
 
@@ -538,18 +538,12 @@ export function RevisionCard({
                     <kbd className="me-1 hidden text-caption sm:inline">{index + 1}</kbd>{t(opt.labelKey)}
                   </span>
                   <span className="text-caption font-medium tabular-nums text-text-tertiary">
-                    {opt.value === 1 ? t("revision.again") : intervalHint(opt.value)}
+                    {opt.value === 1 && !retrying ? t("revision.again") : intervalHint(opt.value)}
                   </span>
                 </button>
               );
             })}
           </div>
-          {retrying && (
-            <Button variant="outline" width="full" className="mt-3" disabled={isSubmitting}
-              onClick={() => onRate(1, outcome ?? "revealed")}>
-              {t("revision.tomorrow", { interval: intervalHint(1) })}
-            </Button>
-          )}
         </>
       ) : null}
 

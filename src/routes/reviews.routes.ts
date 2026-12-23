@@ -9,7 +9,7 @@ import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { loadQuestionAccess, requireStudyQuestion, sourceSelect, studyVisibility } from "../lib/study-content";
 import { autoReviewEnabled, countReview, newReviewStats, reviewQuestion } from "../lib/review-policy";
-import { limitQcmBurst, requireQcmAccess, triggerQcmAbuseCheck } from "../middleware/qcmGuard";
+import { requireQcmAccess } from "../middleware/qcmGuard";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 import { computeNextReviewSchedule } from "../lib/srs";
 
@@ -379,7 +379,6 @@ async function getDueReviews(req: Request, res: Response, next: NextFunction) {
     });
 
     res.json({ items, totalDue, stats, modules, availableTypes });
-    if (questionCount) triggerQcmAbuseCheck(req, questionCount);
   } catch (err) {
     next(err);
   }
@@ -387,8 +386,7 @@ async function getDueReviews(req: Request, res: Response, next: NextFunction) {
 
 router.get("/due", validateQuery(dueReviewsQuerySchema), (req, res, next) => {
   if (req.query.summary === "1" || req.query.summary === "true" || req.query.type === "lesson") return next();
-  if (req.query.type === "flashcard") return requireQcmAccess(req, res, next);
-  requireQcmAccess(req, res, (err) => err ? next(err) : limitQcmBurst(req, res, next));
+  return requireQcmAccess(req, res, next);
 }, getDueReviews);
 
 // POST /api/reviews/:id/complete — SM-2 quality rating (0-5). Ownership and visibility
