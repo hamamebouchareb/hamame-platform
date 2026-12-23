@@ -616,6 +616,10 @@ async function loadPacksCatalogBase(
   };
 }
 
+function shouldHideEmptyPack(totalQuestions: number, hasOwnedAccess: boolean): boolean {
+  return totalQuestions <= 0 && !hasOwnedAccess;
+}
+
 async function listPacks(req: Request, res: Response, next: NextFunction) {
   try {
     const query = req.query as unknown as z.infer<typeof listPacksQuerySchema>;
@@ -811,29 +815,17 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
         );
         const isFree = effectiveAccessMode === "free";
         let access: "free" | "unlocked" | "locked" = "locked";
+        let hasOwnedAccess = false;
         let unlockedFacultyName: string | null = null;
 
-        if (isFree) {
-          access = "free";
-        } else if (isUnrestricted) {
-          access = "unlocked";
-        } else if (base.kind === "annales") {
+        if (base.kind === "annales" || base.kind === "residanat") {
           if (
             premiumScope?.allResidanatFaculties ||
             packAccesses.some(
               (pa) => pa.kind === "residanat" && base.facultyId !== null && base.facultyId === pa.facultyId
             )
           ) {
-            access = "unlocked";
-          }
-        } else if (base.kind === "residanat") {
-          if (
-            premiumScope?.allResidanatFaculties ||
-            packAccesses.some(
-              (pa) => pa.kind === "residanat" && base.facultyId !== null && base.facultyId === pa.facultyId
-            )
-          ) {
-            access = "unlocked";
+            hasOwnedAccess = true;
           }
         } else if (base.kind === "externat") {
           const ownedForYear = packAccesses.filter(
@@ -841,11 +833,22 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
           );
           if (ownedForYear.length > 0) {
             if (!selectedFacObj || ownedForYear.some((pa) => pa.facultyId === selectedFacObj.facultyId)) {
-              access = "unlocked";
+              hasOwnedAccess = true;
             } else {
               unlockedFacultyName = ownedForYear[0]!.facultyName;
             }
           }
+        }
+
+        if (isFree) {
+          access = "free";
+        } else if (isUnrestricted || hasOwnedAccess) {
+          access = "unlocked";
+        }
+
+        // Hide empty (0-QCM) packs from the student-facing catalog unless the user already owns them.
+        if (shouldHideEmptyPack(base.totalQuestions, hasOwnedAccess)) {
+          return null;
         }
 
         const pricing = buildPackPricing(base.packKey, { ...cfg, accessMode: effectiveAccessMode }, now);
@@ -2423,5 +2426,5 @@ router.post("/:packKey/quote", requireAuth, validateBody(packQuoteBodySchema), q
 router.post("/:packKey/orders", requireAuth, limitWalletActions, validateBody(createPackOrderBodySchema), createPackOrder);
 router.get("/:packKey", optionalAuth, validateQuery(packDetailQuerySchema), getPackDetail);
 
-export { createPackOrder, quotePack };
+export { createPackOrder, listPacks, quotePack, shouldHideEmptyPack };
 export default router;

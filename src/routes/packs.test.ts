@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { NextFunction, Request, Response } from "express";
-import { createPackOrder, quotePack } from "./packs.routes";
+import { createPackOrder, quotePack, shouldHideEmptyPack } from "./packs.routes";
 import { prisma } from "../lib/prisma";
 import { ApiError } from "../lib/errors";
 import { invalidatePricingSettingsCache } from "../lib/pack-pricing";
@@ -242,4 +242,13 @@ test("createPackOrder rejects duplicate pending baridimob/ccp order for same pac
         }
       )
   );
+});
+
+test("shouldHideEmptyPack hides 0-QCM unowned packs, keeps >=1-QCM packs, and never hides owned packs", () => {
+  assert.equal(shouldHideEmptyPack(0, false), true);
+  assert.equal(shouldHideEmptyPack(-1, false), true);
+  assert.equal(shouldHideEmptyPack(0, true), false);
+  assert.equal(shouldHideEmptyPack(1, false), false);
+  assert.equal(shouldHideEmptyPack(1, true), false);
+  assert.equal(shouldHideEmptyPack(4030, false), false);
 });
