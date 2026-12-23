@@ -184,6 +184,8 @@ export default function PackDetailClient({
   const [customModuleSearch, setCustomModuleSearch] = useState("");
   const [search, setSearch] = useState("");
   const [expandedCategories, setExpandedCategories] = useState<string[]>([]);
+  const [previewSearch, setPreviewSearch] = useState("");
+  const [previewExpanded, setPreviewExpanded] = useState<string[] | null>(null);
 
   const [startingKey, setStartingKey] = useState<string | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
@@ -838,79 +840,389 @@ export default function PackDetailClient({
 
     if (!pack) return null;
 
-        // Direct-URL paywall for locked Premium packs: never render the study
-        // workspace, modules launcher, filters, or Session personnalisée.
+        // Direct-URL read-only syllabus preview for locked Premium packs:
+        // shows modules, courses, and counts to boost conversions without ever
+        // exposing questions, stems, options, answers, or session launchers.
         if (isPackLocked) {
           const fmt = (n: number) => new Intl.NumberFormat(localeFor(lang)).format(n);
           const startingPriceDzd =
             pack.pricing?.startingPriceDzd ?? (pack.kind === "residanat" ? 700 : 500);
+          const isAnnalesPack =
+            pack.packKey.startsWith("annales-") || packKey.startsWith("annales-");
+          const sortedExamYears = [...pack.byExamYear].sort((a, b) => b.examYear - a.examYear);
+          const minExamYear =
+            sortedExamYears.length > 0 ? sortedExamYears[sortedExamYears.length - 1].examYear : null;
+          const maxExamYear = sortedExamYears.length > 0 ? sortedExamYears[0].examYear : null;
+          const visibleTypeChips = pack.byType.filter((entry) => entry.count > 0);
+          const previewFiltered = filterModuleList(pack.modules, previewSearch);
+          const isPreviewSearching = previewSearch.trim().length > 0;
+          const defaultExpandedCategories = pack.modules.slice(0, 2).map((m) => m.category);
+          const activePreviewExpanded = previewExpanded ?? defaultExpandedCategories;
+          const totalPreviewCours = pack.modules.reduce((acc, m) => acc + m.cours.length, 0);
+
+          const includedFeatures: Array<{
+            icon: "library" | "progress" | "revision" | "simulations";
+            label: string;
+          }> = [
+            { icon: "library", label: t("packs.previewFeatureExplanations") },
+            { icon: "progress", label: t("packs.previewFeatureTracking") },
+            { icon: "revision", label: t("packs.previewFeatureSrs") },
+            { icon: "simulations", label: t("packs.previewFeatureExam") },
+          ];
+
           return (
-            <Card
-              data-pack-lock-banner
-              className="mt-section-gap flex flex-col gap-5 border-accent-qcm/40 bg-accent-qcm/5"
+            <div
+              data-pack-syllabus-preview
+              className="mt-section-gap flex flex-col gap-5 overflow-x-clip pb-20 sm:pb-8"
             >
-              <div>
-                <span className="inline-flex rounded-pill border border-accent-qcm/40 bg-accent-qcm/15 px-3 py-1 text-caption font-semibold text-accent-soft">
-                  🔒 {t("packs.lockedPackTitle")}
-                </span>
-                <h2 className="mt-3 font-display text-h2 font-semibold text-text-primary">
-                  {packTitle}
-                </h2>
-                <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-meta text-text-secondary tabular-nums">
-                  <span className="rounded-pill bg-surface-2 px-2.5 py-0.5 font-semibold text-text-primary">
-                    {t("packs.totalQcm", { count: pack.totalQuestions.toLocaleString(numLocale) })}
-                  </span>
-                  <span className="rounded-pill border border-border bg-surface-1 px-2.5 py-0.5 text-caption font-medium text-text-secondary">
+              {/* a) Compact Top Unlock Banner */}
+              <Card
+                data-pack-lock-banner
+                className="flex flex-col gap-4 border-accent-qcm/40 bg-surface-1"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-pill border border-accent-qcm/40 bg-accent-qcm/15 px-3 py-1 text-caption font-semibold text-accent-soft">
+                      <svg
+                        viewBox="0 0 24 24"
+                        width={13}
+                        height={13}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth={2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden
+                        focusable="false"
+                        className="shrink-0"
+                      >
+                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                        <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                      </svg>
+                      <span>{t("packs.lockedPackTitle")}</span>
+                    </span>
+                    <span className="inline-flex rounded-pill border border-border bg-surface-2 px-2.5 py-1 text-caption font-medium text-text-secondary">
+                      {t("packs.previewBadge")}
+                    </span>
+                  </div>
+
+                  <h2 className="mt-3 break-words font-display text-h2 font-semibold text-text-primary">
+                    {packTitle}
+                  </h2>
+
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2 text-caption tabular-nums">
+                    <span className="rounded-pill bg-surface-2 px-2.5 py-1 font-semibold text-text-primary">
+                      {t("packs.totalQcm", { count: pack.totalQuestions.toLocaleString(numLocale) })}
+                    </span>
+                    <span className="rounded-pill border border-border bg-surface-2/60 px-2.5 py-1 font-medium text-text-secondary">
+                      {t(
+                        pack.kind === "residanat" || pack.kind === "annales"
+                          ? "packs.specialtiesCount"
+                          : "packs.modulesCount",
+                        { count: pack.modules.length.toLocaleString(numLocale) }
+                      )}
+                    </span>
+                    {minExamYear !== null && maxExamYear !== null ? (
+                      <span className="rounded-pill border border-border bg-surface-2/60 px-2.5 py-1 font-medium text-text-secondary">
+                        {minExamYear === maxExamYear
+                          ? t("packs.yearsSingle", { year: minExamYear })
+                          : t("packs.yearsRange", { min: minExamYear, max: maxExamYear })}
+                      </span>
+                    ) : null}
+                    {visibleTypeChips.map((entry) => (
+                      <span
+                        key={entry.type}
+                        className="rounded-pill border border-border bg-surface-2/40 px-2.5 py-1 font-medium text-text-secondary"
+                      >
+                        {entry.type} · {entry.count.toLocaleString(numLocale)}
+                      </span>
+                    ))}
+                  </div>
+
+                  <p className="mt-3 text-meta text-text-secondary">
+                    {packAccessLabel
+                      ? t("packs.lockedOtherSubDesc", { scope: packAccessLabel })
+                      : t("packs.lockedFreeDesc")}
+                  </p>
+                </div>
+
+                <div className="flex flex-col gap-3 rounded-card border border-border bg-surface-2/70 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="font-display text-h3 font-bold text-text-primary tabular-nums">
+                      {t("packs.fromPricePerMonth", { price: fmt(startingPriceDzd) })}
+                    </p>
+                    {pack.pricing?.durations ? (
+                      <p className="mt-1 text-caption text-text-secondary tabular-nums">
+                        1 mois : {fmt(pack.pricing.durations["1m"].finalDzd)} DA · 3 mois :{" "}
+                        {fmt(pack.pricing.durations["3m"].finalDzd)} DA · 1 an :{" "}
+                        {fmt(pack.pricing.durations["1y"].finalDzd)} DA
+                      </p>
+                    ) : null}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link
+                      href={upgradeHref}
+                      data-pack-detail-buy-cta
+                      className="inline-flex min-h-touch-target w-full shrink-0 items-center justify-center rounded-pill bg-accent-qcm px-5 text-meta font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:w-auto"
+                    >
+                      {t("packs.buyPack")}
+                    </Link>
+                    <Link
+                      href="/qcm"
+                      className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-text-primary transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                    >
+                      {t("packs.backToPacks")}
+                    </Link>
+                    {!isAnnalesPack ? (
+                      <Link
+                        href="/qcm/packs/annales-national"
+                        className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-text-secondary transition hover:bg-surface-3 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                      >
+                        {t("rb.tryFreeAnnalesCta")}
+                      </Link>
+                    ) : null}
+                  </div>
+                </div>
+              </Card>
+
+              {/* b) Value Strip ("Ce qui est inclus") */}
+              <section aria-label={t("packs.previewIncludedTitle")} className="flex flex-col gap-2.5">
+                <h3 className="text-caption font-semibold uppercase tracking-wide text-text-tertiary">
+                  {t("packs.previewIncludedTitle")}
+                </h3>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  {includedFeatures.map((feat) => (
+                    <div
+                      key={feat.label}
+                      className="flex min-w-0 items-center gap-3 rounded-card border border-border bg-surface-1 px-3.5 py-3 shadow-card"
+                    >
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-input bg-surface-2 text-accent-soft">
+                        <Icon name={feat.icon} size={16} />
+                      </span>
+                      <span className="min-w-0 break-words text-meta font-medium text-text-primary">
+                        {feat.label}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              {/* c) Exam Years Strip */}
+              {sortedExamYears.length > 0 ? (
+                <section aria-label={t("packs.previewExamYearsTitle")} className="flex flex-col gap-2">
+                  <h3 className="text-caption font-semibold uppercase tracking-wide text-text-tertiary">
+                    {t("packs.previewExamYearsTitle")}
+                  </h3>
+                  <div className="-mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-1">
+                    {sortedExamYears.map((entry) => (
+                      <span
+                        key={entry.examYear}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-pill border border-border bg-surface-2 px-3 py-1.5 text-caption font-semibold tabular-nums text-text-primary"
+                      >
+                        <span>{entry.examYear}</span>
+                        <span className="text-text-secondary">
+                          ({entry.count.toLocaleString(numLocale)})
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+
+              {/* d) Searchable, Expandable Read-Only Module & Course Explorer */}
+              <section
+                aria-label={t("packs.previewSyllabusTitle")}
+                className="flex flex-col gap-3"
+              >
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="font-display text-h3 font-semibold text-text-primary">
+                    {t("packs.previewSyllabusTitle")}
+                  </h3>
+                  <span className="text-caption tabular-nums text-text-secondary">
                     {t(
                       pack.kind === "residanat" || pack.kind === "annales"
                         ? "packs.specialtiesCount"
                         : "packs.modulesCount",
                       { count: pack.modules.length.toLocaleString(numLocale) }
                     )}
+                    {totalPreviewCours > 0 ? (
+                      <>
+                        {" · "}
+                        {t(
+                          totalPreviewCours === 1 ? "packs.coursCountOne" : "packs.coursCountMany",
+                          { count: totalPreviewCours.toLocaleString(numLocale) }
+                        )}
+                      </>
+                    ) : null}
                   </span>
                 </div>
-                <p className="mt-3 text-meta text-text-secondary">
-                  {packAccessLabel
-                    ? t("packs.lockedOtherSubDesc", { scope: packAccessLabel })
-                    : t("packs.lockedFreeDesc")}
-                </p>
-              </div>
 
-              <div className="rounded-control border border-border bg-surface-1 px-4 py-3">
-                <p className="font-display text-h3 font-bold text-text-primary tabular-nums">
-                  {t("packs.fromPricePerMonth", { price: fmt(startingPriceDzd) })}
-                </p>
-                {pack.pricing?.durations ? (
-                  <p className="mt-1 text-caption text-text-secondary tabular-nums">
-                    1 mois : {fmt(pack.pricing.durations["1m"].finalDzd)} DA · 3 mois :{" "}
-                    {fmt(pack.pricing.durations["3m"].finalDzd)} DA · 1 an :{" "}
-                    {fmt(pack.pricing.durations["1y"].finalDzd)} DA
-                  </p>
-                ) : null}
-              </div>
+                {/* Live search input (text-[16px] prevents iOS Safari zoom) */}
+                <div className="relative">
+                  <label htmlFor="locked-pack-syllabus-search" className="sr-only">
+                    {t("packs.previewSearchLabel")}
+                  </label>
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute inset-y-0 start-3.5 flex items-center text-text-tertiary"
+                  >
+                    <Icon name="search" size={16} />
+                  </span>
+                  <input
+                    id="locked-pack-syllabus-search"
+                    type="search"
+                    value={previewSearch}
+                    onChange={(e) => setPreviewSearch(e.target.value)}
+                    placeholder={t("packs.previewSearchPlaceholder")}
+                    className="min-h-touch-target w-full rounded-input border border-border bg-surface-2 ps-10 pe-10 text-[16px] text-text-primary placeholder:text-text-tertiary transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  />
+                  {isPreviewSearching ? (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewSearch("")}
+                      aria-label={t("packs.previewClearSearch")}
+                      className="absolute inset-y-0 end-2 flex min-w-touch-target items-center justify-center text-text-tertiary transition hover:text-text-primary"
+                    >
+                      <Icon name="close" size={16} />
+                    </button>
+                  ) : null}
+                </div>
 
-              <div className="flex flex-wrap gap-2">
+                {previewFiltered.length === 0 ? (
+                  <Card className="flex flex-col items-start gap-3 bg-surface-1">
+                    <p className="text-meta text-text-secondary">
+                      {isPreviewSearching
+                        ? t("packs.previewSearchEmpty")
+                        : t("packs.emptyModules")}
+                    </p>
+                    {isPreviewSearching ? (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewSearch("")}
+                        className="inline-flex min-h-touch-target items-center justify-center rounded-pill border border-border bg-surface-2 px-4 text-meta font-semibold text-text-primary transition hover:bg-surface-3"
+                      >
+                        {t("packs.previewClearSearch")}
+                      </button>
+                    ) : null}
+                  </Card>
+                ) : (
+                  <ul className="flex flex-col gap-2.5">
+                    {previewFiltered.map(({ mod, matchingCours, forceExpand }) => {
+                      const expanded =
+                        isPreviewSearching ||
+                        forceExpand ||
+                        activePreviewExpanded.includes(mod.category);
+
+                      return (
+                        <li
+                          key={mod.category}
+                          className="overflow-hidden rounded-card border border-border bg-surface-1 shadow-card"
+                        >
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            onClick={() =>
+                              setPreviewExpanded((prev) =>
+                                toggle(prev ?? defaultExpandedCategories, mod.category)
+                              )
+                            }
+                            className="flex min-h-touch-target w-full items-center justify-between gap-3 px-4 py-3 text-start transition hover:bg-surface-2/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                          >
+                            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                              <span className="mt-0.5 shrink-0 text-text-secondary" aria-hidden>
+                                <Icon name={expanded ? "chevronDown" : "chevronRight"} size={18} />
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <p className="break-words font-display text-body font-semibold text-text-primary">
+                                  {mod.category}
+                                </p>
+                                <p className="mt-0.5 text-caption tabular-nums text-text-secondary">
+                                  {t(
+                                    mod.cours.length === 1
+                                      ? "packs.coursCountOne"
+                                      : "packs.coursCountMany",
+                                    { count: mod.cours.length.toLocaleString(numLocale) }
+                                  )}
+                                </p>
+                              </div>
+                            </div>
+                            <span className="shrink-0 rounded-pill bg-surface-2 px-2.5 py-1 text-caption font-semibold tabular-nums text-text-primary">
+                              {t("packs.totalQcm", { count: mod.total.toLocaleString(numLocale) })}
+                            </span>
+                          </button>
+
+                          {expanded ? (
+                            <div className="border-t border-border bg-surface-2/35">
+                              {matchingCours.length > 0 ? (
+                                <ul className="divide-y divide-border">
+                                  {matchingCours.map((c) => (
+                                    <li key={c.subcategory}>
+                                      <Link
+                                        href={upgradeHref}
+                                        className="flex min-h-touch-target items-center justify-between gap-3 px-4 py-2.5 transition hover:bg-surface-2/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                                      >
+                                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                                          <svg
+                                            viewBox="0 0 24 24"
+                                            width={14}
+                                            height={14}
+                                            fill="none"
+                                            stroke="currentColor"
+                                            strokeWidth={2}
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            aria-hidden
+                                            focusable="false"
+                                            className="shrink-0 text-text-tertiary"
+                                          >
+                                            <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                                            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                                          </svg>
+                                          <span className="min-w-0 break-words text-meta font-medium text-text-primary">
+                                            {c.subcategory}
+                                          </span>
+                                        </div>
+                                        <span className="shrink-0 rounded-pill border border-border bg-surface-1 px-2.5 py-0.5 text-caption font-semibold tabular-nums text-text-secondary">
+                                          {t("packs.totalQcm", {
+                                            count: c.total.toLocaleString(numLocale),
+                                          })}
+                                        </span>
+                                      </Link>
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : null}
+
+                              <div className="flex items-center justify-end border-t border-border/70 bg-surface-1/60 px-4 py-2">
+                                <Link
+                                  href={upgradeHref}
+                                  className="inline-flex min-h-touch-target items-center gap-1.5 text-caption font-semibold text-accent-soft transition hover:underline"
+                                >
+                                  <span>{t("packs.unlockToPractice")}</span>
+                                  <Icon name="arrowRight" size={14} />
+                                </Link>
+                              </div>
+                            </div>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+
+              {/* Bottom conversion bar */}
+              <Card className="flex flex-col gap-3 border-accent-qcm/35 bg-surface-1 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-meta text-text-secondary">{t("packs.previewFooterHint")}</p>
                 <Link
                   href={upgradeHref}
-                  data-pack-detail-buy-cta
-                  className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill bg-accent-primary px-6 text-body font-semibold text-on-accent transition hover:brightness-110"
+                  className="inline-flex min-h-touch-target w-full shrink-0 items-center justify-center rounded-pill bg-accent-qcm px-5 text-meta font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:w-auto"
                 >
-                  {t("packs.buyPack")}
+                  {t("packs.unlockToPractice")}
                 </Link>
-                <Link
-                  href="/qcm"
-                  className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-text-primary transition hover:bg-surface-2"
-                >
-                  {t("packs.backToPacks")}
-                </Link>
-                <Link
-                  href="/qcm/packs/annales-national"
-                  className="inline-flex min-h-touch-target shrink-0 items-center justify-center rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-text-secondary transition hover:bg-surface-2 hover:text-text-primary"
-                >
-                  {t("rb.tryFreeAnnalesCta")}
-                </Link>
-              </div>
-            </Card>
+              </Card>
+            </div>
           );
         }
 

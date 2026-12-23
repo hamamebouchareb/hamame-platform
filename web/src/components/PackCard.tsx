@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type I18nKey } from "@/lib/i18n";
 import { accentVar, type AccentTone } from "@/components/FeatureCard";
+import { Icon } from "@/components/Icon";
 import { cx } from "@/lib/cx";
 import type { PackSummary } from "@/lib/types";
 
@@ -191,27 +192,43 @@ export function PackCard({
           ) : null}
         </div>
 
-        {/* Price block in DA (DZD) */}
-        <div
-          data-pack-price-block
-          className="mt-3 rounded-control border border-border bg-surface-2/70 px-3 py-2"
-        >
-          {isTotalDiscount ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-meta text-text-tertiary line-through tabular-nums">
-                {fmt(startingPriceDzd)} DA
-              </span>
-              <span className="font-display text-h3 font-bold text-success tabular-nums">0 DA</span>
-              <span className="rounded-pill bg-success/15 px-2 py-0.5 text-caption font-semibold text-success">
-                {t("packs.freeOfferTag")}
-              </span>
-            </div>
-          ) : (
-            <p className="text-meta font-semibold text-text-primary tabular-nums">
-              {t("packs.fromPricePerMonth", { price: fmt(startingPriceDzd) })}
-            </p>
-          )}
-        </div>
+        {/* Active subscription status pill (unlocked) OR price block in DA (locked / free) */}
+        {pack.access === "unlocked" && !isFree ? (
+          <div
+            data-pack-active-access
+            className="mt-3 flex flex-wrap items-center gap-2 rounded-control border border-success/35 bg-success/10 px-3 py-2"
+          >
+            <span className="inline-flex items-center gap-1.5 text-meta font-semibold text-success">
+              <Icon name="check" size={15} className="shrink-0" />
+              <span>{t("packs.activeAccess")}</span>
+            </span>
+            <span aria-hidden className="text-text-tertiary">·</span>
+            <span className="text-caption text-text-secondary">
+              {t("packs.includedInPlan")}
+            </span>
+          </div>
+        ) : (
+          <div
+            data-pack-price-block
+            className="mt-3 rounded-control border border-border bg-surface-2/70 px-3 py-2"
+          >
+            {isTotalDiscount ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-meta text-text-tertiary line-through tabular-nums">
+                  {fmt(startingPriceDzd)} DA
+                </span>
+                <span className="font-display text-h3 font-bold text-success tabular-nums">0 DA</span>
+                <span className="rounded-pill bg-success/15 px-2 py-0.5 text-caption font-semibold text-success">
+                  {t("packs.freeOfferTag")}
+                </span>
+              </div>
+            ) : (
+              <p className="text-meta font-semibold text-text-primary tabular-nums">
+                {t("packs.fromPricePerMonth", { price: fmt(startingPriceDzd) })}
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="min-w-0">
@@ -248,7 +265,7 @@ export function PackCard({
           </>
         ) : null}
 
-        {/* Single primary CTA: unlocked -> Accéder au pack, locked -> Acheter directly */}
+        {/* Primary CTA: unlocked -> Accéder au pack; locked -> Acheter + Voir le contenu */}
         <div className="mt-3.5">
           {isUnlocked ? (
             <Link
@@ -262,13 +279,38 @@ export function PackCard({
               {t("packs.accessPack")} →
             </Link>
           ) : (
-            <Link
-              href={buyHref}
-              data-pack-buy-btn
-              className="inline-flex min-h-touch-target w-full items-center justify-center gap-1 rounded-pill bg-accent-primary px-4 text-meta font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-            >
-              {t("packs.buyPack")}
-            </Link>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <Link
+                href={buyHref}
+                data-pack-buy-btn
+                className="inline-flex min-h-touch-target min-w-0 items-center justify-center gap-1.5 rounded-pill bg-accent-primary px-3.5 text-center text-meta font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+              >
+                <span className="truncate">{t("packs.buyPack")}</span>
+              </Link>
+              <Link
+                href={studyHref}
+                data-pack-preview-btn
+                className="inline-flex min-h-touch-target min-w-0 items-center justify-center gap-1.5 rounded-pill border border-border bg-surface-2 px-3.5 text-center text-meta font-semibold text-text-primary transition hover:border-border-strong hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width={15}
+                  height={15}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden
+                  focusable="false"
+                  className="shrink-0 text-text-secondary"
+                >
+                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+                <span className="truncate">{t("packs.previewContent")}</span>
+              </Link>
+            </div>
           )}
         </div>
       </div>
