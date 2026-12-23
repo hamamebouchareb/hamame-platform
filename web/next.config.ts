@@ -14,6 +14,20 @@ const nextConfig: NextConfig = {
   // pages serve SSR HTML but never hydrate — client effects (like the /messages
   // auth redirect) never run. Allow the loopback host used by the e2e harness.
   allowedDevOrigins: ["127.0.0.1", "localhost"],
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          {
+            key: "Content-Security-Policy",
+            value:
+              "img-src 'self' data: blob: https://*.supabase.co https://*.r2.cloudflarestorage.com https:",
+          },
+        ],
+      },
+    ];
+  },
   async rewrites() {
     const upstream = (
       process.env.API_UPSTREAM_URL?.trim() ||

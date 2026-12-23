@@ -284,3 +284,39 @@ test("Supabase fallback is used for uploadReceipt and signedReceiptUrl when R2 v
     "https://demo.supabase.co/storage/v1/object/sign/wallet-receipts/u1/r1.png?token=abc123"
   );
 });
+
+test("Supabase signedReceiptUrl normalizes /storage/v1 prefix and absolute URLs without duplication", async () => {
+  const cases: Array<{ returned: string; expected: string }> = [
+    {
+      returned: "/object/sign/wallet-receipts/u1/a.png?token=t1",
+      expected: "https://demo.supabase.co/storage/v1/object/sign/wallet-receipts/u1/a.png?token=t1",
+    },
+    {
+      returned: "/storage/v1/object/sign/wallet-receipts/u1/b.png?token=t2",
+      expected: "https://demo.supabase.co/storage/v1/object/sign/wallet-receipts/u1/b.png?token=t2",
+    },
+    {
+      returned: "https://demo.supabase.co/storage/v1/object/sign/wallet-receipts/u1/c.png?token=t3",
+      expected: "https://demo.supabase.co/storage/v1/object/sign/wallet-receipts/u1/c.png?token=t3",
+    },
+  ];
+
+  for (const tc of cases) {
+    let signed: string | null = null;
+    await withEnvAndFetch(
+      {
+        SUPABASE_URL: "https://demo.supabase.co/",
+        SUPABASE_SERVICE_ROLE_KEY: "sb-service-key",
+      },
+      async () =>
+        new Response(JSON.stringify({ signedURL: tc.returned }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      async () => {
+        signed = await signedReceiptUrl("u1/test.png");
+      }
+    );
+    assert.equal(signed, tc.expected);
+  }
+});

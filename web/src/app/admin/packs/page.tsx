@@ -222,7 +222,7 @@ function isRowDirty(row: AdminPackRow, draft: DraftRow | undefined): boolean {
 
 export default function AdminPacksPage() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
   const toast = useToast();
   const canFetch = isHydrated && !!user;
   const allowed = isAdminRole(user?.roles);
@@ -285,6 +285,7 @@ export default function AdminPacksPage() {
   // included in the student's rejection notification).
   const [orderNotes, setOrderNotes] = useState<Record<string, string>>({});
   const [receiptModal, setReceiptModal] = useState<{ orderRef: string; url: string } | null>(null);
+  const [receiptImgState, setReceiptImgState] = useState<"loading" | "loaded" | "error">("loading");
   const [loadingReceiptId, setLoadingReceiptId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -667,6 +668,7 @@ export default function AdminPacksPage() {
     try {
       const res = await apiFetch<{ url: string | null; note?: string }>(`/admin/orders/${order.id}/receipt`);
       if (res.url) {
+        setReceiptImgState("loading");
         setReceiptModal({ orderRef: order.orderRef, url: res.url });
       } else {
         toast.info({ title: res.note ?? t("adminPacks.receiptLocalOnly") });
@@ -1904,13 +1906,62 @@ export default function AdminPacksPage() {
         }
       >
         {receiptModal ? (
-          <div data-receipt-modal-body className="flex justify-center overflow-hidden rounded-control border border-border bg-surface-2/60 p-2">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={receiptModal.url}
-              alt={t("adminPacks.receiptModalTitle", { ref: receiptModal.orderRef })}
-              className="max-h-[70vh] w-auto max-w-full rounded-control object-contain"
-            />
+          <div
+            data-receipt-modal-body
+            className="relative flex min-h-[200px] items-center justify-center overflow-hidden rounded-control border border-border bg-surface-2/60 p-2"
+          >
+            {receiptImgState === "loading" ? (
+              <div
+                aria-live="polite"
+                className="flex flex-col items-center justify-center gap-2 py-8 text-center text-meta text-text-secondary"
+              >
+                <span
+                  aria-hidden
+                  className="h-6 w-6 animate-spin rounded-pill border-2 border-border-strong border-t-accent-qcm"
+                />
+                <span>{t("common.loading")}…</span>
+              </div>
+            ) : null}
+
+            {receiptImgState === "error" ? (
+              <div
+                role="alert"
+                className="flex flex-col items-center justify-center gap-3 px-4 py-8 text-center"
+              >
+                <p className="text-meta font-semibold text-text-primary">
+                  {lang === "en"
+                    ? "Unable to preview the receipt image here."
+                    : "Impossible d'afficher l'aperçu du reçu ici."}
+                </p>
+                <p className="max-w-md text-caption text-text-secondary">
+                  {lang === "en"
+                    ? "The image could not be loaded inside the modal. Open it directly in a new tab to inspect the receipt."
+                    : "L'image n'a pas pu être chargée dans la fenêtre. Ouvrez-la directement dans un nouvel onglet pour consulter le reçu."}
+                </p>
+                <a
+                  href={receiptModal.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-touch-target items-center justify-center rounded-pill bg-accent-qcm px-5 text-meta font-semibold text-on-accent transition hover:brightness-110"
+                >
+                  {t("adminPacks.openNewTab")}
+                </a>
+              </div>
+            ) : (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                key={receiptModal.url}
+                src={receiptModal.url}
+                alt={t("adminPacks.receiptModalTitle", { ref: receiptModal.orderRef })}
+                referrerPolicy="no-referrer"
+                onLoad={() => setReceiptImgState("loaded")}
+                onError={() => setReceiptImgState("error")}
+                className={cx(
+                  "max-h-[70vh] w-auto max-w-full rounded-control object-contain transition-opacity duration-200",
+                  receiptImgState === "loaded" ? "opacity-100" : "pointer-events-none absolute h-0 w-0 opacity-0"
+                )}
+              />
+            )}
           </div>
         ) : null}
       </Modal>

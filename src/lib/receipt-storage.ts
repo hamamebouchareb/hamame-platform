@@ -285,6 +285,18 @@ export async function deleteReceipt(path: string): Promise<void> {
   });
 }
 
+function resolveSupabaseSignedUrl(baseUrl: string, rawSignedUrl: string): string {
+  const trimmed = rawSignedUrl.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  const normalizedPath = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  if (normalizedPath.startsWith("/storage/v1/")) {
+    return `${baseUrl}${normalizedPath}`;
+  }
+  return `${baseUrl}/storage/v1${normalizedPath}`;
+}
+
 export async function signedReceiptUrl(path: string): Promise<string | null> {
   const r2 = r2Config();
   if (r2) {
@@ -300,8 +312,12 @@ export async function signedReceiptUrl(path: string): Promise<string | null> {
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!response.ok) return null;
-  const body = (await response.json().catch(() => null)) as { signedURL?: string } | null;
-  return body?.signedURL ? `${sb.url}/storage/v1${body.signedURL}` : null;
+  const body = (await response.json().catch(() => null)) as {
+    signedURL?: string;
+    signedUrl?: string;
+  } | null;
+  const rawSignedUrl = body?.signedURL ?? body?.signedUrl;
+  return rawSignedUrl ? resolveSupabaseSignedUrl(sb.url, rawSignedUrl) : null;
 }
 
 // Magic-byte sniff so a renamed non-image can't be stored as a "receipt".
