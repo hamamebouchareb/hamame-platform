@@ -139,6 +139,7 @@ async function loadQuestionAccess(userId: string): Promise<QuestionAccess> {
 const sessionScopeSelect = {
   examYear: true,
   sittingLabel: true,
+  packFaculties: true,
   category: true,
   unit: {
     select: {
@@ -169,6 +170,7 @@ function hasSessionQuestionAccess(access: QuestionAccess, question: ScopedQuesti
       facultySlug: module.year.faculty.slug,
       examYear: question.examYear,
       sittingLabel: question.sittingLabel,
+      packFaculties: question.packFaculties,
       category: question.category,
     },
   });
@@ -629,6 +631,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     unitId?: string;
     examYear?: number | null;
     sittingLabel?: string | null;
+    packFaculties?: string[];
     category?: string | null;
   };
   let candidates: CandidateRow[];
@@ -645,6 +648,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
             unitId: true,
             examYear: true,
             sittingLabel: true,
+            packFaculties: true,
             category: true,
           },
         })
@@ -774,6 +778,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
           facultySlug: facultySlugMeta,
           examYear: question.examYear ?? null,
           sittingLabel: question.sittingLabel ?? null,
+          packFaculties: question.packFaculties ?? null,
           category: question.category ?? null,
         },
         packAccesses,
@@ -1545,6 +1550,7 @@ type SessionResultRow = {
   exam_year: number | null;
   category: string | null;
   sitting_label: string | null;
+  pack_faculties?: string[] | null;
   unit_id: string;
   module_id: string;
   year_id: string;
@@ -1578,6 +1584,7 @@ export function formatSessionResult(
       facultySlug: row.faculty_slug,
       examYear: row.exam_year,
       sittingLabel: row.sitting_label,
+      packFaculties: row.pack_faculties ?? null,
       category: row.category,
     },
   });
@@ -1627,6 +1634,7 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
         q.exam_year,
         q.category,
         q.sitting_label,
+        q.pack_faculties,
         q.unit_id,
         u.module_id,
         m.year_id,

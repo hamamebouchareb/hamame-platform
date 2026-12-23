@@ -443,7 +443,7 @@ async function computeQuestionCounts(
     baseClauses.push(
       enforcedSittingFac === UNSPECIFIED_SITTING_FACULTY
         ? Prisma.sql`(q.sitting_label IS NULL OR btrim(q.sitting_label) = '' OR q.sitting_label = 'Externat' OR q.sitting_label LIKE 'Externat %' OR q.sitting_label = 'Résidanat' OR q.sitting_label LIKE 'Résidanat %')`
-        : Prisma.sql`(q.sitting_label = ${enforcedSittingFac} OR q.sitting_label LIKE ${`${enforcedSittingFac} %`})`
+        : Prisma.sql`(q.sitting_label = ${enforcedSittingFac} OR q.sitting_label LIKE ${`${enforcedSittingFac} %`} OR ${enforcedSittingFac} = ANY(q.pack_faculties))`
     );
   }
 
@@ -488,7 +488,7 @@ async function computeQuestionCounts(
           sittingFaculties.map((fac) =>
             fac === UNSPECIFIED_SITTING_FACULTY
               ? Prisma.sql`(sitting_label IS NULL OR btrim(sitting_label) = '' OR sitting_label = 'Externat' OR sitting_label LIKE 'Externat %' OR sitting_label = 'Résidanat' OR sitting_label LIKE 'Résidanat %')`
-              : Prisma.sql`(sitting_label = ${fac} OR sitting_label LIKE ${`${fac} %`})`
+              : Prisma.sql`(sitting_label = ${fac} OR sitting_label LIKE ${`${fac} %`} OR ${fac} = ANY(pack_faculties))`
           ),
           " OR "
         )})`
@@ -587,6 +587,7 @@ async function computeQuestionCounts(
         q.type,
         q.exam_year,
         q.sitting_label,
+        q.pack_faculties,
         q.period,
         q.category,
         q.subcategory

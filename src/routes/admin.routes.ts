@@ -1845,6 +1845,7 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
           y.label AS year_label,
           f.slug AS faculty_slug,
           q.sitting_label,
+          q.pack_faculties,
           q.category,
           q.exam_year
         FROM questions q
@@ -1893,7 +1894,7 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
         OR (
           b.year_label <> 'Résidanat'
           AND COALESCE(btrim(b.category), '') <> ALL(${excludedCategories}::text[])
-          AND (b.sitting_label = fac.sitting_fac OR b.sitting_label LIKE fac.sitting_fac || ' %')
+          AND (b.sitting_label = fac.sitting_fac OR b.sitting_label LIKE fac.sitting_fac || ' %' OR fac.sitting_fac = ANY(b.pack_faculties))
         )
       )
       GROUP BY fac.faculty_slug

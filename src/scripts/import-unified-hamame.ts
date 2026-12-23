@@ -23,6 +23,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { PrismaClient } from "@prisma/client";
 import { canonicalEpreuve, RESIDANAT_FACULTIES, RESIDANAT_TRACK, RESIDANAT_YEAR_LABEL } from "../lib/residanat-taxonomy";
+import { extractSittingFacultyFromLabel } from "../lib/pack-scope";
 
 interface UnifiedChoice {
   key: string;
@@ -37,6 +38,7 @@ interface UnifiedRecord {
   module: string;
   cours: string;
   faculty: string | null;
+  packFaculties?: string[];
   examYear: number | null;
   type: string;
   stem: string;
@@ -45,7 +47,19 @@ interface UnifiedRecord {
   hasAnswer: boolean;
   explanation: { main?: string; choices?: Record<string, string> };
   hasExplanation: boolean;
+  isParaphrased?: boolean;
   clinicalCase: { groupId?: string | null; story?: string | null } | null;
+}
+
+function mergeFacArrays(...lists: (readonly string[] | null | undefined)[]): string[] {
+  const set = new Set<string>();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === "string" && item.trim()) set.add(item.trim());
+    }
+  }
+  return [...set].sort();
 }
 
 interface Args {
@@ -244,15 +258,19 @@ async function main() {
   const raw = fs.readFileSync(args.file, "utf8");
   const lines = raw.split("\n").filter((l) => l.length > 0);
   const records: UnifiedRecord[] = lines.map((l) => JSON.parse(l) as UnifiedRecord);
-  const jsonlIds = new Set(records.map((r) => r.id));
+  const recordById = new Map<string, UnifiedRecord>();
+  for (const r of records) recordById.set(r.id, r);
+  const jsonlIds = new Set(recordById.keys());
   console.log(`Loaded ${records.length} unified records (${jsonlIds.size} unique external_ids).`);
 
   const prisma = new PrismaClient({ datasourceUrl: url });
   try {
-    // --- STEP 1: Load existing questions & match for external_id backfill ---
-    console.log("Loading existing DB questions for external_id backfill check...");
+    // --- STEP 1: Load existing questions & match for external_id + pack_faculties backfill ---
+    // IMPORTANT: Never SELECT pack_faculties here so dry-run works safely BEFORE the migration is deployed.
+    console.log("Loading existing DB questions for external_id & packFaculties check...");
     const existingExternalIds = new Set<string>();
     const backfillPairs: { id: string; externalId: string }[] = [];
+    const packFacultiesUpdates: { id: string; packFaculties: string[] }[] = [];
     let existingCount = 0;
     let alreadyTagged = 0;
     let cursor: string | undefined = undefined;
@@ -262,6 +280,7 @@ async function main() {
       const batch: {
         id: string;
         externalId: string | null;
+        sittingLabel: string | null;
         bodyRichtext: unknown;
         options: { bodyText: string }[];
       }[] = await withRetry("load-existing", () =>
@@ -272,6 +291,7 @@ async function main() {
           select: {
             id: true,
             externalId: true,
+            sittingLabel: true,
             bodyRichtext: true,
             options: { select: { bodyText: true } },
           },
@@ -282,35 +302,49 @@ async function main() {
       cursor = batch[batch.length - 1].id;
 
       for (const row of batch) {
+        let matchedExtId: string | null = null;
         if (row.externalId) {
           alreadyTagged++;
           existingExternalIds.add(row.externalId);
-          continue;
-        }
-        const fullText = extractBodyText(row.bodyRichtext);
-        const optTexts = row.options.map((o) => o.bodyText);
-        const h1 = makeHashId(fullText, optTexts);
-        let matched: string | null = null;
-        if (jsonlIds.has(h1) && !existingExternalIds.has(h1)) {
-          matched = h1;
+          matchedExtId = row.externalId;
         } else {
-          const splitIdx = fullText.lastIndexOf("\n\n");
-          if (splitIdx !== -1) {
-            const h2 = makeHashId(fullText.slice(splitIdx + 2), optTexts);
-            if (jsonlIds.has(h2) && !existingExternalIds.has(h2)) {
-              matched = h2;
+          const fullText = extractBodyText(row.bodyRichtext);
+          const optTexts = row.options.map((o) => o.bodyText);
+          const h1 = makeHashId(fullText, optTexts);
+          if (jsonlIds.has(h1) && !existingExternalIds.has(h1)) {
+            matchedExtId = h1;
+          } else {
+            const splitIdx = fullText.lastIndexOf("\n\n");
+            if (splitIdx !== -1) {
+              const h2 = makeHashId(fullText.slice(splitIdx + 2), optTexts);
+              if (jsonlIds.has(h2) && !existingExternalIds.has(h2)) {
+                matchedExtId = h2;
+              }
             }
           }
+          if (matchedExtId) {
+            existingExternalIds.add(matchedExtId);
+            backfillPairs.push({ id: row.id, externalId: matchedExtId });
+          }
         }
-        if (matched) {
-          existingExternalIds.add(matched);
-          backfillPairs.push({ id: row.id, externalId: matched });
+
+        if (matchedExtId) {
+          const rec = recordById.get(matchedExtId);
+          const existingSittingFac = extractSittingFacultyFromLabel(row.sittingLabel);
+          const desiredFacs = mergeFacArrays(
+            rec?.packFaculties,
+            rec?.faculty ? [rec.faculty] : [],
+            existingSittingFac ? [existingSittingFac] : []
+          );
+          if (desiredFacs.length > 0) {
+            packFacultiesUpdates.push({ id: row.id, packFaculties: desiredFacs });
+          }
         }
       }
     }
 
     console.log(
-      `Existing DB questions: ${existingCount} | already tagged: ${alreadyTagged} | backfill matches: ${backfillPairs.length}`
+      `Existing DB questions: ${existingCount} | already tagged: ${alreadyTagged} | backfill matches: ${backfillPairs.length} | packFaculties updates: ${packFacultiesUpdates.length}`
     );
 
     // Compute net-new records
@@ -346,16 +380,34 @@ async function main() {
     const uKey = (mId: string, name: string) => `${mId}||${name}`;
     const unitByKey = new Map(units.map((u) => [uKey(u.moduleId, u.name), u.id]));
 
+    const neededFaculties = new Map<string, { slug: string; name: string }>();
     const neededYears = new Map<string, { facSlug: string; label: string; track: string; orderIndex: number }>();
     const neededModules = new Map<string, { yk: string; name: string }>();
     const neededUnits = new Map<string, { mk: string; name: string }>();
     const yearDistribution: Record<string, number> = {};
+    const facultyDistribution: Record<string, number> = {};
+
+    const residanatMetaBySlug = new Map(RESIDANAT_FACULTIES.map((f) => [f.slug, f]));
+
+    // Ensure fac-bejaia is tracked if missing in DB so --apply upserts it even for Externat-only Bejaia packs
+    const bejaiaDef = residanatMetaBySlug.get("fac-bejaia");
+    if (bejaiaDef && !facultyBySlug.has("fac-bejaia")) {
+      neededFaculties.set("fac-bejaia", { slug: bejaiaDef.slug, name: bejaiaDef.name });
+    }
 
     for (const r of toInsert) {
       const s = resolveScope(r);
       yearDistribution[s.yearLabel] = (yearDistribution[s.yearLabel] || 0) + 1;
-      const facId = facultyBySlug.get(s.facultySlug);
-      if (!facId) throw new Error(`Missing faculty slug in DB: ${s.facultySlug}`);
+      for (const pf of mergeFacArrays(r.packFaculties, r.faculty ? [r.faculty] : [])) {
+        facultyDistribution[pf] = (facultyDistribution[pf] || 0) + 1;
+      }
+      let facId = facultyBySlug.get(s.facultySlug);
+      if (!facId) {
+        const def = residanatMetaBySlug.get(s.facultySlug);
+        if (!def) throw new Error(`Missing faculty slug in DB and RESIDANAT_FACULTIES: ${s.facultySlug}`);
+        neededFaculties.set(s.facultySlug, { slug: def.slug, name: def.name });
+        facId = `NEW:${s.facultySlug}`;
+      }
       const yk = yearKey(facId, s.yearLabel, s.track);
       if (!yearByKey.has(yk) && !neededYears.has(yk)) {
         neededYears.set(yk, { facSlug: s.facultySlug, label: s.yearLabel, track: s.track, orderIndex: s.yearOrder });
@@ -374,14 +426,17 @@ async function main() {
             existingDbQuestions: existingCount,
             alreadyTaggedWithExternalId: alreadyTagged,
             backfillMatchesToTag: backfillPairs.length,
+            existingPackFacultiesToUpdate: packFacultiesUpdates.length,
             netNewQuestionsToInsert: toInsert.length,
             netNewApproved: newApproved,
             netNewPendingReview: newPending,
             netNewOptionsToInsert: totalOptionsToInsert,
+            newFacultiesToCreate: [...neededFaculties.keys()],
             newYearsToCreate: neededYears.size,
             distinctModuleScopesInNew: neededModules.size,
             distinctUnitScopesInNew: neededUnits.size,
             netNewByYearLabel: yearDistribution,
+            netNewPackFacultyCounts: facultyDistribution,
           },
         },
         null,
@@ -392,6 +447,19 @@ async function main() {
     if (!args.apply) {
       console.log("DRY-RUN complete. No writes performed.");
       return;
+    }
+
+    // --- APPLY STEP 0: Upsert missing faculties (e.g. fac-bejaia) ---
+    for (const def of neededFaculties.values()) {
+      const upserted = await withRetry(`upsert-faculty-${def.slug}`, () =>
+        prisma.faculty.upsert({
+          where: { slug: def.slug },
+          update: {},
+          create: { slug: def.slug, name: def.name, rolloutStatus: "live" },
+          select: { id: true },
+        })
+      );
+      facultyBySlug.set(def.slug, upserted.id);
     }
 
     // --- APPLY STEP 1: Backfill external_id on matching existing rows ---
@@ -414,17 +482,49 @@ async function main() {
       console.log("Backfill complete.");
     }
 
+    // --- APPLY STEP 1b: Union pack_faculties onto existing matched questions ---
+    if (packFacultiesUpdates.length > 0) {
+      console.log(`Updating pack_faculties on ${packFacultiesUpdates.length} existing questions...`);
+      const pfChunk = 500;
+      for (let i = 0; i < packFacultiesUpdates.length; i += pfChunk) {
+        const slice = packFacultiesUpdates.slice(i, i + pfChunk);
+        const valuesSql = slice
+          .map((p) => {
+            const arrSql = `ARRAY[${p.packFaculties.map((f) => `'${f.replace(/'/g, "''")}'`).join(",")}]::text[]`;
+            return `('${p.id}'::uuid, ${arrSql})`;
+          })
+          .join(",");
+        await withRetry(`pack-faculties-${i}`, () =>
+          prisma.$executeRawUnsafe(
+            `UPDATE questions AS q
+             SET pack_faculties = ARRAY(SELECT DISTINCT f FROM unnest(q.pack_faculties || v.facs) AS f ORDER BY f)
+             FROM (VALUES ${valuesSql}) AS v(id, facs)
+             WHERE q.id = v.id`
+          )
+        );
+      }
+      console.log("pack_faculties update complete.");
+    }
+
     // --- APPLY STEP 2: Create missing Years, Modules, Units ---
     let createdYears = 0;
+    const remappedYearKeys = new Map<string, string>();
     for (const [yk, info] of neededYears.entries()) {
       const facId = facultyBySlug.get(info.facSlug)!;
+      const realYk = yearKey(facId, info.label, info.track);
+      const existingId = yearByKey.get(realYk);
+      if (existingId) {
+        remappedYearKeys.set(yk, existingId);
+        continue;
+      }
       const created = await withRetry(`create-year-${info.label}`, () =>
         prisma.year.create({
           data: { facultyId: facId, label: info.label, track: info.track, orderIndex: info.orderIndex },
           select: { id: true },
         })
       );
-      yearByKey.set(yk, created.id);
+      yearByKey.set(realYk, created.id);
+      remappedYearKeys.set(yk, created.id);
       createdYears++;
     }
     console.log(`Created ${createdYears} missing Year(s).`);
@@ -433,7 +533,7 @@ async function main() {
     const missingModulesData: { yearId: string; name: string; orderIndex: number }[] = [];
     const modOrderByYear = new Map<string, number>();
     for (const { yk, name } of neededModules.values()) {
-      const yId = yearByKey.get(yk)!;
+      const yId = remappedYearKeys.get(yk) ?? yearByKey.get(yk)!;
       if (!moduleByKey.has(modKey(yId, name))) {
         const nextIdx = modOrderByYear.get(yId) ?? 0;
         modOrderByYear.set(yId, nextIdx + 1);
@@ -459,7 +559,7 @@ async function main() {
     const unitOrderByMod = new Map<string, number>();
     for (const { mk, name } of neededUnits.values()) {
       const [yk, modName] = mk.split("@@");
-      const yId = yearByKey.get(yk)!;
+      const yId = remappedYearKeys.get(yk) ?? yearByKey.get(yk)!;
       const mId = moduleByKey.get(modKey(yId, modName))!;
       if (!unitByKey.has(uKey(mId, name))) {
         const nextIdx = unitOrderByMod.get(mId) ?? 0;
@@ -497,6 +597,7 @@ async function main() {
         source: string;
         examYear: number | null;
         sittingLabel: string | null;
+        packFaculties: string[];
         category: string | null;
         subcategory: string | null;
         period: string | null;
@@ -530,6 +631,7 @@ async function main() {
           source: "official_exam",
           examYear: r.examYear,
           sittingLabel: s.sittingLabel,
+          packFaculties: mergeFacArrays(r.packFaculties, r.faculty ? [r.faculty] : []),
           category: s.category,
           subcategory: s.subcategory,
           period: s.period,

@@ -26,6 +26,7 @@ export const SLUG_TO_SITTING_FACULTY: Record<string, string> = {
   "fac-alger": "Alger",
   "fac-annaba": "Annaba",
   "fac-batna": "Batna",
+  "fac-bejaia": "Béjaïa",
   "fac-blida": "Blida",
   "fac-constantine": "Constantine",
   "fac-oran": "Oran",
@@ -59,6 +60,31 @@ export function matchesSittingFaculty(
   if (!sittingLabel || !sittingFaculty) return false;
   const trimmed = sittingLabel.trim();
   return trimmed === sittingFaculty || trimmed.startsWith(`${sittingFaculty} `);
+}
+
+export function matchesPackFaculty(
+  q: { sittingLabel?: string | null; packFaculties?: readonly string[] | null },
+  sittingFaculty: string
+): boolean {
+  if (!sittingFaculty) return false;
+  if (matchesSittingFaculty(q.sittingLabel, sittingFaculty)) return true;
+  return Array.isArray(q.packFaculties) && q.packFaculties.includes(sittingFaculty);
+}
+
+export function buildFacultyWhereClause(sittingFaculty: string): Prisma.QuestionWhereInput {
+  return {
+    OR: [
+      { sittingLabel: sittingFaculty },
+      { sittingLabel: { startsWith: `${sittingFaculty} ` } },
+      { packFaculties: { has: sittingFaculty } },
+    ],
+  };
+}
+
+export function buildFacultySqlClause(sittingFaculty: string, colPrefix = "q."): Prisma.Sql {
+  const sittingCol = Prisma.raw(`${colPrefix}sitting_label`);
+  const packFacCol = Prisma.raw(`${colPrefix}pack_faculties`);
+  return Prisma.sql`(${sittingCol} = ${sittingFaculty} OR ${sittingCol} LIKE ${`${sittingFaculty} %`} OR ${sittingFaculty} = ANY(${packFacCol}))`;
 }
 
 export type NormalizedYearScope =
@@ -473,6 +499,7 @@ export function isQuestionAllowedForUser(
     facultySlug?: string | null;
     examYear: number | null;
     sittingLabel: string | null;
+    packFaculties?: readonly string[] | null;
     category: string | null;
   },
   packAccess: PackAccess | readonly PackAccess[] | null,
@@ -540,14 +567,20 @@ export function isQuestionAllowedForUser(
 }
 
 function isQuestionCoveredByPack(
-  q: { yearLabel: string | null; facultyId: string | null; sittingLabel: string | null; category: string | null },
+  q: {
+    yearLabel: string | null;
+    facultyId: string | null;
+    sittingLabel: string | null;
+    packFaculties?: readonly string[] | null;
+    category: string | null;
+  },
   packAccess: PackAccess
 ): boolean {
   // 4. Externat Premium: strictly their chosen year AND their chosen college.
   if (packAccess.kind === "externat") {
     return (
       q.yearLabel === packAccess.yearLabel &&
-      matchesSittingFaculty(q.sittingLabel, packAccess.sittingFaculty)
+      matchesPackFaculty(q, packAccess.sittingFaculty)
     );
   }
 
@@ -559,7 +592,7 @@ function isQuestionCoveredByPack(
     q.yearLabel !== null &&
     EXTERNAT_YEAR_LABELS.includes(q.yearLabel) &&
     !(EXCLUDED_RESIDANAT_EXTERNAT_MODULES as readonly string[]).includes((q.category ?? "").trim()) &&
-    matchesSittingFaculty(q.sittingLabel, packAccess.sittingFaculty)
+    matchesPackFaculty(q, packAccess.sittingFaculty)
   ) {
     return true;
   }

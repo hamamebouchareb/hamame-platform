@@ -30,6 +30,7 @@ export const RESIDANAT_FACULTIES: readonly ResidanatFaculty[] = [
   { code: "sba", slug: "fac-sidi-bel-abbes", name: "Faculté de Médecine de Sidi Bel Abbès", wilaya: "Sidi Bel Abbès" },
   { code: "tiz", slug: "fac-tizi-ouzou", name: "Faculté de Médecine de Tizi Ouzou", wilaya: "Tizi Ouzou" },
   { code: "bat", slug: "fac-batna", name: "Faculté de Médecine de Batna", wilaya: "Batna" },
+  { code: "bej", slug: "fac-bejaia", name: "Faculté de Médecine — Béjaïa", wilaya: "Béjaïa" },
 ];
 
 export const RESIDANAT_YEAR_LABEL = "Résidanat";

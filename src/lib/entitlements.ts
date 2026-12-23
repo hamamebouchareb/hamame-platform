@@ -796,6 +796,7 @@ export function isQuestionEntitled(
     moduleId?: string | null;
     facultyId?: string | null;
     sittingLabel?: string | null;
+    packFaculties?: readonly string[] | null;
   }
 ): boolean {
   if (hasFullFacultyAccess(entitlements)) return true;
@@ -821,7 +822,9 @@ export function isQuestionEntitled(
       if (grant.moduleIds.length > 0 && (!q.moduleId || !grant.moduleIds.includes(q.moduleId))) continue;
       const sittingMatches =
         genericExternat ||
-        (sittingPrefix !== null && sittingPrefix.toLowerCase() === grant.sittingFaculty.toLowerCase());
+        (sittingPrefix !== null && sittingPrefix.toLowerCase() === grant.sittingFaculty.toLowerCase()) ||
+        (Array.isArray(q.packFaculties) &&
+          q.packFaculties.some((pf) => pf.toLowerCase() === grant.sittingFaculty.toLowerCase()));
       if (sittingMatches) return true;
     }
   }
@@ -840,6 +843,7 @@ export function canAccessQuestion(params: {
     facultySlug?: string | null;
     examYear?: number | null;
     sittingLabel?: string | null;
+    packFaculties?: readonly string[] | null;
     category?: string | null;
   };
 }): boolean {
@@ -856,6 +860,7 @@ export function canAccessQuestion(params: {
     facultySlug: q.facultySlug ?? null,
     examYear: q.examYear ?? null,
     sittingLabel: q.sittingLabel ?? null,
+    packFaculties: q.packFaculties ?? null,
     category: q.category ?? null,
   };
 
@@ -1288,6 +1293,7 @@ export function buildEntitledQuestionPrismaFilter(
             OR: [
               { sittingLabel: grant.sittingFaculty },
               { sittingLabel: { startsWith: `${grant.sittingFaculty} ` } },
+              { packFaculties: { has: grant.sittingFaculty } },
               { sittingLabel: null },
               { sittingLabel: "" },
               { sittingLabel: "Externat" },
@@ -1346,6 +1352,7 @@ export function buildEntitledQuestionPrismaFilter(
                 OR: [
                   { sittingLabel: sittingName },
                   { sittingLabel: { startsWith: `${sittingName} ` } },
+                  { packFaculties: { has: sittingName } },
                 ],
               },
             ],
@@ -1465,7 +1472,7 @@ export function buildEntitledCountsSqlClause(
           ? Prisma.sql` AND u.module_id = ANY(${grant.moduleIds}::uuid[])`
           : Prisma.empty;
       orClauses.push(
-        Prisma.sql`(y.label = ${grant.yearLabel} AND y.label <> 'Résidanat'${modSql} AND (q.sitting_label = ${grant.sittingFaculty} OR q.sitting_label LIKE ${`${grant.sittingFaculty} %`} OR q.sitting_label IS NULL OR btrim(q.sitting_label) = '' OR q.sitting_label = 'Externat' OR q.sitting_label LIKE 'Externat %'))`
+        Prisma.sql`(y.label = ${grant.yearLabel} AND y.label <> 'Résidanat'${modSql} AND (q.sitting_label = ${grant.sittingFaculty} OR q.sitting_label LIKE ${`${grant.sittingFaculty} %`} OR ${grant.sittingFaculty} = ANY(q.pack_faculties) OR q.sitting_label IS NULL OR btrim(q.sitting_label) = '' OR q.sitting_label = 'Externat' OR q.sitting_label LIKE 'Externat %'))`
       );
     }
   }
@@ -1505,7 +1512,7 @@ export function buildEntitledCountsSqlClause(
         if (Number.isInteger(yearNum) && yearNum >= 1 && yearNum <= 6 && sittingName) {
           const yl = `Year ${yearNum}`;
           orClauses.push(
-            Prisma.sql`(y.label = ${yl} AND y.label <> 'Résidanat' AND (q.sitting_label = ${sittingName} OR q.sitting_label LIKE ${`${sittingName} %`}))`
+            Prisma.sql`(y.label = ${yl} AND y.label <> 'Résidanat' AND (q.sitting_label = ${sittingName} OR q.sitting_label LIKE ${`${sittingName} %`} OR ${sittingName} = ANY(q.pack_faculties)))`
           );
         }
       } else if (key === "residanat-national") {

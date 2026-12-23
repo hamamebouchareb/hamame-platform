@@ -67,10 +67,11 @@ describe("sittingLabelFor", () => {
 });
 
 describe("RESIDANAT_FACULTIES", () => {
-  it("lists the ten hb-db faculties with unique codes and slugs", () => {
-    assert.equal(RESIDANAT_FACULTIES.length, 10);
-    assert.equal(new Set(RESIDANAT_FACULTIES.map((f) => f.code)).size, 10);
-    assert.equal(new Set(RESIDANAT_FACULTIES.map((f) => f.slug)).size, 10);
+  it("lists all eleven Algerian faculties with unique codes and slugs", () => {
+    assert.equal(RESIDANAT_FACULTIES.length, 11);
+    assert.equal(new Set(RESIDANAT_FACULTIES.map((f) => f.code)).size, 11);
+    assert.equal(new Set(RESIDANAT_FACULTIES.map((f) => f.slug)).size, 11);
     assert.equal(facultyByCode("tiz")?.slug, "fac-tizi-ouzou");
+    assert.equal(facultyByCode("bej")?.slug, "fac-bejaia");
   });
 });

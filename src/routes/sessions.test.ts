@@ -35,6 +35,7 @@ const attempt = { ...receipt, isCorrect: false, flaggedForReview: false };
 const question = {
   examYear: 2024,
   sittingLabel: "Alger 2024",
+  packFaculties: [] as string[],
   category: "Cardiologie",
   unit: {
     name: "Unit",

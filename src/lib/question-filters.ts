@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { buildFacultyWhereClause } from "./pack-scope";
 import { universityScopeFilter } from "./university-scope";
 
 // Same visible-status set as curriculum.routes.ts and flashcard-from-question.ts. Kept
@@ -224,7 +225,7 @@ export function buildQuestionWhere(input: QuestionFilterInput): Prisma.QuestionW
               { sittingLabel: "Résidanat" },
               { sittingLabel: { startsWith: "Résidanat " } },
             ]
-          : [{ sittingLabel: fac }, { sittingLabel: { startsWith: `${fac} ` } }]
+          : [buildFacultyWhereClause(fac)]
       ),
     });
   }

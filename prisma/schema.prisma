@@ -542,8 +542,9 @@ model Question {
   // `source` (authorship provenance): NULL = not tagged to any real sitting (the
   // default for all freshly-authored content). sittingLabel is free text
   // ('EMD', 'Résidanat', 'Rattrapage', ...) — no enum/table by decision.
-  examYear              Int?    @map("exam_year")
-  sittingLabel          String? @map("sitting_label")
+  examYear              Int?     @map("exam_year")
+  sittingLabel          String?  @map("sitting_label")
+  packFaculties         String[] @default([]) @map("pack_faculties")
   // Résidanat faceting (hb-db/MBset parity): category = specialty (module),
   // subcategory = lesson/topic (unit), period = épreuve (Biologie/Clinique/
   // Chirurgie/Medico-chirurgicale/Sciences fondamentales/Dossiers...). All
