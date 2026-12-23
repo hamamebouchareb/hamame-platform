@@ -3,7 +3,16 @@ import { test } from "node:test";
 import { Prisma } from "@prisma/client";
 import type { UserEntitlements } from "../lib/entitlements";
 import type { PackConfigRow } from "../lib/pack-scope";
-import { completeSessionInTransaction, formatSessionAttempt, formatSessionResult } from "./sessions.routes";
+import {
+  buildSessionForUser,
+  completeSessionInTransaction,
+  computeContinuationForSession,
+  formatSessionAttempt,
+  formatSessionResult,
+} from "./sessions.routes";
+import { accumulateSittingFacultyRow } from "./questions.routes";
+import { ApiError } from "../lib/errors";
+import { prisma } from "../lib/prisma";
 
 const userEnt: UserEntitlements = {
   isFullPro: false,
@@ -157,6 +166,156 @@ test("missing settings enqueue only missed questions in one batch; a racing retr
   assert.deepEqual(await submit(), first);
   assert.deepEqual(calls.slice(previous), [calls[0]]);
   assert.equal(reviewWrites.length, 1);
+});
+
+test("accumulateSittingFacultyRow counts both sitting_label and pack_faculties without double-counting", () => {
+  const counts = new Map<string, number>();
+  const unspec1 = accumulateSittingFacultyRow("Constantine 2024", "Constantine|Béjaïa", 1, counts);
+  assert.equal(unspec1, 0);
+  assert.equal(counts.get("Constantine"), 1);
+  assert.equal(counts.get("Béjaïa"), 1);
+
+  const unspec2 = accumulateSittingFacultyRow(null, null, 3, counts);
+  assert.equal(unspec2, 3);
+});
+
+test("computeContinuationForSession scopes remaining count to student's entitled faculty pack", async () => {
+  let capturedSql = "";
+  let capturedValues: unknown[] = [];
+  const fakeDb = {
+    async $queryRaw(strings: TemplateStringsArray, ...values: unknown[]) {
+      const built = Prisma.sql(strings, ...values);
+      capturedSql = built.strings.join("?");
+      capturedValues = [...built.values];
+      return [{ remaining: 0n }];
+    },
+  } as unknown as Pick<typeof prisma, "$queryRaw">;
+
+  const singleFacultyEnt: UserEntitlements = {
+    ...userEnt,
+    grants: [
+      {
+        kind: "externat_year_faculty",
+        yearIds: ["year-4"],
+        yearLabel: "Year 4",
+        sittingFaculty: "Béjaïa",
+        moduleIds: [],
+      },
+    ],
+    unlockedYearIds: ["year-4"],
+    unlockedFacultyIds: ["fac-bejaia-id"],
+    unlockedSittingFaculties: ["Béjaïa"],
+  };
+  const viewerAccess = {
+    userEnt: singleFacultyEnt,
+    premiumScope: null,
+    configsMap: new Map<string, PackConfigRow>([
+      [
+        "externat-y4",
+        {
+          configKey: "externat-y4",
+          accessMode: "premium",
+          price1MonthDzd: null,
+          price3MonthsDzd: null,
+          price1YearDzd: null,
+        },
+      ],
+    ]),
+  };
+
+  const continuation = await computeContinuationForSession(fakeDb, {
+    userId: "11111111-1111-4111-8111-111111111111",
+    viewerUniversityId: null,
+    scopeByModule: true,
+    sessionModuleIds: ["22222222-2222-4222-8222-222222222222"],
+    sessionUnitIds: ["33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"],
+    access: viewerAccess,
+  });
+
+  // When 0 accessible unanswered questions remain, continuation is null (button hidden).
+  assert.equal(continuation, null);
+  // SQL must include the single-faculty pack_faculties entitlement filter.
+  assert.match(capturedSql, /ANY\(q\.pack_faculties\)/);
+  assert.ok(capturedValues.includes("Béjaïa"));
+});
+
+async function withPrismaModelStubs(
+  stubs: Record<string, Record<string, unknown>>,
+  fn: () => Promise<void>
+): Promise<void> {
+  const target = prisma as unknown as Record<string, unknown>;
+  const prev = new Map<string, PropertyDescriptor | undefined>();
+  for (const [k, v] of Object.entries(stubs)) {
+    prev.set(k, Object.getOwnPropertyDescriptor(target, k));
+    Object.defineProperty(target, k, { value: v, configurable: true, writable: true });
+  }
+  try {
+    await fn();
+  } finally {
+    for (const [k, desc] of prev.entries()) {
+      if (desc) Object.defineProperty(target, k, desc);
+      else delete target[k];
+    }
+  }
+}
+
+test("buildSessionForUser with onlyFavorites: true throws 400 NO_MATCHING_QUESTIONS when student has no favorites", async () => {
+  await withPrismaModelStubs(
+    {
+      user: { findUnique: async () => ({ universityId: null }) },
+      note: { findMany: async () => [] },
+    },
+    async () => {
+      await assert.rejects(
+        () =>
+          buildSessionForUser("11111111-1111-4111-8111-111111111111", {
+            name: "Favs",
+            mode: "practice",
+            onlyFavorites: true,
+            size: 10,
+            enforceDailyLimit: false,
+          }),
+        (err: unknown) =>
+          err instanceof ApiError &&
+          err.statusCode === 400 &&
+          err.code === "NO_MATCHING_QUESTIONS"
+      );
+    }
+  );
+});
+
+test("buildSessionForUser with onlyFavorites: true restricts question fetch to favorited questionIds", async () => {
+  const favQid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  let capturedWhere: Record<string, unknown> | null = null;
+  await withPrismaModelStubs(
+    {
+      user: { findUnique: async () => ({ universityId: null }) },
+      note: { findMany: async () => [{ questionId: favQid }] },
+      question: {
+        findMany: async ({ where }: { where: Record<string, unknown> }) => {
+          capturedWhere = where;
+          return [];
+        },
+      },
+    },
+    async () => {
+      await assert.rejects(
+        () =>
+          buildSessionForUser("11111111-1111-4111-8111-111111111111", {
+            name: "Favs",
+            mode: "practice",
+            onlyFavorites: true,
+            size: 10,
+            enforceDailyLimit: false,
+          }),
+        (err: unknown) =>
+          err instanceof ApiError &&
+          err.statusCode === 400 &&
+          err.code === "NO_MATCHING_QUESTIONS"
+      );
+      assert.deepEqual((capturedWhere as { id?: { in?: string[] } } | null)?.id?.in, [favQid]);
+    }
+  );
 });
 
 test("explicit opt-out suppresses the queue without changing the score; opt-in retains it", async () => {

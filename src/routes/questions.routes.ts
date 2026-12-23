@@ -385,6 +385,30 @@ interface CountsQueryRow {
   cnt: number;
 }
 
+export function accumulateSittingFacultyRow(
+  sittingLabel: string | null,
+  packFacultiesPipe: string | null,
+  count: number,
+  sittingFacultyCounts: Map<string, number>
+): number {
+  const faculties = new Set<string>();
+  const fromLabel = extractSittingFaculty(sittingLabel);
+  if (fromLabel) faculties.add(fromLabel);
+  if (packFacultiesPipe) {
+    for (const raw of packFacultiesPipe.split("|")) {
+      const trimmed = raw.trim();
+      if (trimmed) faculties.add(trimmed);
+    }
+  }
+  if (faculties.size > 0) {
+    for (const fac of faculties) {
+      sittingFacultyCounts.set(fac, (sittingFacultyCounts.get(fac) ?? 0) + count);
+    }
+    return 0;
+  }
+  return count;
+}
+
 async function computeQuestionCounts(
   params: z.infer<typeof countsQuerySchema>,
   viewerUniversityId: string | null,
@@ -546,8 +570,8 @@ async function computeQuestionCounts(
     Prisma.sql`SELECT 'type'::text AS kind, type AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipType: true })} GROUP BY type`,
     // 2. Sittings list (excludes sitting scope so picked sittings stay visible)
     Prisma.sql`SELECT 'sitting'::text AS kind, sitting_label AS k1, NULL::text AS k2, exam_year AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipSitting: true })} AND (exam_year IS NOT NULL OR sitting_label IS NOT NULL) GROUP BY exam_year, sitting_label`,
-    // 2b. Externat sitting-faculty counts (excludes only sittingFaculties, respects examYears, includes NULL/generic for National/Unspecified!)
-    Prisma.sql`SELECT 'sitting_faculty'::text AS kind, sitting_label AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipSittingFaculty: true })} GROUP BY sitting_label`,
+    // 2b. Externat sitting-faculty counts (excludes only sittingFaculties, respects examYears, includes pack_faculties & NULL/generic for National/Unspecified!)
+    Prisma.sql`SELECT 'sitting_faculty'::text AS kind, sitting_label AS k1, array_to_string(pack_faculties, '|') AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipSittingFaculty: true })} GROUP BY sitting_label, pack_faculties`,
     // 3. Categories / Modules (excludes category selection)
     Prisma.sql`SELECT 'category'::text AS kind, category AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipCategory: true })} AND category IS NOT NULL AND btrim(category) <> '' GROUP BY category`,
     // 4. Exam years (excludes examYear selection)
@@ -628,12 +652,12 @@ async function computeQuestionCounts(
         break;
       }
       case "sitting_faculty": {
-        const fac = extractSittingFaculty(row.k1);
-        if (fac) {
-          sittingFacultyCounts.set(fac, (sittingFacultyCounts.get(fac) ?? 0) + count);
-        } else {
-          unspecifiedSittingCount += count;
-        }
+        unspecifiedSittingCount += accumulateSittingFacultyRow(
+          row.k1,
+          row.k2,
+          count,
+          sittingFacultyCounts
+        );
         break;
       }
       case "category":

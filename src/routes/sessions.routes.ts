@@ -24,6 +24,8 @@ import { autoReviewEnabled } from "../lib/review-policy";
 import { refreshLeaderboardForCohort } from "../jobs/generateLeaderboardSnapshots";
 import { refreshContributorsLeaderboardForCohort } from "../jobs/generateContributorsLeaderboardSnapshots";
 import {
+  buildEntitledCountsSqlClause,
+  buildEntitledQuestionPrismaFilter,
   canAccessQuestion,
   getUserEntitlements,
   resolvePremiumScope,
@@ -443,6 +445,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     periods,
     onlyUnanswered = false,
     onlyIncorrect = false,
+    onlyFavorites = false,
     size,
     isOfficialMock = false,
     timeLimitSeconds,
@@ -492,6 +495,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
 
   const needsStrictPackCheck = enforceDailyLimit && !isUnrestricted;
   const configsMap = needsStrictPackCheck ? await loadPackConfigsMap(prisma) : null;
+  const userEntForFilter = needsStrictPackCheck ? await getUserEntitlements(prisma, userId) : null;
 
   // If a packKey was explicitly requested and is hidden by Admin, or is a locked
   // premium externat pack for this viewer, block immediately (even if a specific
@@ -591,6 +595,27 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     }
   }
 
+  if (onlyFavorites) {
+    const favNotes = await prisma.note.findMany({
+      where: { userId, isFavorite: true, questionId: { not: null } },
+      select: { questionId: true },
+      distinct: ["questionId"],
+    });
+    const favIds = new Set(
+      favNotes
+        .map((n) => n.questionId)
+        .filter((qid): qid is string => typeof qid === "string" && qid.length > 0)
+    );
+    if (effectiveQuestionIds) {
+      effectiveQuestionIds = effectiveQuestionIds.filter((qid) => favIds.has(qid));
+    } else {
+      effectiveQuestionIds = [...favIds];
+    }
+    if (effectiveQuestionIds.length === 0) {
+      throw new ApiError(400, "NO_MATCHING_QUESTIONS", "Aucune question favorite ne correspond à ce filtre.");
+    }
+  }
+
   const baseWhere = buildQuestionWhere({
     ids: effectiveQuestionIds,
     unitIds,
@@ -621,7 +646,28 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     periods,
     viewerUniversityId,
   });
-  const where: Prisma.QuestionWhereInput = baseWhere;
+  // When strict pack checks apply (non-unrestricted students), intersect candidate
+  // fetching with accessible questions at the SQL/Prisma level so boundedTake never
+  // starves by pulling locked questions from other faculties first (e.g. continuation).
+  const entitledPrismaFilter =
+    needsStrictPackCheck && userEntForFilter && configsMap
+      ? buildEntitledQuestionPrismaFilter(
+          userEntForFilter,
+          {
+            packKey,
+            hasExamYear,
+            yearLabel,
+            yearLabels,
+            facultyId,
+            facultyIds,
+            sittingFaculty: sittingFaculties?.length === 1 ? sittingFaculties[0] : undefined,
+          },
+          configsMap
+        )
+      : null;
+  const where: Prisma.QuestionWhereInput = entitledPrismaFilter
+    ? { AND: [baseWhere, entitledPrismaFilter] }
+    : baseWhere;
 
   // 3. Fast candidate sampling: fetch lightweight { id } for unrestricted sessions, or
   // { id, unitId, examYear, sittingLabel, category } whenever needsStrictPackCheck is true
@@ -677,8 +723,14 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
 
   if (effectiveQuestionIds && effectiveQuestionIds.length > 0) {
     candidates = await fetchCandidates({ where });
-    if (onlyIncorrect && candidates.length === 0) {
-      throw new ApiError(400, "NO_MATCHING_QUESTIONS", "Aucune question ne correspond à ce filtre.");
+    if ((onlyIncorrect || onlyFavorites) && candidates.length === 0) {
+      throw new ApiError(
+        400,
+        "NO_MATCHING_QUESTIONS",
+        onlyFavorites
+          ? "Aucune question favorite ne correspond à ce filtre."
+          : "Aucune question ne correspond à ce filtre."
+      );
     }
   } else if (hasSelectiveFilter) {
     // Selective filters already hit secondary indexes (status+category, status+unit_id,
@@ -1739,38 +1791,14 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
           select: { universityId: true },
         });
         const viewerUniversityId = viewerRow?.universityId ?? null;
-        const scopeClause = scopeByModule
-          ? Prisma.sql`u.module_id = ${sessionModuleIds[0]!}::uuid`
-          : Prisma.sql`q.unit_id IN (${Prisma.join(sessionUnitIds.map((uid) => Prisma.sql`${uid}::uuid`))})`;
-        const universityClause = viewerUniversityId
-          ? Prisma.sql`(q.university_id IS NULL OR q.university_id = ${viewerUniversityId}::uuid)`
-          : Prisma.sql`q.university_id IS NULL`;
-        const [remRow] = await prisma.$queryRaw<Array<{ remaining: bigint | number }>>`
-          SELECT COUNT(*)::bigint AS remaining
-          FROM questions q
-          INNER JOIN units u ON u.id = q.unit_id
-          INNER JOIN modules m ON m.id = u.module_id
-          INNER JOIN years y ON y.id = m.year_id
-          INNER JOIN faculties f ON f.id = y.faculty_id
-          WHERE q.status = 'approved'
-            AND f.rollout_status IN ('beta', 'live')
-            AND ${universityClause}
-            AND ${scopeClause}
-            AND NOT EXISTS (
-              SELECT 1
-              FROM session_questions sq
-              INNER JOIN study_sessions s ON s.id = sq.session_id
-              INNER JOIN attempts a ON a.session_question_id = sq.id
-              WHERE sq.question_id = q.id
-                AND s.user_id = ${session.userId}::uuid
-            )`;
-        const remainingUnansweredCount = Number(remRow?.remaining ?? 0);
-        if (remainingUnansweredCount > 0) {
-          continuation = {
-            remainingUnansweredCount,
-            ...(scopeByModule ? { moduleIds: sessionModuleIds } : { unitIds: sessionUnitIds }),
-          };
-        }
+        continuation = await computeContinuationForSession(prisma, {
+          userId: session.userId,
+          viewerUniversityId,
+          scopeByModule,
+          sessionModuleIds,
+          sessionUnitIds,
+          access,
+        });
       }
     }
 
@@ -1805,5 +1833,61 @@ router.get(
   validateParams(uuidParam("id")),
   getSessionResults
 );
+
+export async function computeContinuationForSession(
+  db: Pick<typeof prisma, "$queryRaw">,
+  params: {
+    userId: string;
+    viewerUniversityId: string | null;
+    scopeByModule: boolean;
+    sessionModuleIds: string[];
+    sessionUnitIds: string[];
+    access: Awaited<ReturnType<typeof loadQuestionAccess>>;
+  }
+): Promise<{
+  remainingUnansweredCount: number;
+  unitIds?: string[];
+  moduleIds?: string[];
+} | null> {
+  const { userId, viewerUniversityId, scopeByModule, sessionModuleIds, sessionUnitIds, access } = params;
+  const scopeClause = scopeByModule
+    ? Prisma.sql`u.module_id = ${sessionModuleIds[0]!}::uuid`
+    : Prisma.sql`q.unit_id IN (${Prisma.join(sessionUnitIds.map((uid) => Prisma.sql`${uid}::uuid`))})`;
+  const universityClause = viewerUniversityId
+    ? Prisma.sql`(q.university_id IS NULL OR q.university_id = ${viewerUniversityId}::uuid)`
+    : Prisma.sql`q.university_id IS NULL`;
+
+  const entitlementClause = !access.premiumScope?.unrestricted
+    ? buildEntitledCountsSqlClause(access.userEnt, {}, access.configsMap)
+    : null;
+  const entitlementSql = entitlementClause ? Prisma.sql`AND ${entitlementClause}` : Prisma.empty;
+
+  const [remRow] = await db.$queryRaw<Array<{ remaining: bigint | number }>>`
+    SELECT COUNT(*)::bigint AS remaining
+    FROM questions q
+    INNER JOIN units u ON u.id = q.unit_id
+    INNER JOIN modules m ON m.id = u.module_id
+    INNER JOIN years y ON y.id = m.year_id
+    INNER JOIN faculties f ON f.id = y.faculty_id
+    WHERE q.status = 'approved'
+      AND f.rollout_status IN ('beta', 'live')
+      AND ${universityClause}
+      AND ${scopeClause}
+      ${entitlementSql}
+      AND NOT EXISTS (
+        SELECT 1
+        FROM session_questions sq
+        INNER JOIN study_sessions s ON s.id = sq.session_id
+        INNER JOIN attempts a ON a.session_question_id = sq.id
+        WHERE sq.question_id = q.id
+          AND s.user_id = ${userId}::uuid
+      )`;
+  const remainingUnansweredCount = Number(remRow?.remaining ?? 0);
+  if (remainingUnansweredCount <= 0) return null;
+  return {
+    remainingUnansweredCount,
+    ...(scopeByModule ? { moduleIds: sessionModuleIds } : { unitIds: sessionUnitIds }),
+  };
+}
 
 export default router;

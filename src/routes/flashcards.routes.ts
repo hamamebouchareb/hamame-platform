@@ -180,13 +180,12 @@ async function listFlashcards(req: Request, res: Response, next: NextFunction) {
         : toFlashcardResponse(card)),
       pagination: { page, limit, total },
     });
-    if (linked) triggerQcmAbuseCheck(req, linked);
   } catch (err) {
     next(err);
   }
 }
 
-router.get("/", validateQuery(paginationQuery), requireQcmAccess, limitQcmBurst, listFlashcards);
+router.get("/", validateQuery(paginationQuery), requireQcmAccess, listFlashcards);
 
 async function readableFlashcard(id: string, userId: string) {
   const { flashcard: where } = await studyVisibility(prisma, userId);
