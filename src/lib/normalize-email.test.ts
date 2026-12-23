@@ -97,7 +97,7 @@ describe("normalizePhone & phone auth", () => {
     Object.defineProperty(target, "userRole", {
       configurable: true,
       writable: true,
-      value: { create: async () => ({}) },
+      value: { create: async () => ({}), findFirst: async () => null },
     });
 
     try {
@@ -105,6 +105,7 @@ describe("normalizePhone & phone auth", () => {
         phone: "0555 12 34 56",
         password: "Password123!",
         fullName: "Test Student",
+        deviceId: "test-phone-device-1",
       });
       assert.equal(regParsed.phone, "0555123456");
 
@@ -120,7 +121,7 @@ describe("normalizePhone & phone auth", () => {
         },
       } as unknown as Response;
       await register(
-        { body: regParsed } as unknown as Request,
+        { body: regParsed, headers: {} } as unknown as Request,
         regRes,
         ((e?: unknown) => {
           if (e) regErr = e;
@@ -133,6 +134,7 @@ describe("normalizePhone & phone auth", () => {
       const loginParsed = loginSchema.parse({
         phone: "+213555123456",
         password: "Password123!",
+        deviceId: "test-phone-device-1",
       });
       assert.equal(loginParsed.phone, "0555123456");
 
@@ -150,7 +152,7 @@ describe("normalizePhone & phone auth", () => {
         },
       } as unknown as Response;
       await login(
-        { body: loginParsed, rawPhone: "+213555123456" } as unknown as Request,
+        { body: loginParsed, rawPhone: "+213555123456", headers: {} } as unknown as Request,
         loginRes,
         ((e?: unknown) => {
           if (e) loginErr = e;

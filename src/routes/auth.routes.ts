@@ -7,12 +7,23 @@ import { invalidateAccountState, requireAuth } from "../middleware/auth";
 import { limitEmailSends, limitLogins } from "../middleware/rateLimit";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { signAccessToken } from "../lib/jwt";
+import { signAccessToken, signGoogleTakeoverToken, verifyGoogleTakeoverToken } from "../lib/jwt";
 import { isEffectivelySuspended } from "../lib/suspension";
 import { normalizeEmail } from "../lib/normalize-email";
 import { shouldRotatePasswordOnGoogleLink } from "../lib/google-link";
 import { sendPasswordResetEmail, sendVerificationEmail } from "../lib/email";
 import { sendPasswordResetSms, sendVerificationSms } from "../lib/sms";
+import {
+  checkAndRecordTakeover,
+  clearActiveDevice,
+  getActiveDeviceConflict,
+  getRecentTakeoverCount,
+  isSameActiveDevice,
+  MAX_DAILY_TAKEOVERS,
+  parseDeviceLabel,
+  registerActiveDevice,
+} from "../lib/device-session";
+import { createNotificationBestEffort } from "./notifications.routes";
 
 const BCRYPT_SALT_ROUNDS = 10;
 
@@ -188,14 +199,16 @@ const registerSchema = z
     phone: z.string().transform((s) => normalizePhone(s)).pipe(z.string().min(6)).optional(),
     password: z.string().min(8),
     fullName: z.string().min(1),
+    deviceId: z.string().min(4).max(128).optional(),
   })
   .superRefine(identifierRefinement);
 
 async function register(req: Request, res: Response, next: NextFunction) {
   try {
-    const { email, phone, password, fullName } = req.body as z.infer<typeof registerSchema>;
+    const { email, phone, password, fullName, deviceId } = req.body as z.infer<typeof registerSchema>;
     const rawPhone = (req as Request & { rawPhone?: string }).rawPhone;
     const phoneCandidates = phone ? phoneLookupCandidates(phone, rawPhone) : [];
+    const deviceLabel = parseDeviceLabel(req.headers?.["user-agent"]);
 
     const existing = await prisma.user.findFirst({
       where: {
@@ -213,7 +226,7 @@ async function register(req: Request, res: Response, next: NextFunction) {
     const passwordHash = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
 
     const user = await prisma.user.create({
-      data: { email, phone, passwordHash, fullName },
+      data: { email, phone, passwordHash, fullName, lastActiveAt: new Date() },
       select: { ...safeUserSelect, tokenVersion: true },
     });
 
@@ -256,6 +269,7 @@ async function register(req: Request, res: Response, next: NextFunction) {
       );
     }
 
+    registerActiveDevice(user.id, { deviceId, deviceLabel });
     const accessToken = signAccessToken({ userId: user.id, tokenVersion: user.tokenVersion });
 
     // Warn-only verification: the email/SMS send is best-effort and never fails
@@ -295,18 +309,74 @@ async function register(req: Request, res: Response, next: NextFunction) {
 
 router.post("/register", limitEmailSends, preserveRawPhone, validateBody(registerSchema), register);
 
+const ADMIN_EXEMPT_ROLES = ["admin", "super_admin"];
+const RECENT_STUDY_SESSION_WINDOW_MS = 2 * 60 * 60 * 1000; // 2 hours
+
+async function isAdminUser(userId: string): Promise<boolean> {
+  const adminRole = await prisma.userRole.findFirst({
+    where: {
+      userId,
+      role: { name: { in: ADMIN_EXEMPT_ROLES } },
+    },
+    select: { roleId: true },
+  });
+  return Boolean(adminRole);
+}
+
+async function hasRecentInProgressStudySession(userId: string): Promise<boolean> {
+  const activeSession = await prisma.studySession.findFirst({
+    where: {
+      userId,
+      completedAt: null,
+      startedAt: { gte: new Date(Date.now() - RECENT_STUDY_SESSION_WINDOW_MS) },
+    },
+    select: { id: true, mode: true },
+  });
+  return Boolean(activeSession);
+}
+
+async function notifyAdminsOfSuspiciousTakeovers(
+  user: { id: string; fullName: string | null; email: string | null; phone: string | null },
+  usedToday: number
+): Promise<void> {
+  try {
+    const adminRoles = await prisma.userRole.findMany({
+      where: {
+        role: { name: { in: ADMIN_EXEMPT_ROLES } },
+        user: { status: "active" },
+      },
+      select: { userId: true },
+    });
+    const adminIds = [...new Set(adminRoles.map((r) => r.userId))];
+    const displayName = user.fullName || user.email || user.phone || user.id;
+    const identifier = user.email || user.phone || user.id;
+    for (const adminId of adminIds) {
+      await createNotificationBestEffort({
+        userId: adminId,
+        category: "systeme",
+        title: "Activité de partage suspecte",
+        body: `${displayName} (${identifier}) a dépassé la limite de ${usedToday}/${MAX_DAILY_TAKEOVERS} changements d'appareil en 24h.`,
+      });
+    }
+  } catch {
+    // Best-effort admin alert must never interfere with auth response.
+  }
+}
+
 // POST /api/auth/login
 const loginSchema = z
   .object({
     email: z.string().transform((s) => normalizeEmail(s)).pipe(z.string().email()).optional(),
     phone: z.string().transform((s) => normalizePhone(s)).pipe(z.string().min(6)).optional(),
     password: z.string().min(1),
+    forceTakeover: z.boolean().optional().default(false),
+    deviceId: z.string().min(4).max(128).optional(),
   })
   .superRefine(identifierRefinement);
 
 async function login(req: Request, res: Response, next: NextFunction) {
   try {
-    const { email, phone, password } = req.body as z.infer<typeof loginSchema>;
+    const { email, phone, password, forceTakeover, deviceId } = req.body as z.infer<typeof loginSchema>;
     const rawPhone = (req as Request & { rawPhone?: string }).rawPhone;
     const phoneCandidates = phone ? phoneLookupCandidates(phone, rawPhone) : [];
 
@@ -317,7 +387,13 @@ async function login(req: Request, res: Response, next: NextFunction) {
           ...(phoneCandidates.length > 0 ? [{ phone: { in: phoneCandidates } }] : []),
         ],
       },
-      select: { ...safeUserSelect, passwordHash: true, suspendedUntil: true, tokenVersion: true },
+      select: {
+        ...safeUserSelect,
+        passwordHash: true,
+        suspendedUntil: true,
+        tokenVersion: true,
+        lastActiveAt: true,
+      },
     });
 
     // Same 401 for "no such account" and "wrong password" to avoid leaking which
@@ -352,6 +428,87 @@ async function login(req: Request, res: Response, next: NextFunction) {
       });
     }
 
+    const deviceLabel = parseDeviceLabel(req.headers?.["user-agent"]);
+    const admin = await isAdminUser(user.id);
+
+    if (!admin) {
+      const conflict = getActiveDeviceConflict(user.id, deviceId, user.lastActiveAt);
+
+      if (conflict && !forceTakeover) {
+        const hasActiveStudySession = await hasRecentInProgressStudySession(user.id);
+        const switchesUsedToday = getRecentTakeoverCount(user.id);
+        throw new ApiError(
+          409,
+          "ACTIVE_SESSION_EXISTS",
+          "Ce compte est déjà connecté sur un autre appareil.",
+          {
+            deviceLabel: conflict.deviceLabel,
+            lastActiveAt: conflict.lastActiveAt,
+            hasActiveStudySession,
+            switchesUsedToday,
+            maxSwitchesPerDay: MAX_DAILY_TAKEOVERS,
+          }
+        );
+      }
+
+      if (conflict && forceTakeover) {
+        const takeoverCheck = checkAndRecordTakeover(user.id);
+        if (!takeoverCheck.allowed) {
+          await notifyAdminsOfSuspiciousTakeovers(user, takeoverCheck.usedToday);
+          throw new ApiError(
+            429,
+            "TOO_MANY_DEVICE_SWITCHES",
+            "Trop de changements d'appareil en 24h. Réessayez plus tard ou déconnectez l'autre appareil.",
+            {
+              nextAllowedAt: takeoverCheck.nextAllowedAt,
+              maxSwitchesPerDay: MAX_DAILY_TAKEOVERS,
+            }
+          );
+        }
+
+        const updated = await prisma.user.update({
+          where: { id: user.id },
+          data: {
+            tokenVersion: { increment: 1 },
+            lastActiveAt: new Date(),
+          },
+          select: { tokenVersion: true },
+        });
+        invalidateAccountState(user.id);
+        registerActiveDevice(user.id, { deviceId, deviceLabel });
+
+        const accessToken = signAccessToken({ userId: user.id, tokenVersion: updated.tokenVersion });
+        res.status(200).json({
+          accessToken,
+          user: toUserResponse(user),
+          takeoverWarning: takeoverCheck.warning,
+          switchesUsedToday: takeoverCheck.usedToday,
+          maxSwitchesPerDay: MAX_DAILY_TAKEOVERS,
+        });
+        return;
+      }
+
+      // No active conflict: stamp presence and rotate tokenVersion when switching
+      // from an older inactive session on another device (same-device re-login
+      // keeps the current tokenVersion).
+      const sameDevice = isSameActiveDevice(user.id, deviceId);
+      const shouldRotate = !sameDevice && user.lastActiveAt !== null;
+      const updated = await prisma.user.update({
+        where: { id: user.id },
+        data: {
+          ...(shouldRotate ? { tokenVersion: { increment: 1 } } : {}),
+          lastActiveAt: new Date(),
+        },
+        select: { tokenVersion: true },
+      });
+      invalidateAccountState(user.id);
+      registerActiveDevice(user.id, { deviceId, deviceLabel });
+
+      const accessToken = signAccessToken({ userId: user.id, tokenVersion: updated.tokenVersion });
+      res.status(200).json({ accessToken, user: toUserResponse(user) });
+      return;
+    }
+
     const accessToken = signAccessToken({ userId: user.id, tokenVersion: user.tokenVersion });
     res.status(200).json({ accessToken, user: toUserResponse(user) });
   } catch (err) {
@@ -360,6 +517,28 @@ async function login(req: Request, res: Response, next: NextFunction) {
 }
 
 router.post("/login", limitLogins, preserveRawPhone, validateBody(loginSchema), login);
+
+// POST /api/auth/logout — revokes the current token and clears active device state
+// so the user can sign in cleanly on another device without triggering a conflict.
+async function logout(req: Request, res: Response, next: NextFunction) {
+  try {
+    const userId = req.auth!.userId;
+    await prisma.user.update({
+      where: { id: userId },
+      data: {
+        tokenVersion: { increment: 1 },
+        lastActiveAt: null,
+      },
+    });
+    invalidateAccountState(userId);
+    clearActiveDevice(userId);
+    res.status(200).json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.post("/logout", requireAuth, logout);
 
 // POST /api/auth/forgot-password
 const forgotPasswordSchema = z
@@ -781,9 +960,10 @@ router.get("/google/callback", async (req: Request, res: Response, next: NextFun
       return fail("unverified_email");
     }
 
+    let isNewUser = false;
     let user = await prisma.user.findUnique({
       where: { googleSub: profile.sub },
-      select: { ...safeUserSelect, suspendedUntil: true, tokenVersion: true },
+      select: { ...safeUserSelect, suspendedUntil: true, tokenVersion: true, lastActiveAt: true },
     });
 
     if (!user) {
@@ -822,10 +1002,11 @@ router.get("/google/callback", async (req: Request, res: Response, next: NextFun
                 }
               : {}),
           },
-          select: { ...safeUserSelect, suspendedUntil: true, tokenVersion: true },
+          select: { ...safeUserSelect, suspendedUntil: true, tokenVersion: true, lastActiveAt: true },
         });
         if (rotates) invalidateAccountState(byEmail.id);
       } else {
+        isNewUser = true;
         const passwordHash = await bcrypt.hash(randomBytes(32).toString("hex"), BCRYPT_SALT_ROUNDS);
         const created = await prisma.user.create({
           data: {
@@ -834,8 +1015,9 @@ router.get("/google/callback", async (req: Request, res: Response, next: NextFun
             fullName: profile.fullName,
             googleSub: profile.sub,
             emailVerifiedAt: new Date(),
+            lastActiveAt: new Date(),
           },
-          select: { ...safeUserSelect, suspendedUntil: true, tokenVersion: true },
+          select: { ...safeUserSelect, suspendedUntil: true, tokenVersion: true, lastActiveAt: true },
         });
         const studentFreeRole = await prisma.role.findUnique({ where: { name: "student_free" } });
         if (studentFreeRole) {
@@ -852,12 +1034,147 @@ router.get("/google/callback", async (req: Request, res: Response, next: NextFun
       return fail("account_suspended");
     }
 
-    const accessToken = signAccessToken({ userId: user.id, tokenVersion: user.tokenVersion });
+    const deviceLabel = parseDeviceLabel(req.headers?.["user-agent"]);
+    const admin = isNewUser ? false : await isAdminUser(user.id);
+
+    if (!admin && !isNewUser) {
+      const conflict = getActiveDeviceConflict(user.id, null, user.lastActiveAt);
+      if (conflict) {
+        const hasActiveStudySession = await hasRecentInProgressStudySession(user.id);
+        const switchesUsedToday = getRecentTakeoverCount(user.id);
+        const takeoverToken = signGoogleTakeoverToken(user.id);
+        const params = new URLSearchParams({
+          googleTakeover: takeoverToken,
+          device: conflict.deviceLabel,
+          lastActive: conflict.lastActiveAt,
+          activeStudy: hasActiveStudySession ? "1" : "0",
+          switchesUsed: String(switchesUsedToday),
+        });
+        return res.redirect(`${frontendBase}/login?${params.toString()}`);
+      }
+    }
+
+    let tokenVersionToSign = user.tokenVersion;
+    if (!admin) {
+      if (!isNewUser) {
+        const shouldRotate = user.lastActiveAt !== null;
+        const updated = await prisma.user.update({
+          where: { id: user.id },
+          data: {
+            ...(shouldRotate ? { tokenVersion: { increment: 1 } } : {}),
+            lastActiveAt: new Date(),
+          },
+          select: { tokenVersion: true },
+        });
+        tokenVersionToSign = updated.tokenVersion;
+        invalidateAccountState(user.id);
+      }
+      registerActiveDevice(user.id, { deviceId: null, deviceLabel });
+    }
+
+    const accessToken = signAccessToken({ userId: user.id, tokenVersion: tokenVersionToSign });
     return res.redirect(frontendLoginRedirect(accessToken));
   } catch (err) {
     next(err);
   }
 });
 
-export { forgotPasswordSchema, login, loginSchema, register, registerSchema };
+const googleConfirmTakeoverSchema = z.object({
+  takeoverToken: z.string().min(1),
+  deviceId: z.string().min(4).max(128).optional(),
+});
+
+async function confirmGoogleTakeover(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { takeoverToken, deviceId } = req.body as z.infer<typeof googleConfirmTakeoverSchema>;
+    let userId: string;
+    try {
+      ({ userId } = verifyGoogleTakeoverToken(takeoverToken));
+    } catch {
+      throw new ApiError(401, "INVALID_OR_EXPIRED_TOKEN", "The takeover token is invalid or has expired.");
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { ...safeUserSelect, suspendedUntil: true, tokenVersion: true },
+    });
+    if (!user || user.status === "deleted") {
+      throw new ApiError(401, "INVALID_OR_EXPIRED_TOKEN", "The takeover token is invalid or has expired.");
+    }
+    if (isEffectivelySuspended(user.status, user.suspendedUntil)) {
+      throw new ApiError(403, "ACCOUNT_SUSPENDED", "This account is suspended.", {
+        suspendedUntil: user.suspendedUntil ? user.suspendedUntil.toISOString() : null,
+      });
+    }
+
+    const deviceLabel = parseDeviceLabel(req.headers?.["user-agent"]);
+    const admin = await isAdminUser(user.id);
+
+    if (admin) {
+      const accessToken = signAccessToken({ userId: user.id, tokenVersion: user.tokenVersion });
+      res.status(200).json({
+        accessToken,
+        user: toUserResponse(user),
+        takeoverWarning: false,
+        switchesUsedToday: 0,
+        maxSwitchesPerDay: MAX_DAILY_TAKEOVERS,
+      });
+      return;
+    }
+
+    const takeoverCheck = checkAndRecordTakeover(user.id);
+    if (!takeoverCheck.allowed) {
+      await notifyAdminsOfSuspiciousTakeovers(user, takeoverCheck.usedToday);
+      throw new ApiError(
+        429,
+        "TOO_MANY_DEVICE_SWITCHES",
+        "Trop de changements d'appareil en 24h. Réessayez plus tard ou déconnectez l'autre appareil.",
+        {
+          nextAllowedAt: takeoverCheck.nextAllowedAt,
+          maxSwitchesPerDay: MAX_DAILY_TAKEOVERS,
+        }
+      );
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        tokenVersion: { increment: 1 },
+        lastActiveAt: new Date(),
+      },
+      select: { tokenVersion: true },
+    });
+    invalidateAccountState(user.id);
+    registerActiveDevice(user.id, { deviceId, deviceLabel });
+
+    const accessToken = signAccessToken({ userId: user.id, tokenVersion: updated.tokenVersion });
+    res.status(200).json({
+      accessToken,
+      user: toUserResponse(user),
+      takeoverWarning: takeoverCheck.warning,
+      switchesUsedToday: takeoverCheck.usedToday,
+      maxSwitchesPerDay: MAX_DAILY_TAKEOVERS,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.post(
+  "/google/confirm-takeover",
+  limitLogins,
+  validateBody(googleConfirmTakeoverSchema),
+  confirmGoogleTakeover
+);
+
+export {
+  confirmGoogleTakeover,
+  forgotPasswordSchema,
+  googleConfirmTakeoverSchema,
+  login,
+  loginSchema,
+  logout,
+  register,
+  registerSchema,
+};
 export default router;

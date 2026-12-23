@@ -16,6 +16,8 @@ export interface VerifiedAccessToken {
 // Access tokens are short-lived-ish; refresh-token flow is not modeled yet (no such
 // table in prisma/schema.prisma) and is out of scope for the current task.
 const ACCESS_TOKEN_TTL = "7d";
+const GOOGLE_TAKEOVER_TOKEN_TTL = "2m";
+const GOOGLE_TAKEOVER_PURPOSE = "google_takeover";
 
 function getSecret(): string {
   const secret = process.env.JWT_SECRET;
@@ -41,9 +43,32 @@ export function verifyAccessToken(token: string): VerifiedAccessToken {
   if (typeof decoded === "string" || !decoded.sub) {
     throw new Error("Token payload is missing a subject (userId) claim.");
   }
+  if ((decoded as { purpose?: unknown }).purpose !== undefined) {
+    throw new Error("Token is not an access token.");
+  }
   const tv = (decoded as { tv?: unknown }).tv;
   return {
     userId: decoded.sub,
     tokenVersion: typeof tv === "number" && Number.isInteger(tv) ? tv : null,
   };
+}
+
+export function signGoogleTakeoverToken(userId: string): string {
+  return jwt.sign(
+    { purpose: GOOGLE_TAKEOVER_PURPOSE },
+    getSecret(),
+    { subject: userId, expiresIn: GOOGLE_TAKEOVER_TOKEN_TTL }
+  );
+}
+
+export function verifyGoogleTakeoverToken(token: string): { userId: string } {
+  const decoded = jwt.verify(token, getSecret());
+  if (
+    typeof decoded === "string" ||
+    !decoded.sub ||
+    (decoded as { purpose?: unknown }).purpose !== GOOGLE_TAKEOVER_PURPOSE
+  ) {
+    throw new Error("Invalid Google takeover token.");
+  }
+  return { userId: decoded.sub };
 }

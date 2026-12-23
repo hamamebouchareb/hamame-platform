@@ -5,6 +5,7 @@ import { prisma } from "../lib/prisma";
 import { isEffectivelySuspended } from "../lib/suspension";
 import { isTokenCurrent } from "../lib/token-version";
 import { touchPresence } from "../lib/presence";
+import { getActiveDeviceLabel, parseDeviceLabel, touchActiveDevice } from "../lib/device-session";
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -58,10 +59,18 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
     }
     // Token security epoch (docs/state/14-token-invalidation-plan.md): a
     // token whose version no longer matches the row was revoked by a password
-    // change, reset, Google-link rotation, or restriction.
+    // change, reset, Google-link rotation, restriction, or another device taking over.
     if (!isTokenCurrent(req.auth.tokenVersion, state.tokenVersion)) {
+      const replacedByDevice = getActiveDeviceLabel(req.auth.userId);
       delete req.auth;
-      return next(new ApiError(401, "TOKEN_REVOKED", "Your session is no longer valid. Please sign in again."));
+      return next(
+        new ApiError(
+          401,
+          "TOKEN_REVOKED",
+          "Your session is no longer valid. Please sign in again.",
+          replacedByDevice ? { replacedByDevice } : undefined
+        )
+      );
     }
     req.auth.roles = state.roles;
   } catch (err) {
@@ -72,6 +81,7 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
   // fire-and-forget. Only after every auth/suspension/token check has passed, so
   // a rejected request never refreshes presence.
   touchPresence(req.auth.userId);
+  touchActiveDevice(req.auth.userId, parseDeviceLabel(req.headers?.["user-agent"]));
 
   next();
 }
@@ -106,6 +116,7 @@ export async function optionalAuth(req: Request, _res: Response, next: NextFunct
       } else {
         req.auth.roles = state.roles;
         touchPresence(req.auth.userId);
+        touchActiveDevice(req.auth.userId, parseDeviceLabel(req.headers?.["user-agent"]));
       }
     } catch (err) {
       return next(err);

@@ -7,7 +7,32 @@ import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
 import { ApiError } from "@/lib/api";
+import { getOrCreateDeviceId, REVOKED_DEVICE_SESSION_KEY } from "@/lib/device-id";
 import { BrandLockup, GoogleSignInButton, LanguageToggle } from "@/components";
+
+interface DeviceConflictState {
+  mode: "password" | "google";
+  deviceLabel: string;
+  lastActiveAt: string;
+  hasActiveStudySession: boolean;
+  switchesUsedToday: number;
+  maxSwitchesPerDay: number;
+  takeoverToken?: string;
+}
+
+function formatRelativeActiveTime(
+  lastActiveAt: string,
+  t: (
+    key: "auth.deviceActiveJustNow" | "auth.deviceActiveMinutesAgo",
+    vars?: Record<string, string>
+  ) => string
+): string {
+  const ts = Date.parse(lastActiveAt);
+  if (Number.isNaN(ts)) return t("auth.deviceActiveJustNow");
+  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60_000));
+  if (diffMin < 1) return t("auth.deviceActiveJustNow");
+  return t("auth.deviceActiveMinutesAgo", { n: String(diffMin) });
+}
 
 function suspensionText(
   t: (key: "auth.suspended" | "auth.suspendedUntil", vars?: Record<string, string>) => string,
@@ -21,7 +46,7 @@ function suspensionText(
 
 export default function LoginPage() {
   const router = useRouter();
-  const { user, isHydrated, login } = useAuth();
+  const { user, isHydrated, login, confirmGoogleTakeover } = useAuth();
   const { lang, t } = useLanguage();
 
   const [email, setEmail] = useState("");
@@ -30,6 +55,8 @@ export default function LoginPage() {
   const [info, setInfo] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [forwardingOAuth, setForwardingOAuth] = useState(false);
+  const [conflict, setConflict] = useState<DeviceConflictState | null>(null);
+  const [isConfirmingTakeover, setIsConfirmingTakeover] = useState(false);
 
   // Redirect already-authenticated visitors away from /login.
   useEffect(() => {
@@ -53,10 +80,53 @@ export default function LoginPage() {
       window.history.replaceState(null, "", "/login");
       return;
     }
+    if (params.get("reason") === "session_replaced") {
+      let replacedDevice: string | null = null;
+      try {
+        replacedDevice = window.sessionStorage.getItem(REVOKED_DEVICE_SESSION_KEY);
+        window.sessionStorage.removeItem(REVOKED_DEVICE_SESSION_KEY);
+      } catch {
+        // Ignore sessionStorage failures.
+      }
+      setInfo(
+        replacedDevice
+          ? t("auth.sessionReplacedBy", { device: replacedDevice })
+          : t("auth.sessionReplaced")
+      );
+      window.history.replaceState(null, "", "/login");
+      return;
+    }
     if (params.get("reason") === "expired" || params.get("session") === "expired") {
       setInfo(t("auth.sessionExpired"));
       window.history.replaceState(null, "", "/login");
       return;
+    }
+    const googleTakeover = params.get("googleTakeover");
+    if (googleTakeover) {
+      const device = params.get("device") || "Appareil inconnu";
+      const lastActive = params.get("lastActive") || new Date().toISOString();
+      const activeStudy = params.get("activeStudy") === "1";
+      const switchesUsed = Number.parseInt(params.get("switchesUsed") ?? "0", 10);
+      setConflict({
+        mode: "google",
+        deviceLabel: device,
+        lastActiveAt: lastActive,
+        hasActiveStudySession: activeStudy,
+        switchesUsedToday: Number.isFinite(switchesUsed) && switchesUsed >= 0 ? switchesUsed : 0,
+        maxSwitchesPerDay: 5,
+        takeoverToken: googleTakeover,
+      });
+      window.history.replaceState(null, "", "/login");
+      return;
+    }
+    try {
+      const lingeringReplacedDevice = window.sessionStorage.getItem(REVOKED_DEVICE_SESSION_KEY);
+      if (lingeringReplacedDevice) {
+        window.sessionStorage.removeItem(REVOKED_DEVICE_SESSION_KEY);
+        setInfo(t("auth.sessionReplacedBy", { device: lingeringReplacedDevice }));
+      }
+    } catch {
+      // Ignore sessionStorage failures.
     }
     const googleToken = hashParams.get("google_token") ?? params.get("google_token");
     if (googleToken) {
@@ -84,11 +154,38 @@ export default function LoginPage() {
     setError(null);
     setIsSubmitting(true);
     try {
-      await login({ email, password });
+      await login({ email, password, deviceId: getOrCreateDeviceId() });
       router.push("/dashboard");
     } catch (err) {
       if (err instanceof ApiError) {
-        if (err.code === "ACCOUNT_SUSPENDED") {
+        if (err.code === "ACTIVE_SESSION_EXISTS") {
+          setConflict({
+            mode: "password",
+            deviceLabel:
+              typeof err.details?.deviceLabel === "string"
+                ? err.details.deviceLabel
+                : "Appareil inconnu",
+            lastActiveAt:
+              typeof err.details?.lastActiveAt === "string"
+                ? err.details.lastActiveAt
+                : new Date().toISOString(),
+            hasActiveStudySession: Boolean(err.details?.hasActiveStudySession),
+            switchesUsedToday:
+              typeof err.details?.switchesUsedToday === "number"
+                ? err.details.switchesUsedToday
+                : 0,
+            maxSwitchesPerDay:
+              typeof err.details?.maxSwitchesPerDay === "number"
+                ? err.details.maxSwitchesPerDay
+                : 5,
+          });
+        } else if (err.code === "TOO_MANY_DEVICE_SWITCHES") {
+          const max =
+            typeof err.details?.maxSwitchesPerDay === "number"
+              ? err.details.maxSwitchesPerDay
+              : 5;
+          setError(t("auth.errTooManyDeviceSwitches", { max: String(max) }));
+        } else if (err.code === "ACCOUNT_SUSPENDED") {
           setError(suspensionText(t, lang, err.details?.suspendedUntil ?? null));
         } else if (err.code === "INVALID_CREDENTIALS") {
           setError(t("auth.errInvalidCredentials"));
@@ -106,6 +203,53 @@ export default function LoginPage() {
       }
     } finally {
       setIsSubmitting(false);
+    }
+  }
+
+  async function handleConfirmTakeover() {
+    if (!conflict) return;
+    setError(null);
+    setIsConfirmingTakeover(true);
+    try {
+      const deviceId = getOrCreateDeviceId();
+      if (conflict.mode === "google" && conflict.takeoverToken) {
+        await confirmGoogleTakeover({
+          takeoverToken: conflict.takeoverToken,
+          deviceId,
+        });
+      } else {
+        await login({
+          email,
+          password,
+          forceTakeover: true,
+          deviceId,
+        });
+      }
+      setConflict(null);
+      router.push("/dashboard");
+    } catch (err) {
+      setConflict(null);
+      if (err instanceof ApiError) {
+        if (err.code === "TOO_MANY_DEVICE_SWITCHES") {
+          const max =
+            typeof err.details?.maxSwitchesPerDay === "number"
+              ? err.details.maxSwitchesPerDay
+              : 5;
+          setError(t("auth.errTooManyDeviceSwitches", { max: String(max) }));
+        } else if (err.code === "INVALID_OR_EXPIRED_TOKEN") {
+          setError(t("auth.errTakeoverExpired"));
+        } else if (err.code === "ACCOUNT_SUSPENDED") {
+          setError(suspensionText(t, lang, err.details?.suspendedUntil ?? null));
+        } else if (err.code === "NETWORK_ERROR" || err.code === "REQUEST_TIMEOUT") {
+          setError(err.message);
+        } else {
+          setError(t("auth.genericError"));
+        }
+      } else {
+        setError(t("auth.genericError"));
+      }
+    } finally {
+      setIsConfirmingTakeover(false);
     }
   }
 
@@ -216,6 +360,70 @@ export default function LoginPage() {
           </Link>
         </p>
       </div>
+
+      {conflict && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="device-conflict-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-overlay px-4 py-6"
+        >
+          <div className="w-full max-w-md rounded-card-lg border border-border bg-surface-2 p-6 shadow-card-lg">
+            <h2
+              id="device-conflict-title"
+              className="font-display text-h3 font-bold text-text-primary"
+            >
+              {t("auth.deviceConflictTitle")}
+            </h2>
+            <p className="mt-2 text-sm text-text-secondary">
+              {t("auth.deviceConflictDesc")}
+            </p>
+
+            <div className="mt-4 rounded-panel border border-border bg-surface-1 px-4 py-3">
+              <p className="text-body font-semibold text-text-primary">
+                {conflict.deviceLabel}
+              </p>
+              <p className="mt-0.5 text-caption text-text-tertiary">
+                {formatRelativeActiveTime(conflict.lastActiveAt, t)}
+              </p>
+            </div>
+
+            {conflict.hasActiveStudySession && (
+              <div className="mt-3 rounded-panel border border-warning/40 bg-surface-1 px-3.5 py-2.5 text-sm text-warning">
+                ⚠️ {t("auth.deviceActiveStudyWarning")}
+              </div>
+            )}
+
+            {conflict.switchesUsedToday >= 3 && (
+              <p className="mt-3 text-caption text-text-tertiary">
+                {t("auth.deviceSwitchesCounter", {
+                  used: String(conflict.switchesUsedToday),
+                  max: String(conflict.maxSwitchesPerDay),
+                })}
+              </p>
+            )}
+
+            <div className="mt-5 flex flex-col gap-2.5">
+              <button
+                type="button"
+                disabled={isConfirmingTakeover}
+                onClick={handleConfirmTakeover}
+                className="w-full min-h-touch-target rounded-control bg-accent-primary px-4 py-3 text-sm font-medium text-on-accent transition hover:brightness-110 active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60"
+              >
+                {isConfirmingTakeover ? t("auth.signingIn") : t("auth.deviceTakeoverConfirm")}
+              </button>
+              <button
+                type="button"
+                disabled={isConfirmingTakeover}
+                onClick={() => setConflict(null)}
+                className="w-full min-h-touch-target rounded-control border border-border bg-surface-1 px-4 py-2.5 text-sm font-medium text-text-primary transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60"
+              >
+                {t("auth.deviceTakeoverCancel")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

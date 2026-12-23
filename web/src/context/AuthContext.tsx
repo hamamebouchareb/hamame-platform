@@ -6,13 +6,16 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { ApiError, apiFetch } from "@/lib/api";
+import { getOrCreateDeviceId, REVOKED_DEVICE_SESSION_KEY } from "@/lib/device-id";
 import { clearApiResourceCache } from "@/lib/useApiResource";
 
 const STORAGE_KEY = "hamame_auth";
+const VISIBILITY_CHECK_THROTTLE_MS = 20_000;
 
 export interface AuthUser {
   id: string;
@@ -55,12 +58,20 @@ export interface RegisterInput {
   phone?: string;
   password: string;
   fullName: string;
+  deviceId?: string;
 }
 
 export interface LoginInput {
   email?: string;
   phone?: string;
   password: string;
+  forceTakeover?: boolean;
+  deviceId?: string;
+}
+
+export interface GoogleTakeoverInput {
+  takeoverToken: string;
+  deviceId?: string;
 }
 
 interface AuthContextValue {
@@ -69,6 +80,7 @@ interface AuthContextValue {
   isHydrated: boolean;
   login: (input: LoginInput) => Promise<void>;
   register: (input: RegisterInput) => Promise<void>;
+  confirmGoogleTakeover: (input: GoogleTakeoverInput) => Promise<void>;
   /** Adopt an externally-issued access token (Google OAuth callback handoff):
       validates it against GET /users/me before storing anything. */
   loginWithToken: (accessToken: string) => Promise<AuthUser>;
@@ -143,6 +155,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
+  const lastVisibilityCheckRef = useRef<number>(0);
 
   // Reading localStorage (an external system unavailable during SSR) and syncing it
   // into React state on mount is exactly what this effect is for, so the direct
@@ -189,6 +202,86 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Multi-tab sync: logging out or being kicked out in one tab immediately logs
+  // out all other open tabs in the same browser.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== STORAGE_KEY) return;
+      const stored = readStoredAuth();
+      if (!stored) {
+        setUser(null);
+        setToken(null);
+        clearApiResourceCache();
+      } else {
+        setToken(stored.token);
+        setUser(stored.user);
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, []);
+
+  // Visibility-change heartbeat: when returning to a tab while logged in
+  // (throttled to at most once every 20 seconds), verify the session against
+  // /users/me so a takeover from another device is detected immediately.
+  useEffect(() => {
+    if (typeof document === "undefined" || !token) return;
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastVisibilityCheckRef.current < VISIBILITY_CHECK_THROTTLE_MS) return;
+      lastVisibilityCheckRef.current = now;
+
+      const stored = readStoredAuth();
+      if (!stored) {
+        setUser(null);
+        setToken(null);
+        clearApiResourceCache();
+        return;
+      }
+
+      void apiFetch<AuthUser>("/users/me")
+        .then((profile) => {
+          if (readStoredAuth()?.token === stored.token) {
+            const merged: AuthUser = {
+              ...stored.user,
+              ...profile,
+              roles: Array.isArray(profile.roles) ? profile.roles : [],
+            };
+            setUser(merged);
+            writeStoredAuth({ token: stored.token, user: merged });
+          }
+        })
+        .catch((err: unknown) => {
+          if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+            if (err.status === 401 && err.code === "TOKEN_REVOKED") {
+              try {
+                const replacedBy =
+                  typeof err.details?.replacedByDevice === "string" && err.details.replacedByDevice.trim()
+                    ? err.details.replacedByDevice.trim()
+                    : null;
+                if (replacedBy) {
+                  window.sessionStorage.setItem(REVOKED_DEVICE_SESSION_KEY, replacedBy);
+                }
+              } catch {
+                // Ignore sessionStorage failures.
+              }
+            }
+            if (readStoredAuth()?.token === stored.token) {
+              clearStoredAuth();
+            }
+            clearApiResourceCache();
+            setUser(null);
+            setToken(null);
+          }
+        });
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, [token]);
+
   const applyAuthResponse = useCallback(async (data: AuthResponse) => {
     clearApiResourceCache();
     // Normalize in case the backend predates the verification fields.
@@ -212,9 +305,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(
     async (input: LoginInput) => {
+      const deviceId = input.deviceId ?? getOrCreateDeviceId();
       const data = await apiFetch<AuthResponse>("/auth/login", {
         method: "POST",
-        body: JSON.stringify(input),
+        body: JSON.stringify({ ...input, ...(deviceId ? { deviceId } : {}) }),
       });
       await applyAuthResponse(data);
     },
@@ -223,9 +317,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const register = useCallback(
     async (input: RegisterInput) => {
+      const deviceId = input.deviceId ?? getOrCreateDeviceId();
       const data = await apiFetch<AuthResponse>("/auth/register", {
         method: "POST",
-        body: JSON.stringify(input),
+        body: JSON.stringify({ ...input, ...(deviceId ? { deviceId } : {}) }),
+      });
+      await applyAuthResponse(data);
+    },
+    [applyAuthResponse]
+  );
+
+  const confirmGoogleTakeover = useCallback(
+    async (input: GoogleTakeoverInput) => {
+      const deviceId = input.deviceId ?? getOrCreateDeviceId();
+      const data = await apiFetch<AuthResponse>("/auth/google/confirm-takeover", {
+        method: "POST",
+        body: JSON.stringify({
+          takeoverToken: input.takeoverToken,
+          ...(deviceId ? { deviceId } : {}),
+        }),
       });
       await applyAuthResponse(data);
     },
@@ -259,11 +369,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(() => {
+    const activeToken = readStoredAuth()?.token ?? token;
+    if (activeToken) {
+      // Best-effort server logout BEFORE clearing local auth so the backend
+      // clears active device state and increments tokenVersion cleanly.
+      void apiFetch("/auth/logout", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${activeToken}` },
+        keepalive: true,
+      }).catch(() => undefined);
+    }
     setUser(null);
     setToken(null);
     clearStoredAuth();
     clearApiResourceCache();
-  }, []);
+  }, [token]);
 
   /** Re-reads GET /users/me into state + storage (e.g. after onboarding or
       settings saves). Auth mechanics untouched — same merge as login. */
@@ -283,8 +403,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ user, token, isHydrated, login, register, loginWithToken, logout, refreshProfile }),
-    [user, token, isHydrated, login, register, loginWithToken, logout, refreshProfile]
+    () => ({
+      user,
+      token,
+      isHydrated,
+      login,
+      register,
+      confirmGoogleTakeover,
+      loginWithToken,
+      logout,
+      refreshProfile,
+    }),
+    [user, token, isHydrated, login, register, confirmGoogleTakeover, loginWithToken, logout, refreshProfile]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -1,4 +1,5 @@
 import * as Sentry from "@sentry/nextjs";
+import { REVOKED_DEVICE_SESSION_KEY } from "@/lib/device-id";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3000/api";
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -96,7 +97,16 @@ function localizedQcmGuardMessage(code: string, retryAfter?: number): string | n
   return null;
 }
 
-export type ApiErrorDetails = { suspendedUntil?: string | null } & Record<string, unknown>;
+export type ApiErrorDetails = {
+  suspendedUntil?: string | null;
+  replacedByDevice?: string | null;
+  deviceLabel?: string;
+  lastActiveAt?: string;
+  hasActiveStudySession?: boolean;
+  switchesUsedToday?: number;
+  maxSwitchesPerDay?: number;
+  nextAllowedAt?: string;
+} & Record<string, unknown>;
 
 export interface ApiErrorBody {
   error: {
@@ -236,15 +246,28 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
     const details = body?.error?.details;
     if (response.status === 401 && token) {
       // Any authenticated request returning 401 (expired, invalid, or revoked
-      // JWT): drop stored auth and bounce to login with an expiry notice — but
-      // ONLY if storage still holds the token this request sent. A newer token
-      // swapped in meanwhile must survive; clearing blindly would sign out a
-      // fresh session. Skipped on /login and /register.
+      // JWT): drop stored auth and bounce to login with an expiry or
+      // session-replaced notice — but ONLY if storage still holds the token
+      // this request sent. A newer token swapped in meanwhile must survive;
+      // clearing blindly would sign out a fresh session. Skipped on /login,
+      // /register, and /auth/callback.
+      const isRevoked = code === "TOKEN_REVOKED";
       try {
         const raw = window.localStorage.getItem("hamame_auth");
         const stored = raw ? ((JSON.parse(raw) as { token?: string | null }).token ?? null) : null;
         if (stored === null || stored === token) {
           window.localStorage.removeItem("hamame_auth");
+        }
+        if (isRevoked) {
+          const replacedBy =
+            typeof details?.replacedByDevice === "string" && details.replacedByDevice.trim()
+              ? details.replacedByDevice.trim()
+              : null;
+          if (replacedBy) {
+            window.sessionStorage.setItem(REVOKED_DEVICE_SESSION_KEY, replacedBy);
+          } else {
+            window.sessionStorage.removeItem(REVOKED_DEVICE_SESSION_KEY);
+          }
         }
       } catch {
         // Storage unavailable or unparseable — the redirect below still signs them out.
@@ -255,7 +278,7 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
         window.location.pathname !== "/register" &&
         window.location.pathname !== "/auth/callback"
       ) {
-        window.location.assign("/login?reason=expired");
+        window.location.assign(isRevoked ? "/login?reason=session_replaced" : "/login?reason=expired");
       }
     }
     if (response.status === 403 && code === "ACCOUNT_SUSPENDED") {
