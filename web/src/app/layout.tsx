@@ -5,6 +5,7 @@ import { AuthProvider } from "@/context/AuthContext";
 import { LanguageProvider } from "@/context/LanguageContext";
 import { ThemeProvider } from "@/context/ThemeContext";
 import { AskHamameProvider, NetworkStatusBanner, ToastProvider } from "@/components";
+import { EmailVerificationGate } from "@/components/auth/EmailVerificationGate";
 import { CapacitorBridge } from "@/components/CapacitorBridge";
 
 const manrope = Manrope({
@@ -89,6 +90,7 @@ export default function RootLayout({
               <ToastProvider>
                 <CapacitorBridge />
                 <NetworkStatusBanner />
+                <EmailVerificationGate />
                 <AskHamameProvider>{children}</AskHamameProvider>
               </ToastProvider>
             </ThemeProvider>

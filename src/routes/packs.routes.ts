@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { randomUUID } from "crypto";
 import { z } from "zod";
 import { optionalAuth, requireAuth } from "../middleware/auth";
+import { requireVerifiedEmail } from "../middleware/requireVerifiedEmail";
 import { validateBody, validateParams, validateQuery } from "../middleware/validate";
 import { limitWalletActions } from "../middleware/rateLimit";
 import { uuidParam } from "../lib/common-schemas";
@@ -2494,7 +2495,7 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
 router.get("/orders/me", requireAuth, listMyPackOrders);
 router.post("/orders/:orderId/confirm", requireAuth, validateParams(uuidParam("orderId")), confirmPackOrder);
 router.post("/:packKey/quote", requireAuth, validateBody(packQuoteBodySchema), quotePack);
-router.post("/:packKey/orders", requireAuth, limitWalletActions, validateBody(createPackOrderBodySchema), createPackOrder);
+router.post("/:packKey/orders", requireAuth, requireVerifiedEmail, limitWalletActions, validateBody(createPackOrderBodySchema), createPackOrder);
 router.get("/:packKey", optionalAuth, validateQuery(packDetailQuerySchema), getPackDetail);
 
 export { createPackOrder, listPacks, quotePack, shouldHideEmptyPack };

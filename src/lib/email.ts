@@ -20,6 +20,7 @@ export interface VerificationEmailInput {
   to: string;
   token: string;
   fullName: string | null;
+  code?: string;
 }
 
 export interface PasswordResetEmailInput {
@@ -38,7 +39,30 @@ export function buildPasswordResetLink(token: string): string {
   return `${base}/reset-password?token=${encodeURIComponent(token)}`;
 }
 
-async function sendViaResend(to: string, kind: string, subject: string, text: string): Promise<boolean> {
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatOtpForDisplay(code: string): string {
+  const digits = code.replace(/\D+/g, "");
+  if (digits.length === 6) {
+    return `${digits.slice(0, 3)} ${digits.slice(3)}`;
+  }
+  return code;
+}
+
+async function sendViaResend(
+  to: string,
+  kind: string,
+  subject: string,
+  text: string,
+  html?: string
+): Promise<boolean> {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
     console.log(`[email] RESEND_API_KEY not set — skipping ${kind} email to ${to}`);
@@ -48,13 +72,24 @@ async function sendViaResend(to: string, kind: string, subject: string, text: st
   const from = process.env.EMAIL_FROM ?? "Hamame <noreply@hamame.app>";
 
   try {
+    const payload: Record<string, unknown> = {
+      from,
+      reply_to: EMAIL_REPLY_TO,
+      to: [to],
+      subject,
+      text,
+    };
+    if (html) {
+      payload.html = html;
+    }
+
     const response = await fetch(RESEND_API_URL, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ from, reply_to: EMAIL_REPLY_TO, to: [to], subject, text }),
+      body: JSON.stringify(payload),
     });
 
     if (!response.ok) {
@@ -72,6 +107,43 @@ async function sendViaResend(to: string, kind: string, subject: string, text: st
 export async function sendVerificationEmail(input: VerificationEmailInput): Promise<boolean> {
   const greeting = input.fullName ? `Bonjour ${input.fullName},` : "Bonjour,";
   const link = buildVerificationLink(input.token);
+
+  if (input.code) {
+    const formattedCode = formatOtpForDisplay(input.code);
+    const subject = `${formattedCode} — Code de vérification Hamame`;
+    const text =
+      `${greeting}\n\n` +
+      `Votre code de vérification Hamame (valable 15 minutes) :\n\n` +
+      `${formattedCode}\n\n` +
+      `Vous pouvez aussi confirmer votre adresse en un clic (valable 24 heures) :\n${link}\n\n` +
+      `Si vous n'avez pas créé ce compte, ignorez simplement cet email.\n` +
+      `Besoin d'aide ? Contactez-nous à support@hamame.app.`;
+
+    const safeGreeting = escapeHtml(greeting);
+    const safeCode = escapeHtml(formattedCode);
+    const safeLink = escapeHtml(link);
+    const html = `<!doctype html>
+<html lang="fr">
+  <body style="margin:0;padding:24px;background-color:#f4f6fb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+    <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #d7deea;border-radius:16px;padding:32px;">
+      <p style="margin:0 0 8px;font-size:13px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#2563eb;">Hamame</p>
+      <h1 style="margin:0 0 16px;font-size:22px;line-height:1.3;color:#0f172a;">Confirmez votre adresse e-mail</h1>
+      <p style="margin:0 0 16px;font-size:15px;line-height:1.5;color:#475569;">${safeGreeting}<br />Saisissez ce code à 6 chiffres dans Hamame pour vérifier votre compte (valable 15 minutes) :</p>
+      <div style="margin:24px 0;padding:20px;text-align:center;background:#eef1f7;border:1px solid #d7deea;border-radius:12px;">
+        <span style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:32px;font-weight:700;letter-spacing:0.18em;color:#0f172a;">${safeCode}</span>
+      </div>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.5;color:#475569;">Vous préférez confirmer en un clic ? Utilisez le bouton ci-dessous (valable 24 heures) :</p>
+      <p style="margin:0 0 24px;text-align:center;">
+        <a href="${safeLink}" style="display:inline-block;padding:12px 24px;background:#2563eb;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;border-radius:9999px;">Vérifier mon adresse e-mail</a>
+      </p>
+      <p style="margin:0;font-size:12px;line-height:1.5;color:#64748b;">Si vous n'avez pas créé ce compte, ignorez simplement cet e-mail. Besoin d'aide ? Contactez-nous à support@hamame.app.</p>
+    </div>
+  </body>
+</html>`;
+
+    return sendViaResend(input.to, "verification", subject, text, html);
+  }
+
   return sendViaResend(
     input.to,
     "verification",

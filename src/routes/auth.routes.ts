@@ -4,7 +4,7 @@ import { NextFunction, Request, Response, Router } from "express";
 import { z } from "zod";
 import { validateBody } from "../middleware/validate";
 import { invalidateAccountState, requireAuth } from "../middleware/auth";
-import { limitEmailSends, limitLogins } from "../middleware/rateLimit";
+import { limitEmailSends, limitLogins, rateLimitByUser } from "../middleware/rateLimit";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { signAccessToken, signGoogleTakeoverToken, verifyGoogleTakeoverToken } from "../lib/jwt";
@@ -13,6 +13,8 @@ import { normalizeEmail } from "../lib/normalize-email";
 import { shouldRotatePasswordOnGoogleLink } from "../lib/google-link";
 import { sendPasswordResetEmail, sendVerificationEmail } from "../lib/email";
 import { sendPasswordResetSms, sendVerificationSms } from "../lib/sms";
+import { validateEmailRealness } from "../lib/email-guard";
+import { clearEmailOtpForUser, issueEmailOtp, verifyEmailOtp } from "../lib/email-otp";
 import {
   checkAndRecordTakeover,
   clearActiveDevice,
@@ -210,6 +212,20 @@ async function register(req: Request, res: Response, next: NextFunction) {
     const phoneCandidates = phone ? phoneLookupCandidates(phone, rawPhone) : [];
     const deviceLabel = parseDeviceLabel(req.headers?.["user-agent"]);
 
+    if (email) {
+      const emailCheck = await validateEmailRealness(email);
+      if (!emailCheck.ok) {
+        throw new ApiError(
+          400,
+          emailCheck.code,
+          emailCheck.message,
+          emailCheck.code === "EMAIL_TYPO_SUGGESTION"
+            ? { suggestedEmail: emailCheck.suggestedEmail }
+            : undefined
+        );
+      }
+    }
+
     const existing = await prisma.user.findFirst({
       where: {
         OR: [
@@ -274,14 +290,22 @@ async function register(req: Request, res: Response, next: NextFunction) {
 
     // Warn-only verification: the email/SMS send is best-effort and never fails
     // registration. Phone-only accounts get the token by SMS; email accounts by
-    // email. The dev fallback (raw token in log + non-production response) stays
-    // intact so the flow remains testable with no provider keys configured.
+    // email (both clickable link token AND 6-digit OTP code). The dev fallback
+    // (raw token + code in log/non-production response) stays intact so the flow
+    // remains testable with no provider keys configured.
     let verificationEmailSent = false;
     let verificationSmsSent = false;
+    let verificationCode: string | undefined;
     if (user.email) {
+      const otpResult = issueEmailOtp(user.id, user.email, { bypassCooldown: true });
+      if (otpResult.ok) {
+        verificationCode = otpResult.code;
+        logTokenIssued("Verification OTP", user.email, otpResult.code);
+      }
       verificationEmailSent = await sendVerificationEmail({
         to: user.email,
         token: rawVerificationToken,
+        code: verificationCode,
         fullName: user.fullName,
       });
     } else if (user.phone) {
@@ -297,9 +321,13 @@ async function register(req: Request, res: Response, next: NextFunction) {
       verificationEmailSent: boolean;
       verificationSmsSent: boolean;
       verificationToken?: string;
+      verificationCode?: string;
     } = { accessToken, user: toUserResponse(user), verificationEmailSent, verificationSmsSent };
     if (shouldExposeDevAuthTokens()) {
       responseBody.verificationToken = rawVerificationToken;
+      if (verificationCode) {
+        responseBody.verificationCode = verificationCode;
+      }
     }
     res.status(201).json(responseBody);
   } catch (err) {
@@ -732,6 +760,9 @@ async function verify(req: Request, res: Response, next: NextFunction) {
       select: safeUserSelect,
     });
 
+    if (parsedToken.channel === "email") {
+      clearEmailOtpForUser(user.id);
+    }
     res.status(200).json({ user: toUserResponse(updated) });
   } catch (err) {
     next(err);
@@ -739,6 +770,71 @@ async function verify(req: Request, res: Response, next: NextFunction) {
 }
 
 router.post("/verify", validateBody(verifySchema), verify);
+
+// POST /api/auth/verify-code — 6-digit email OTP verification (authenticated).
+const verifyCodeSchema = z.object({
+  code: z.string().min(4).max(12),
+});
+
+async function verifyCode(req: Request, res: Response, next: NextFunction) {
+  try {
+    const userId = req.auth!.userId;
+    const { code } = req.body as z.infer<typeof verifyCodeSchema>;
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: safeUserSelect,
+    });
+    if (!user || user.status === "deleted") {
+      throw new ApiError(404, "USER_NOT_FOUND", "User not found.");
+    }
+    if (user.emailVerifiedAt) {
+      res.status(200).json({ alreadyVerified: true, verified: true, user: toUserResponse(user) });
+      return;
+    }
+    if (!user.email) {
+      throw new ApiError(400, "NO_EMAIL_ON_ACCOUNT", "This account has no email address to verify.");
+    }
+
+    const otpCheck = verifyEmailOtp(user.id, user.email, code);
+    if (!otpCheck.ok) {
+      if (otpCheck.code === "OTP_TOO_MANY_ATTEMPTS") {
+        throw new ApiError(
+          429,
+          "OTP_TOO_MANY_ATTEMPTS",
+          "Trop de tentatives incorrectes. Demandez un nouveau code de vérification."
+        );
+      }
+      if (otpCheck.code === "OTP_INVALID") {
+        throw new ApiError(400, "OTP_INVALID", "Code de vérification incorrect.", {
+          remainingAttempts: otpCheck.remainingAttempts,
+        });
+      }
+      throw new ApiError(
+        400,
+        "OTP_EXPIRED_OR_MISSING",
+        "Ce code a expiré ou n'est plus valide. Demandez un nouveau code."
+      );
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        emailVerifiedAt: new Date(),
+        verificationTokenHash: null,
+        verificationTokenExpiresAt: null,
+      },
+      select: safeUserSelect,
+    });
+    invalidateAccountState(user.id);
+
+    res.status(200).json({ verified: true, user: toUserResponse(updated) });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.post("/verify-code", requireAuth, limitLogins, validateBody(verifyCodeSchema), verifyCode);
 
 // POST /api/auth/resend-verification — re-issue a verification email/SMS to the
 // caller themselves. Warn-only policy companion to /verify: authenticated
@@ -779,6 +875,27 @@ async function resendVerification(req: Request, res: Response, next: NextFunctio
 
     const channel = needsEmail ? "email" : "phone";
     const target = (needsEmail ? caller.email : caller.phone)!;
+
+    let otpCode: string | undefined;
+    let cooldownSeconds: number | undefined;
+    if (needsEmail) {
+      const otpResult = issueEmailOtp(caller.id, caller.email!);
+      if (!otpResult.ok) {
+        res.setHeader("Retry-After", String(otpResult.retryAfterSeconds));
+        throw new ApiError(
+          429,
+          otpResult.code,
+          otpResult.code === "OTP_COOLDOWN"
+            ? "Veuillez patienter avant de demander un nouveau code."
+            : "Limite quotidienne de 5 codes atteinte. Réessayez plus tard.",
+          { retryAfterSeconds: otpResult.retryAfterSeconds }
+        );
+      }
+      otpCode = otpResult.code;
+      cooldownSeconds = otpResult.cooldownSeconds;
+      logTokenIssued("Verification OTP", caller.email, otpCode);
+    }
+
     const { rawToken, tokenHash } = createVerificationToken(channel, target);
     await prisma.user.update({
       where: { id: caller.id },
@@ -792,16 +909,28 @@ async function resendVerification(req: Request, res: Response, next: NextFunctio
       const verificationEmailSent = await sendVerificationEmail({
         to: caller.email!,
         token: rawToken,
+        code: otpCode,
         fullName: caller.fullName,
       });
 
-      res.status(200).json({
+      const responseBody: {
+        alreadyVerified: false;
+        verificationEmailSent: boolean;
+        cooldownSeconds: number;
+        message: string;
+        verificationCode?: string;
+      } = {
         alreadyVerified: false,
         verificationEmailSent,
+        cooldownSeconds: cooldownSeconds ?? 60,
         message: verificationEmailSent
           ? "A new verification email has been sent."
           : "A new verification token was issued, but the email could not be sent yet.",
-      });
+      };
+      if (shouldExposeDevAuthTokens() && otpCode) {
+        responseBody.verificationCode = otpCode;
+      }
+      res.status(200).json(responseBody);
       return;
     }
 
@@ -824,6 +953,121 @@ async function resendVerification(req: Request, res: Response, next: NextFunctio
 }
 
 router.post("/resend-verification", requireAuth, limitEmailSends, resendVerification);
+
+// POST /api/auth/update-unverified-email — lets a student fix a mistyped email
+// before verifying it, running the same realness/disposable shield and issuing
+// a fresh link token + 6-digit OTP. Capped at 3/hour per user.
+const limitUnverifiedEmailUpdates = rateLimitByUser(
+  60 * 60 * 1000,
+  3,
+  "update_unverified_email"
+);
+
+const updateUnverifiedEmailSchema = z.object({
+  email: z.string().transform((s) => normalizeEmail(s)).pipe(z.string().email()),
+});
+
+async function updateUnverifiedEmail(req: Request, res: Response, next: NextFunction) {
+  try {
+    const userId = req.auth!.userId;
+    const { email: newEmail } = req.body as z.infer<typeof updateUnverifiedEmailSchema>;
+
+    const caller = await prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        status: true,
+        emailVerifiedAt: true,
+      },
+    });
+    if (!caller || caller.status === "deleted") {
+      throw new ApiError(404, "USER_NOT_FOUND", "User not found.");
+    }
+    if (caller.emailVerifiedAt !== null) {
+      throw new ApiError(400, "EMAIL_ALREADY_VERIFIED", "Votre adresse e-mail est déjà vérifiée.");
+    }
+
+    const emailCheck = await validateEmailRealness(newEmail);
+    if (!emailCheck.ok) {
+      throw new ApiError(
+        400,
+        emailCheck.code,
+        emailCheck.message,
+        emailCheck.code === "EMAIL_TYPO_SUGGESTION"
+          ? { suggestedEmail: emailCheck.suggestedEmail }
+          : undefined
+      );
+    }
+
+    const taken = await prisma.user.findFirst({
+      where: { email: newEmail, NOT: { id: caller.id } },
+      select: { id: true },
+    });
+    if (taken) {
+      throw new ApiError(409, "EMAIL_TAKEN", "Cette adresse e-mail est déjà utilisée par un autre compte.");
+    }
+
+    const otpResult = issueEmailOtp(caller.id, newEmail, { bypassCooldown: true });
+    if (!otpResult.ok) {
+      res.setHeader("Retry-After", String(otpResult.retryAfterSeconds));
+      throw new ApiError(
+        429,
+        otpResult.code,
+        "Limite quotidienne de 5 codes atteinte. Réessayez plus tard.",
+        { retryAfterSeconds: otpResult.retryAfterSeconds }
+      );
+    }
+
+    const { rawToken, tokenHash } = createVerificationToken("email", newEmail);
+    const updated = await prisma.user.update({
+      where: { id: caller.id },
+      data: {
+        email: newEmail,
+        verificationTokenHash: tokenHash,
+        verificationTokenExpiresAt: new Date(Date.now() + VERIFICATION_TOKEN_TTL_MS),
+      },
+      select: safeUserSelect,
+    });
+    invalidateAccountState(caller.id);
+
+    logTokenIssued("Verification", newEmail, rawToken);
+    logTokenIssued("Verification OTP", newEmail, otpResult.code);
+
+    const verificationEmailSent = await sendVerificationEmail({
+      to: newEmail,
+      token: rawToken,
+      code: otpResult.code,
+      fullName: updated.fullName,
+    });
+
+    const responseBody: {
+      user: ReturnType<typeof toUserResponse>;
+      verificationEmailSent: boolean;
+      cooldownSeconds: number;
+      verificationCode?: string;
+    } = {
+      user: toUserResponse(updated),
+      verificationEmailSent,
+      cooldownSeconds: otpResult.cooldownSeconds,
+    };
+    if (shouldExposeDevAuthTokens()) {
+      responseBody.verificationCode = otpResult.code;
+    }
+    res.status(200).json(responseBody);
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.post(
+  "/update-unverified-email",
+  requireAuth,
+  limitUnverifiedEmailUpdates,
+  validateBody(updateUnverifiedEmailSchema),
+  updateUnverifiedEmail
+);
 
 // POST /api/auth/change-password — authenticated self-service password change (settings
 // page). The caller proves knowledge of the CURRENT password, so unlike reset-password
@@ -1176,5 +1420,10 @@ export {
   logout,
   register,
   registerSchema,
+  resendVerification,
+  updateUnverifiedEmail,
+  updateUnverifiedEmailSchema,
+  verifyCode,
+  verifyCodeSchema,
 };
 export default router;

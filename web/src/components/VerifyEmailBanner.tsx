@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { ApiError, apiFetch } from "@/lib/api";
+import { EmailVerificationModal } from "@/components/auth/EmailVerificationModal";
 
 /**
  * Warn-only email-verification nudge. Renders nothing when there is no user,
@@ -16,6 +17,7 @@ export function VerifyEmailBanner() {
   const [dismissed, setDismissed] = useState(false);
   const [status, setStatus] = useState<"idle" | "sending" | "sent" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
 
   if (!user || !user.email || user.emailVerifiedAt || dismissed) {
     return null;
@@ -44,6 +46,13 @@ export function VerifyEmailBanner() {
           {t("banner.body")}
         </p>
         <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setModalOpen(true)}
+            className="min-h-touch-target rounded-control bg-accent-primary px-4 py-2 text-sm font-medium text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+          >
+            {t("auth.otpEnterCodeCta")}
+          </button>
           {status === "sent" ? (
             <span role="status" className="text-sm font-medium text-text-primary">
               {t("banner.sent")}
@@ -53,7 +62,7 @@ export function VerifyEmailBanner() {
               type="button"
               onClick={handleResend}
               disabled={status === "sending"}
-              className="min-h-touch-target rounded-control bg-accent-primary px-4 py-2 text-sm font-medium text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60"
+              className="min-h-touch-target rounded-control border border-border bg-surface-1 px-4 py-2 text-sm font-medium text-text-primary transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60"
             >
               {status === "sending" ? t("banner.sending") : t("banner.resend")}
             </button>
@@ -73,6 +82,12 @@ export function VerifyEmailBanner() {
           {error}
         </p>
       )}
+      <EmailVerificationModal
+        isOpen={modalOpen}
+        email={user.email}
+        onVerified={() => setModalOpen(false)}
+        onClose={() => setModalOpen(false)}
+      />
     </section>
   );
 }

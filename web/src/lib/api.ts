@@ -97,6 +97,8 @@ function localizedQcmGuardMessage(code: string, retryAfter?: number): string | n
   return null;
 }
 
+export const EMAIL_NOT_VERIFIED_EVENT = "hamame:email-not-verified";
+
 export type ApiErrorDetails = {
   suspendedUntil?: string | null;
   replacedByDevice?: string | null;
@@ -106,6 +108,10 @@ export type ApiErrorDetails = {
   switchesUsedToday?: number;
   maxSwitchesPerDay?: number;
   nextAllowedAt?: string;
+  suggestedEmail?: string;
+  remainingAttempts?: number;
+  retryAfterSeconds?: number;
+  email?: string | null;
 } & Record<string, unknown>;
 
 export interface ApiErrorBody {
@@ -279,6 +285,15 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
         window.location.pathname !== "/auth/callback"
       ) {
         window.location.assign(isRevoked ? "/login?reason=session_replaced" : "/login?reason=expired");
+      }
+    }
+    if (response.status === 403 && code === "EMAIL_NOT_VERIFIED") {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent(EMAIL_NOT_VERIFIED_EVENT, {
+            detail: { email: typeof details?.email === "string" ? details.email : null },
+          })
+        );
       }
     }
     if (response.status === 403 && code === "ACCOUNT_SUSPENDED") {

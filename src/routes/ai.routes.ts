@@ -2,6 +2,7 @@ import { NextFunction, Request, Response, Router } from "express";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { requireAuth } from "../middleware/auth";
+import { requireVerifiedEmail } from "../middleware/requireVerifiedEmail";
 import { limitAiCalls } from "../middleware/rateLimit";
 import {
   computeLowBalance,
@@ -224,7 +225,7 @@ async function studyChat(req: Request, res: Response, next: NextFunction) {
   }
 }
 
-router.post("/study-chat", limitAiCalls, validateBody(studyChatRequestSchema), studyChat);
+router.post("/study-chat", requireVerifiedEmail, limitAiCalls, validateBody(studyChatRequestSchema), studyChat);
 
 // POST /api/ai/explain-answer — the on-demand "Explain this answer" generation for
 // the question player's practice-mode feedback block.
@@ -453,6 +454,6 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
   }
 }
 
-router.post("/explain-answer", limitAiCalls, validateBody(explainAnswerBodySchema), requireQcmAccess, limitQcmBurst, explainAnswer);
+router.post("/explain-answer", requireVerifiedEmail, limitAiCalls, validateBody(explainAnswerBodySchema), requireQcmAccess, limitQcmBurst, explainAnswer);
 
 export default router;

@@ -7,6 +7,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { ApiError } from "@/lib/api";
 import { BrandLockup, GoogleSignInButton, LanguageToggle } from "@/components";
+import { EmailVerificationModal } from "@/components/auth/EmailVerificationModal";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -15,11 +16,15 @@ export default function RegisterPage() {
   const didRegisterRef = useRef(false);
 
   const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [acceptedLegal, setAcceptedLegal] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [emailFieldError, setEmailFieldError] = useState<string | null>(null);
+  const [emailTypoSuggestion, setEmailTypoSuggestion] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [pendingVerifyEmail, setPendingVerifyEmail] = useState<string | null>(null);
 
   useEffect(() => {
     if (isHydrated && user && !didRegisterRef.current) {
@@ -30,15 +35,29 @@ export default function RegisterPage() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
+    setEmailFieldError(null);
+    setEmailTypoSuggestion(null);
     setIsSubmitting(true);
     didRegisterRef.current = true;
     try {
-      await register({ email, password, fullName });
-      router.replace("/bienvenue");
+      const trimmedPhone = phone.trim();
+      await register({
+        email,
+        ...(trimmedPhone ? { phone: trimmedPhone } : {}),
+        password,
+        fullName,
+      });
+      setPendingVerifyEmail(email.trim().toLowerCase());
     } catch (err) {
       didRegisterRef.current = false;
       if (err instanceof ApiError) {
-        if (err.code === "ALREADY_REGISTERED") {
+        if (err.code === "EMAIL_TYPO_SUGGESTION" && typeof err.details?.suggestedEmail === "string") {
+          setEmailTypoSuggestion(err.details.suggestedEmail);
+        } else if (err.code === "DISPOSABLE_EMAIL_NOT_ALLOWED") {
+          setEmailFieldError(t("auth.errDisposableEmail"));
+        } else if (err.code === "INVALID_EMAIL_DOMAIN") {
+          setEmailFieldError(t("auth.errInvalidEmailDomain"));
+        } else if (err.code === "ALREADY_REGISTERED") {
           setError(t("auth.errAlreadyRegistered"));
         } else if (err.code === "RATE_LIMITED") {
           setError(t("auth.errRateLimited"));
@@ -97,10 +116,55 @@ export default function RegisterPage() {
               required
               autoComplete="email"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                setEmailFieldError(null);
+                setEmailTypoSuggestion(null);
+              }}
               className="w-full rounded-input border border-border bg-surface-2 px-4 py-3 text-body text-text-primary placeholder:text-text-tertiary focus:border-border-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
               placeholder={t("auth.emailPlaceholder")}
             />
+            {emailTypoSuggestion && (
+              <div
+                role="status"
+                className="mt-1 flex items-center justify-between gap-2 rounded-panel border border-warning/40 bg-surface-2 px-3 py-2 text-caption text-text-primary"
+              >
+                <span>{t("auth.emailTypoPrompt", { email: emailTypoSuggestion })}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmail(emailTypoSuggestion);
+                    setEmailTypoSuggestion(null);
+                    setEmailFieldError(null);
+                  }}
+                  className="shrink-0 rounded-control bg-accent-primary px-3 py-1 text-caption font-medium text-on-accent transition hover:brightness-110"
+                >
+                  {t("auth.emailTypoFix", { email: emailTypoSuggestion })}
+                </button>
+              </div>
+            )}
+            {emailFieldError && (
+              <p role="alert" className="text-caption text-danger">
+                {emailFieldError}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="phone" className="text-sm font-medium text-text-secondary">
+              {t("auth.phoneOptionalLabel")}
+            </label>
+            <input
+              id="phone"
+              name="phone"
+              type="tel"
+              autoComplete="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className="w-full rounded-input border border-border bg-surface-2 px-4 py-3 text-body text-text-primary placeholder:text-text-tertiary focus:border-border-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              placeholder="0555 12 34 56"
+            />
+            <p className="text-caption text-text-tertiary">{t("auth.phoneOptionalHint")}</p>
           </div>
 
           <div className="flex flex-col gap-1.5">
@@ -186,6 +250,20 @@ export default function RegisterPage() {
           </Link>
         </p>
       </div>
+
+      <EmailVerificationModal
+        isOpen={Boolean(pendingVerifyEmail)}
+        email={pendingVerifyEmail ?? ""}
+        initialCooldownSeconds={60}
+        onVerified={() => {
+          setPendingVerifyEmail(null);
+          router.replace("/bienvenue");
+        }}
+        onLater={() => {
+          setPendingVerifyEmail(null);
+          router.replace("/bienvenue");
+        }}
+      />
     </main>
   );
 }
