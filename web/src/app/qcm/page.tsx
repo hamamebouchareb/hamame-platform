@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
@@ -32,6 +32,90 @@ function extractYearNumber(label: string | null): number | null {
   return null;
 }
 
+function ScrollablePillBar({
+  role,
+  ariaLabel,
+  className,
+  listClassName,
+  depsKey,
+  children,
+}: {
+  role?: string;
+  ariaLabel: string;
+  className?: string;
+  listClassName?: string;
+  depsKey?: string;
+  children: ReactNode;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [canLeft, setCanLeft] = useState(false);
+  const [canRight, setCanRight] = useState(false);
+
+  const updateScrollState = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    setCanLeft(el.scrollLeft > 4);
+    setCanRight(maxScroll - el.scrollLeft > 4);
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const rafId = window.requestAnimationFrame(updateScrollState);
+    el.addEventListener("scroll", updateScrollState, { passive: true });
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(updateScrollState);
+      observer.observe(el);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      el.removeEventListener("scroll", updateScrollState);
+      observer?.disconnect();
+    };
+  }, [updateScrollState, depsKey]);
+
+  function scrollByAmount(delta: number) {
+    scrollRef.current?.scrollBy({ left: delta, behavior: "smooth" });
+  }
+
+  return (
+    <div className={cx("relative flex min-w-0 items-center gap-1", className)}>
+      {canLeft ? (
+        <button
+          type="button"
+          aria-label="‹"
+          onClick={() => scrollByAmount(-240)}
+          className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-pill border border-border bg-surface-1 text-body font-semibold text-text-secondary shadow-card transition hover:border-border-strong hover:bg-surface-2 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:inline-flex"
+        >
+          <span aria-hidden>‹</span>
+        </button>
+      ) : null}
+
+      <div
+        ref={scrollRef}
+        role={role}
+        aria-label={ariaLabel}
+        className={cx("no-scrollbar flex min-w-0 flex-1 overflow-x-auto", listClassName)}
+      >
+        {children}
+      </div>
+
+      {canRight ? (
+        <button
+          type="button"
+          aria-label="›"
+          onClick={() => scrollByAmount(240)}
+          className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-pill border border-border bg-surface-1 text-body font-semibold text-text-secondary shadow-card transition hover:border-border-strong hover:bg-surface-2 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:inline-flex"
+        >
+          <span aria-hidden>›</span>
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 function QcmPageContent() {
   const { logout } = useAuth();
   const router = useRouter();
@@ -48,6 +132,7 @@ function QcmPageContent() {
   const pickedPackKey = searchParams.get("pack")?.trim() || null;
   const urlFacultySlug = searchParams.get("faculty")?.trim() || null;
   const [explicitNationalForPack, setExplicitNationalForPack] = useState<string | null>(null);
+  const activePackTabRef = useRef<HTMLButtonElement | null>(null);
 
   const packsRes = useApiResource<PacksCatalogResponse>(canFetch ? "/packs" : null);
   const entitlementsRes = useApiResource<Entitlements>(
@@ -71,23 +156,27 @@ function QcmPageContent() {
   }, [userYearId, profileYearsRes.data]);
   const userYearNumber = useMemo(() => extractYearNumber(userYearLabel), [userYearLabel]);
 
-  const { visiblePacks, accessiblePacks, accessibleKeySet, hasLockedPacks } = useMemo(() => {
+  const { rawVisiblePacks, accessiblePacks, accessibleKeySet, ownedKeySet, hasLockedPacks } = useMemo(() => {
     const visible = (packsRes.data?.packs ?? []).filter((p) => p.accessMode !== "hidden");
     const unlocked: PackSummary[] = [];
     const unlockedKeys = new Set<string>();
+    const ownedKeys = new Set<string>();
     let lockedCount = 0;
 
     for (const pack of visible) {
+      const owned = ownedPackAccesses.some(
+        (pa) =>
+          pa.packKey === pack.packKey ||
+          (pack.kind === "annales" && pa.kind === "residanat" && pack.facultyId !== null && pack.facultyId === pa.facultyId)
+      );
+      if (owned) ownedKeys.add(pack.packKey);
+
       const accessible =
         allPacksFree ||
         isStaff ||
         isPackSummaryFree(pack) ||
         pack.access === "unlocked" ||
-        ownedPackAccesses.some(
-          (pa) =>
-            pa.packKey === pack.packKey ||
-            (pack.kind === "annales" && pa.kind === "residanat" && pack.facultyId !== null && pack.facultyId === pa.facultyId)
-        );
+        owned;
       if (accessible) {
         unlocked.push(pack);
         unlockedKeys.add(pack.packKey);
@@ -97,15 +186,16 @@ function QcmPageContent() {
     }
 
     return {
-      visiblePacks: visible,
+      rawVisiblePacks: visible,
       accessiblePacks: unlocked,
       accessibleKeySet: unlockedKeys,
+      ownedKeySet: ownedKeys,
       hasLockedPacks: !allPacksFree && !isStaff && lockedCount > 0,
     };
   }, [packsRes.data, allPacksFree, isStaff, ownedPackAccesses]);
 
   const defaultPackKey = useMemo(() => {
-    const preferredPool = accessiblePacks.length > 0 ? accessiblePacks : visiblePacks;
+    const preferredPool = accessiblePacks.length > 0 ? accessiblePacks : rawVisiblePacks;
     if (preferredPool.length === 0) return "annales-national";
     // 1. Any active paid pack from entitlements
     for (const owned of ownedPackAccesses) {
@@ -126,12 +216,44 @@ function QcmPageContent() {
     // 3. First available / free pack (preferring annales-national)
     const annales = preferredPool.find((p) => p.packKey === "annales-national");
     return annales?.packKey ?? preferredPool[0]!.packKey;
-  }, [accessiblePacks, visiblePacks, ownedPackAccesses, userYearNumber, userFacultyId]);
+  }, [accessiblePacks, rawVisiblePacks, ownedPackAccesses, userYearNumber, userFacultyId]);
+
+  // Smart pack ordering:
+  // 1) Active/default pack and student's owned packs FIRST
+  // 2) Free packs matching the student's profile next
+  // 3) Other accessible/free packs next
+  // 4) Locked packs last
+  const visiblePacks = useMemo(() => {
+    function priorityOf(pack: PackSummary): number {
+      if (pack.packKey === defaultPackKey) return 0;
+      if (ownedKeySet.has(pack.packKey)) return 1;
+      const isFreeOrAccessible = allPacksFree || isPackSummaryFree(pack) || accessibleKeySet.has(pack.packKey);
+      const matchesProfile =
+        (userYearNumber !== null && pack.kind === "externat" && pack.yearNumber === userYearNumber) ||
+        (userFacultyId !== null && pack.facultyId === userFacultyId);
+      if (isFreeOrAccessible && matchesProfile) return 2;
+      if (isFreeOrAccessible) return 3;
+      return 4;
+    }
+
+    return rawVisiblePacks
+      .map((pack, idx) => ({ pack, idx, rank: priorityOf(pack) }))
+      .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+      .map((item) => item.pack);
+  }, [rawVisiblePacks, defaultPackKey, ownedKeySet, allPacksFree, accessibleKeySet, userYearNumber, userFacultyId]);
 
   const effectivePackKey =
     pickedPackKey && visiblePacks.some((p) => p.packKey === pickedPackKey)
       ? pickedPackKey
       : defaultPackKey;
+
+  useEffect(() => {
+    activePackTabRef.current?.scrollIntoView({
+      behavior: "smooth",
+      inline: "nearest",
+      block: "nearest",
+    });
+  }, [effectivePackKey, visiblePacks.length]);
 
   const selectedPackObj = useMemo(
     () => visiblePacks.find((p) => p.packKey === effectivePackKey) ?? null,
@@ -226,7 +348,7 @@ function QcmPageContent() {
       description={t("qcm.workspaceSubtitle")}
     >
       {isBootstrapping ? (
-        <div className="mt-section-gap flex flex-col gap-3" aria-busy="true">
+        <div className="mt-3 flex flex-col gap-3" aria-busy="true">
           <div className="flex gap-2 overflow-hidden">
             {[0, 1, 2, 3].map((i) => (
               <LoadingSkeleton key={i} className="h-10 w-36 shrink-0 rounded-pill" />
@@ -236,11 +358,11 @@ function QcmPageContent() {
           <LoadingSkeleton className="h-24 w-full rounded-card" />
         </div>
       ) : packsRes.error ? (
-        <ErrorState className="mt-section-gap" message={packsRes.error} onRetry={packsRes.refetch} />
+        <ErrorState className="mt-3" message={packsRes.error} onRetry={packsRes.refetch} />
       ) : (
-        <div className="mt-section-gap flex flex-col gap-3">
+        <div className="mt-3 flex flex-col gap-2">
           {/* Top 1-tap Pack Switcher Bar */}
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-1.5">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               {allPacksFree ? (
                 <span className="inline-flex shrink-0 self-start items-center rounded-pill border border-success/40 bg-success/15 px-3 py-1 text-caption font-bold text-success sm:order-2 sm:self-auto">
@@ -255,10 +377,12 @@ function QcmPageContent() {
                 </Link>
               ) : null}
 
-              <div
+              <ScrollablePillBar
                 role="tablist"
-                aria-label={t("qcm.packSwitcherAria")}
-                className="-mx-1 flex w-full min-w-0 gap-2 overflow-x-auto px-1 pb-1 sm:order-1 sm:flex-1"
+                ariaLabel={t("qcm.packSwitcherAria")}
+                className="w-full sm:order-1 sm:flex-1"
+                listClassName="gap-2 py-0.5"
+                depsKey={`${visiblePacks.length}:${effectivePackKey}`}
               >
                 {visiblePacks.map((pack) => {
                   const active = pack.packKey === effectivePackKey;
@@ -267,6 +391,7 @@ function QcmPageContent() {
                   return (
                     <button
                       key={pack.packKey}
+                      ref={active ? activePackTabRef : null}
                       type="button"
                       role="tab"
                       aria-selected={active}
@@ -309,16 +434,17 @@ function QcmPageContent() {
                     </button>
                   );
                 })}
-              </div>
+              </ScrollablePillBar>
             </div>
 
             {/* Subtle Faculty Selector when viewing an Externat pack (only locked when student owns 1 specific faculty for THIS year) */}
             {selectedPackObj?.kind === "externat" &&
             ownedExternatForSelectedYear.length !== 1 &&
             faculties.length > 0 ? (
-              <div
-                aria-label={t("packs.facultySwitcherAria")}
-                className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1"
+              <ScrollablePillBar
+                ariaLabel={t("packs.facultySwitcherAria")}
+                listClassName="gap-1.5 py-0.5"
+                depsKey={`${faculties.length}:${effectiveFacultySlug ?? "national"}`}
               >
                 <button
                   type="button"
@@ -352,7 +478,7 @@ function QcmPageContent() {
                     </button>
                   );
                 })}
-              </div>
+              </ScrollablePillBar>
             ) : null}
           </div>
 

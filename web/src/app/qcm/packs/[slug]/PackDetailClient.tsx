@@ -617,7 +617,7 @@ export default function PackDetailClient({
           {t("packs.sessionSizeLabel")}
         </legend>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div className="-mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-1">
+          <div className="no-scrollbar -mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-1">
             {SESSION_SIZE_PRESETS.map((preset) => (
               <div key={preset} className="shrink-0">
                 <Pill
@@ -824,7 +824,7 @@ export default function PackDetailClient({
   function renderBody() {
     if (packRes.isLoading && !pack) {
       return (
-        <div className="mt-section-gap flex flex-col gap-3" aria-busy="true">
+        <div className={cx(embedded ? "mt-2" : "mt-section-gap", "flex flex-col gap-3")} aria-busy="true">
           <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
           <LoadingSkeleton className="h-24 w-full rounded-card" />
           <LoadingSkeleton className="h-24 w-full rounded-card" />
@@ -834,7 +834,7 @@ export default function PackDetailClient({
 
     if (packRes.error) {
       return (
-        <ErrorState className="mt-section-gap" message={packRes.error} onRetry={packRes.refetch} />
+        <ErrorState className={embedded ? "mt-2" : "mt-section-gap"} message={packRes.error} onRetry={packRes.refetch} />
       );
     }
 
@@ -873,7 +873,10 @@ export default function PackDetailClient({
           return (
             <div
               data-pack-syllabus-preview
-              className="mt-section-gap flex flex-col gap-5 overflow-x-clip pb-20 sm:pb-8"
+              className={cx(
+                embedded ? "mt-2 gap-4" : "mt-section-gap gap-5",
+                "flex flex-col overflow-x-clip pb-20 sm:pb-8"
+              )}
             >
               {/* a) Compact Top Unlock Banner */}
               <Card
@@ -1014,7 +1017,7 @@ export default function PackDetailClient({
                   <h3 className="text-caption font-semibold uppercase tracking-wide text-text-tertiary">
                     {t("packs.previewExamYearsTitle")}
                   </h3>
-                  <div className="-mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-1">
+                  <div className="no-scrollbar -mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-1">
                     {sortedExamYears.map((entry) => (
                       <span
                         key={entry.examYear}
@@ -1233,7 +1236,10 @@ export default function PackDetailClient({
             <div
               role="tablist"
               aria-label={t("packs.resTabAria")}
-              className="mt-section-gap grid grid-cols-1 gap-1 rounded-card border border-border bg-surface-2 p-1 sm:grid-cols-2 sm:rounded-pill"
+              className={cx(
+                embedded ? "mt-2" : "mt-section-gap",
+                "grid grid-cols-1 gap-1 rounded-card border border-border bg-surface-2 p-1 sm:grid-cols-2 sm:rounded-pill"
+              )}
             >
               {(["annales", "externat_program"] as const).map((tabKey) => {
                 const active = resTab === tabKey;
@@ -1265,7 +1271,7 @@ export default function PackDetailClient({
                     className={cx(
                       "min-h-touch-target truncate rounded-pill px-4 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                       active
-                        ? "bg-accent-secondary text-white shadow-glow-secondary"
+                        ? "bg-accent-qcm text-on-accent shadow-glow-qcm"
                         : "text-text-secondary hover:text-text-primary"
                     )}
                   >
@@ -1280,13 +1286,13 @@ export default function PackDetailClient({
           {lockedCollege ? (
             <div
               data-locked-college-badge
-              className="mt-3 inline-flex min-h-touch-target items-center gap-2 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-3.5 text-meta font-semibold text-accent-soft"
+              className="mt-2.5 inline-flex min-h-touch-target items-center gap-2 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-3.5 text-meta font-semibold text-accent-soft"
             >
               <span>{t("packs.includedFacultyBadge", { faculty: lockedCollege })}</span>
             </div>
           ) : null}
 
-          <div className="mt-4 flex flex-col gap-4">
+          <div className={cx(embedded ? "mt-2.5 flex flex-col gap-3" : "mt-4 flex flex-col gap-4")}>
               {/* PACK WORKSPACE VIEW SWITCHER: Modules & Cours | Session personnalisée */}
               <div
                 role="tablist"
@@ -1306,10 +1312,10 @@ export default function PackDetailClient({
                         setStartError(null);
                       }}
                       className={cx(
-                        "min-h-touch-target truncate rounded-pill px-2.5 text-caption font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:px-4 sm:text-meta",
+                        "min-h-touch-target truncate rounded-pill border px-2.5 text-caption font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:px-4 sm:text-meta",
                         active
-                          ? "bg-accent-qcm text-white shadow-glow-qcm"
-                          : "text-text-secondary hover:text-text-primary"
+                          ? "border-border-strong bg-surface-1 text-text-primary shadow-sm"
+                          : "border-transparent text-text-secondary hover:text-text-primary"
                       )}
                     >
                       {t(viewKey === "modules" ? "packs.viewModules" : "packs.viewCustomSession")}

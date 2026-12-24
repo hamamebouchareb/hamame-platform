@@ -49,10 +49,21 @@ body {
     radial-gradient(1200px 480px at 10% -10%, color-mix(in srgb, var(--color-accent-primary) 16%, transparent), transparent 60%),
     radial-gradient(900px 420px at 100% 0%, color-mix(in srgb, var(--color-accent-suivi) 12%, transparent), transparent 55%),
     var(--color-background);
+  background-repeat: no-repeat;
+  background-attachment: fixed;
   color: var(--color-text-primary);
   font-family: var(--font-sans);
   font-size: var(--text-body);
   line-height: 1.5;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 *:focus-visible {
