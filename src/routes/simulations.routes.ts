@@ -1037,7 +1037,7 @@ async function startSimulation(req: Request, res: Response, next: NextFunction) 
       }
 
       const timeLimitSeconds = computeFairRemainingSeconds(endsAt, sim.durationMinutes);
-      const sessionQuestionRows = orderedIds.map((questionId, index) => {
+      const sessionQuestionRows = orderedIds.map((questionId: string, index: number) => {
         const optIds = optionsByQuestionId.get(questionId);
         return {
           id: randomUUID(),
