@@ -1117,7 +1117,50 @@ const coverageQuerySchema = z.object({
   source: z.enum(["official_exam", "hamame_authored", "ai_generated"]).optional(),
 });
 
-async function getCoverage(req: Request, res: Response, next: NextFunction) {
+export interface CoverageModuleRow {
+  moduleId: string;
+  moduleName: string;
+  yearLabel: string;
+  facultyName: string;
+  questions: number;
+}
+
+export function buildCoverageSql(input: {
+  facultyId?: string;
+  yearId?: string;
+  source?: string;
+  viewerUniversityId: string | null;
+}): Prisma.Sql {
+  const clauses: Prisma.Sql[] = [
+    Prisma.sql`q.status = 'approved'`,
+    Prisma.sql`f.rollout_status IN ('beta', 'live')`,
+    input.viewerUniversityId
+      ? Prisma.sql`(q.university_id IS NULL OR q.university_id = ${input.viewerUniversityId}::uuid)`
+      : Prisma.sql`q.university_id IS NULL`,
+  ];
+  if (input.facultyId) clauses.push(Prisma.sql`y.faculty_id = ${input.facultyId}::uuid`);
+  if (input.yearId) clauses.push(Prisma.sql`m.year_id = ${input.yearId}::uuid`);
+  if (input.source) clauses.push(Prisma.sql`q.source = ${input.source}`);
+
+  return Prisma.sql`
+    SELECT
+      m.id AS "moduleId",
+      m.name AS "moduleName",
+      y.label AS "yearLabel",
+      f.name AS "facultyName",
+      COUNT(*)::int AS "questions"
+    FROM questions q
+    JOIN units u ON u.id = q.unit_id
+    JOIN modules m ON m.id = u.module_id
+    JOIN years y ON y.id = m.year_id
+    JOIN faculties f ON f.id = y.faculty_id
+    WHERE ${combineAnd(clauses)}
+    GROUP BY m.id, m.name, y.label, f.name
+    ORDER BY COUNT(*) DESC
+  `;
+}
+
+export async function getCoverage(req: Request, res: Response, next: NextFunction) {
   try {
     const { facultyId, yearId, source } = req.query as unknown as z.infer<
       typeof coverageQuerySchema
@@ -1131,56 +1174,20 @@ async function getCoverage(req: Request, res: Response, next: NextFunction) {
       source ?? null,
     ])}`;
 
-    const payload = await getOrLoadCached(coverageKey, 2 * 60 * 1000, async () => {
-      const where = buildQuestionWhere({ facultyId, yearId, source, viewerUniversityId });
-      // Sequential awaits (pooler guidance).
-      const total = await prisma.question.count({ where });
-      const groups = await prisma.question.groupBy({
-        by: ["unitId"],
-        where,
-        _count: { _all: true },
-      });
-      let modules: Array<{
-        moduleId: string;
-        moduleName: string;
-        yearLabel: string;
-        facultyName: string;
-        questions: number;
-      }> = [];
-      if (groups.length > 0) {
-        const units = await prisma.unit.findMany({
-          where: { id: { in: groups.map((group) => group.unitId) } },
-          select: {
-            id: true,
-            module: {
-              select: {
-                id: true,
-                name: true,
-                year: { select: { label: true, faculty: { select: { name: true } } } },
-              },
-            },
-          },
-        });
-        const byUnitId = new Map(units.map((unit) => [unit.id, unit.module]));
-        const byModuleId = new Map<
-          string,
-          { moduleId: string; moduleName: string; yearLabel: string; facultyName: string; questions: number }
-        >();
-        for (const group of groups) {
-          const module = byUnitId.get(group.unitId);
-          if (!module) continue;
-          const entry = byModuleId.get(module.id) ?? {
-            moduleId: module.id,
-            moduleName: module.name,
-            yearLabel: module.year.label,
-            facultyName: module.year.faculty.name,
-            questions: 0,
-          };
-          entry.questions += group._count._all;
-          byModuleId.set(module.id, entry);
-        }
-        modules = [...byModuleId.values()].sort((a, b) => b.questions - a.questions);
-      }
+    const payload = await getOrLoadCached(coverageKey, 10 * 60 * 1000, async () => {
+      // Single-pass SQL aggregation avoids statement timeouts (57014) from separate
+      // Prisma count + groupBy + unit.findMany round-trips across 230k+ rows.
+      const rows = await prisma.$queryRaw<CoverageModuleRow[]>(
+        buildCoverageSql({ facultyId, yearId, source, viewerUniversityId })
+      );
+      const modules = rows.map((row) => ({
+        moduleId: row.moduleId,
+        moduleName: row.moduleName,
+        yearLabel: row.yearLabel,
+        facultyName: row.facultyName,
+        questions: Number(row.questions),
+      }));
+      const total = modules.reduce((sum, m) => sum + m.questions, 0);
       return { total, modules };
     });
 
