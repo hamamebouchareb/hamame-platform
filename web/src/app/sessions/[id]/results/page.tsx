@@ -13,6 +13,7 @@ import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
 import { ExplanationBody } from "@/components/ExplanationBody";
 import { MarkdownContent, renderInlineMarkdown } from "@/components/MarkdownContent";
 import { AiExplainPanel } from "@/components/AiExplainPanel";
+import { SimulationAiDebriefPanel } from "@/components/SimulationAiDebriefPanel";
 import { EnqueueReviewButton } from "@/components/EnqueueReviewButton";
 import { Icon } from "@/components/Icon";
 import { NoteComposer } from "@/components/NoteComposer";
@@ -587,6 +588,11 @@ export default function SessionResultsPage() {
                 </div>
               )}
             </section>
+
+            {/* Post-Exam AI Debrief for completed exam sessions */}
+            {data.session.mode === "exam" && data.session.completedAt ? (
+              <SimulationAiDebriefPanel sessionId={sessionId} className="mt-6" />
+            ) : null}
 
             {/* Continue remaining unanswered QCM (untimed practice scoped to module/unit) */}
             {continuation && continuation.remainingUnansweredCount > 0 && (

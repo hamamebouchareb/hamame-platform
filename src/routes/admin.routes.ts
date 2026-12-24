@@ -43,6 +43,11 @@ import { createNotificationBestEffort } from "./notifications.routes";
 import { invalidatePublicStatsCache } from "./public.routes";
 import { invalidatePacksCaches } from "./packs.routes";
 import { invalidateQuestionCountsCache } from "./questions.routes";
+import {
+  parseSimulationDescription,
+  serializeSimulationDescription,
+} from "../lib/simulation-logic";
+import { buildSimulationPoolWhere } from "../lib/simulation-pool";
 import { simulationStatusOf } from "./simulations.routes";
 
 // ============================================================================
@@ -1470,14 +1475,20 @@ router.post(
 // ---------------------------------------------------------------------------
 
 const simulationWriteSchema = z.object({
-  title: z.string().min(1).max(120),
+  title: z.string().trim().min(1).max(120),
   description: z.string().max(1000).nullable().optional(),
   facultyId: z.string().uuid(),
   yearId: z.string().uuid().nullable().optional(),
   scheduledAt: z.coerce.date(),
   durationMinutes: z.number().int().min(1).max(600),
   questionCount: z.number().int().min(1).max(200),
+  accessMode: z.enum(["public_free", "pack_required"]).optional(),
+  scope: z.enum(["all", "annales"]).optional(),
+  moduleIds: z.array(z.string().uuid()).max(30).optional(),
 });
+
+const SIM_TITLE_CONFLICT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const SIM_SESSION_WINDOW_PAD_MS = 5 * 60_000;
 
 // Shared existence check: the faculty must exist; a given year must exist AND
 // belong to that faculty (same YEAR_FACULTY_MISMATCH convention as the
@@ -1498,6 +1509,31 @@ async function assertSimulationScope(facultyId: string, yearId: string | null | 
   }
 }
 
+async function assertNoSimulationTitleConflict(
+  title: string,
+  scheduledAt: Date,
+  excludeId?: string
+): Promise<void> {
+  const from = new Date(scheduledAt.getTime() - SIM_TITLE_CONFLICT_WINDOW_MS);
+  const to = new Date(scheduledAt.getTime() + SIM_TITLE_CONFLICT_WINDOW_MS);
+  const conflict = await prisma.simulation.findFirst({
+    where: {
+      title,
+      cancelledAt: null,
+      scheduledAt: { gte: from, lte: to },
+      ...(excludeId ? { id: { not: excludeId } } : {}),
+    },
+    select: { id: true },
+  });
+  if (conflict) {
+    throw new ApiError(
+      409,
+      "SIMULATION_TITLE_CONFLICT",
+      "Une autre simulation avec le même titre est déjà planifiée à moins de 24h."
+    );
+  }
+}
+
 function formatSimulationResponse(sim: {
   id: string;
   title: string;
@@ -1511,14 +1547,88 @@ function formatSimulationResponse(sim: {
   createdAt: Date;
   updatedAt: Date;
 }) {
-  return { simulation: sim };
+  const { description, config } = parseSimulationDescription(sim.description);
+  return { simulation: { ...sim, description, config } };
 }
 
+// GET /api/admin/simulations/pool-count — live preview of approved questions for a draft simulation.
+const adminPoolCountQuerySchema = z.object({
+  facultyId: z.string().uuid().optional(),
+  yearId: z.string().uuid().optional(),
+  scope: z.enum(["all", "annales"]).optional().default("all"),
+  moduleIds: z.preprocess((value) => {
+    if (value === undefined || value === "") return undefined;
+    const parts = Array.isArray(value) ? value : String(value).split(",");
+    const cleaned = parts.map((p) => String(p).trim()).filter((p) => p.length > 0);
+    return cleaned.length > 0 ? cleaned : undefined;
+  }, z.array(z.string().uuid()).max(30).optional()),
+});
+
+async function getAdminSimulationPoolCount(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { facultyId, yearId, scope, moduleIds } = req.query as unknown as z.infer<
+      typeof adminPoolCountQuerySchema
+    >;
+    const pool = await buildSimulationPoolWhere(prisma, {
+      facultyId: facultyId ?? null,
+      yearId: yearId ?? null,
+      moduleIds: moduleIds ?? null,
+      scope,
+      includePlanned: true,
+    });
+    const availableCount = await prisma.question.count({ where: pool.where });
+    res.status(200).json({ availableCount });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get(
+  "/simulations/pool-count",
+  requireAdmin,
+  validateQuery(adminPoolCountQuerySchema),
+  getAdminSimulationPoolCount
+);
+
+// GET /api/admin/faculties/:id/modules — modules for a faculty (optionally scoped to yearId),
+// regardless of faculty rolloutStatus, for the admin simulation module picker.
+const adminFacultyModulesQuerySchema = z.object({
+  yearId: z.string().uuid().optional(),
+});
+
+async function listModulesForAdminFaculty(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params as { id: string };
+    const { yearId } = req.query as z.infer<typeof adminFacultyModulesQuerySchema>;
+    const modules = await prisma.module.findMany({
+      where: {
+        year: { facultyId: id },
+        ...(yearId ? { yearId } : {}),
+      },
+      orderBy: [{ year: { orderIndex: "asc" } }, { orderIndex: "asc" }],
+      select: {
+        id: true,
+        name: true,
+        yearId: true,
+        year: { select: { label: true } },
+      },
+    });
+    res.status(200).json({ modules });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get(
+  "/faculties/:id/modules",
+  requireAdmin,
+  validateParams(uuidParam("id")),
+  validateQuery(adminFacultyModulesQuerySchema),
+  listModulesForAdminFaculty
+);
+
 // GET /api/admin/simulations — every simulation regardless of the faculty's
-// rolloutStatus. The public GET /api/simulations hides sims under `planned`
-// faculties (correct for students), which made them invisible — and therefore
-// unmanageable — in the admin UI. Same item shape as the public list, plus
-// faculty.rolloutStatus and cancelledAt; no per-viewer registration flag.
+// rolloutStatus. Includes parsed clean description + config + finishedCount.
 async function listSimulationsForAdmin(_req: Request, res: Response, next: NextFunction) {
   try {
     const sims = await prisma.simulation.findMany({
@@ -1529,14 +1639,40 @@ async function listSimulationsForAdmin(_req: Request, res: Response, next: NextF
       },
       orderBy: { scheduledAt: "asc" },
     });
+
+    const simTitles = [...new Set(sims.map((s) => s.title))];
+    const completedMockSessions =
+      simTitles.length > 0
+        ? await prisma.studySession.findMany({
+            where: {
+              isOfficialMock: true,
+              completedAt: { not: null },
+              name: { in: simTitles },
+            },
+            select: { name: true, userId: true, startedAt: true },
+          })
+        : [];
+
     const rank = { live: 0, scheduled: 1, completed: 2, cancelled: 3 } as const;
     const items = sims
       .map((sim) => {
         const { status, endsAt } = simulationStatusOf(sim);
+        const { description, config } = parseSimulationDescription(sim.description);
+        const windowStart = sim.scheduledAt.getTime() - SIM_SESSION_WINDOW_PAD_MS;
+        const windowEnd = endsAt.getTime() + SIM_SESSION_WINDOW_PAD_MS;
+        const finishedUsers = new Set<string>();
+        for (const sess of completedMockSessions) {
+          if (sess.name !== sim.title) continue;
+          const t = sess.startedAt.getTime();
+          if (t >= windowStart && t <= windowEnd) {
+            finishedUsers.add(sess.userId);
+          }
+        }
         return {
           id: sim.id,
           title: sim.title,
-          description: sim.description,
+          description,
+          config,
           faculty: sim.faculty,
           year: sim.year,
           scheduledAt: sim.scheduledAt,
@@ -1546,6 +1682,7 @@ async function listSimulationsForAdmin(_req: Request, res: Response, next: NextF
           status,
           cancelledAt: sim.cancelledAt,
           registeredCount: sim._count.registrations,
+          finishedCount: finishedUsers.size,
         };
       })
       .sort((a, b) => rank[a.status] - rank[b.status] || a.scheduledAt.getTime() - b.scheduledAt.getTime());
@@ -1564,10 +1701,16 @@ async function createSimulation(req: Request, res: Response, next: NextFunction)
   try {
     const body = req.body as z.infer<typeof simulationWriteSchema>;
     await assertSimulationScope(body.facultyId, body.yearId);
+    await assertNoSimulationTitleConflict(body.title, body.scheduledAt);
+    const encodedDescription = serializeSimulationDescription(body.description ?? null, {
+      accessMode: body.accessMode,
+      scope: body.scope,
+      moduleIds: body.moduleIds,
+    });
     const sim = await prisma.simulation.create({
       data: {
         title: body.title,
-        description: body.description ?? null,
+        description: encodedDescription,
         facultyId: body.facultyId,
         yearId: body.yearId ?? null,
         scheduledAt: body.scheduledAt,
@@ -1597,7 +1740,15 @@ async function updateSimulation(req: Request, res: Response, next: NextFunction)
 
     const existing = await prisma.simulation.findUnique({
       where: { id },
-      select: { id: true, facultyId: true, yearId: true },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        facultyId: true,
+        yearId: true,
+        scheduledAt: true,
+        cancelledAt: true,
+      },
     });
     if (!existing) {
       throw new ApiError(404, "SIMULATION_NOT_FOUND", "No simulation exists with this id.");
@@ -1607,11 +1758,39 @@ async function updateSimulation(req: Request, res: Response, next: NextFunction)
     const nextYearId = body.yearId !== undefined ? body.yearId : existing.yearId;
     await assertSimulationScope(nextFacultyId, nextYearId);
 
+    const nextTitle = body.title ?? existing.title;
+    const nextScheduledAt = body.scheduledAt ?? existing.scheduledAt;
+    const nextCancelledAt = body.cancelledAt !== undefined ? body.cancelledAt : existing.cancelledAt;
+    if (
+      nextCancelledAt === null &&
+      (body.title !== undefined || body.scheduledAt !== undefined || body.cancelledAt === null)
+    ) {
+      await assertNoSimulationTitleConflict(nextTitle, nextScheduledAt, id);
+    }
+
+    let nextDescription: string | null | undefined = undefined;
+    if (
+      body.description !== undefined ||
+      body.accessMode !== undefined ||
+      body.scope !== undefined ||
+      body.moduleIds !== undefined
+    ) {
+      const prevParsed = parseSimulationDescription(existing.description);
+      nextDescription = serializeSimulationDescription(
+        body.description !== undefined ? body.description : prevParsed.description,
+        {
+          accessMode: body.accessMode ?? prevParsed.config.accessMode,
+          scope: body.scope ?? prevParsed.config.scope,
+          moduleIds: body.moduleIds ?? prevParsed.config.moduleIds,
+        }
+      );
+    }
+
     const sim = await prisma.simulation.update({
       where: { id },
       data: {
         ...(body.title !== undefined ? { title: body.title } : {}),
-        ...(body.description !== undefined ? { description: body.description } : {}),
+        ...(nextDescription !== undefined ? { description: nextDescription } : {}),
         ...(body.facultyId !== undefined ? { facultyId: body.facultyId } : {}),
         ...(body.yearId !== undefined ? { yearId: body.yearId } : {}),
         ...(body.scheduledAt !== undefined ? { scheduledAt: body.scheduledAt } : {}),
