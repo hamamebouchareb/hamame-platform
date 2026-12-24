@@ -16,8 +16,17 @@ export interface EmailVerificationModalProps {
   initialCooldownSeconds?: number;
 }
 
-export function EmailVerificationModal({
-  isOpen,
+export function EmailVerificationModal(props: EmailVerificationModalProps) {
+  if (!props.isOpen) return null;
+  return (
+    <EmailVerificationModalContent
+      key={`${props.email}:${props.initialCooldownSeconds ?? 0}`}
+      {...props}
+    />
+  );
+}
+
+function EmailVerificationModalContent({
   email,
   onVerified,
   onLater,
@@ -44,34 +53,19 @@ export function EmailVerificationModal({
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   useEffect(() => {
-    setCurrentEmail(email);
-    setNewEmail(email);
-  }, [email]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    setDigits(Array(OTP_LENGTH).fill(""));
-    setError(null);
-    setStatusMessage(null);
-    setCooldown(initialCooldownSeconds);
-    setEditingEmail(false);
-    setEmailUpdateError(null);
-    setEmailTypoSuggestion(null);
     const focusTimer = setTimeout(() => {
       inputRefs.current[0]?.focus();
     }, 50);
     return () => clearTimeout(focusTimer);
-  }, [isOpen, initialCooldownSeconds]);
+  }, []);
 
   useEffect(() => {
-    if (!isOpen || cooldown <= 0) return;
+    if (cooldown <= 0) return;
     const timer = setInterval(() => {
       setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => clearInterval(timer);
-  }, [isOpen, cooldown]);
-
-  if (!isOpen) return null;
+  }, [cooldown]);
 
   async function submitCode(rawCode: string) {
     const clean = rawCode.replace(/\D+/g, "");

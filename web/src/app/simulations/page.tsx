@@ -405,18 +405,30 @@ export default function SimulationsPage() {
     [allFaculties]
   );
 
-  // Auto-select Externat if user has a 1ère-6ème yearId, else Résidanat.
-  const [track, setTrack] = useState<TrackKind>("residanat");
-  const [trackInitialized, setTrackInitialized] = useState(false);
-  const [selectedFacultyId, setSelectedFacultyId] = useState<string>("");
-  const [selectedYearId, setSelectedYearId] = useState<string>("");
+  // User-chosen overrides (null = derive default from user profile / curriculum)
+  const [userSelectedTrack, setUserSelectedTrack] = useState<TrackKind | null>(null);
+  const [userSelectedFacultyId, setUserSelectedFacultyId] = useState<string | null>(null);
+  const [userSelectedYearId, setUserSelectedYearId] = useState<string | null>(null);
   const [selectedModuleIds, setSelectedModuleIds] = useState<string[]>([]);
-  const [scope, setScope] = useState<ScopeKind>("annales");
+  const [userScope, setUserScope] = useState<ScopeKind | null>(null);
   const [adaptiveMode, setAdaptiveMode] = useState<boolean>(false);
-  const [questionCount, setQuestionCount] = useState<number>(50);
-  const [durationMinutes, setDurationMinutes] = useState<number>(80);
+  const [userQuestionCount, setUserQuestionCount] = useState<number | null>(null);
+  const [userDurationMinutes, setUserDurationMinutes] = useState<number | null>(null);
   const [launchingCustom, setLaunchingCustom] = useState(false);
   const [customError, setCustomError] = useState<string | null>(null);
+
+  const userFacultyId = user?.facultyId ?? null;
+  const userYearId = user?.yearId ?? null;
+
+  const selectedFacultyId = useMemo(() => {
+    if (userSelectedFacultyId && cityFaculties.some((f) => f.id === userSelectedFacultyId)) {
+      return userSelectedFacultyId;
+    }
+    if (userFacultyId && cityFaculties.some((f) => f.id === userFacultyId)) {
+      return userFacultyId;
+    }
+    return cityFaculties[0]?.id ?? "";
+  }, [userSelectedFacultyId, cityFaculties, userFacultyId]);
 
   // Fetch years for selected city faculty + shared medicine faculty (Externat years).
   const { data: facultyYearsData } = useApiResource<{ years: Year[] }>(
@@ -440,50 +452,27 @@ export default function SimulationsPage() {
     [facultyYears]
   );
 
-  // Pre-select faculty from user profile once loaded
-  useEffect(() => {
-    if (selectedFacultyId || cityFaculties.length === 0) return;
-    if (user?.facultyId && cityFaculties.some((f) => f.id === user.facultyId)) {
-      setSelectedFacultyId(user.facultyId);
-    } else {
-      setSelectedFacultyId(cityFaculties[0].id);
+  const defaultTrack: TrackKind = useMemo(() => {
+    if (userYearId && externatYears.some((y) => y.id === userYearId)) {
+      return "externat";
     }
-  }, [cityFaculties, selectedFacultyId, user?.facultyId]);
+    return "residanat";
+  }, [userYearId, externatYears]);
 
-  // Auto-detect initial track from user.yearId once years load
-  useEffect(() => {
-    if (trackInitialized || !user) return;
-    if (medicineYears.length === 0 && facultyYears.length === 0) return;
-    const isUserExternat =
-      Boolean(user.yearId) &&
-      externatYears.some((y) => y.id === user.yearId);
-    if (isUserExternat) {
-      setTrack("externat");
-      setQuestionCount(50);
-      setDurationMinutes(60);
-      setScope("all");
-      if (user.yearId) setSelectedYearId(user.yearId);
-    } else {
-      setTrack("residanat");
-      setQuestionCount(50);
-      setDurationMinutes(80);
-      setScope("annales");
-    }
-    setTrackInitialized(true);
-  }, [trackInitialized, user, medicineYears, facultyYears, externatYears]);
+  const track = userSelectedTrack ?? defaultTrack;
+  const scope: ScopeKind = userScope ?? (track === "externat" ? "all" : "annales");
+  const questionCount = userQuestionCount ?? 50;
+  const durationMinutes = userDurationMinutes ?? (track === "externat" ? 60 : 80);
 
-  // Keep selectedYearId valid on Externat tab
-  useEffect(() => {
-    if (track !== "externat") return;
-    if (externatYears.length === 0) return;
-    if (!selectedYearId || !externatYears.some((y) => y.id === selectedYearId)) {
-      const preferred =
-        user?.yearId && externatYears.some((y) => y.id === user.yearId)
-          ? user.yearId
-          : externatYears[0].id;
-      setSelectedYearId(preferred);
+  const selectedYearId = useMemo(() => {
+    if (userSelectedYearId && externatYears.some((y) => y.id === userSelectedYearId)) {
+      return userSelectedYearId;
     }
-  }, [track, externatYears, selectedYearId, user?.yearId]);
+    if (userYearId && externatYears.some((y) => y.id === userYearId)) {
+      return userYearId;
+    }
+    return externatYears[0]?.id ?? "";
+  }, [userSelectedYearId, externatYears, userYearId]);
 
   // Active yearId for module loading & counting
   const activeYearId = track === "externat" ? selectedYearId : residanatYear?.id ?? "";
@@ -493,11 +482,6 @@ export default function SimulationsPage() {
   }>(canFetch && activeYearId ? `/years/${activeYearId}/modules` : null);
 
   const availableModules = useMemo(() => modulesData?.modules ?? [], [modulesData]);
-
-  // Clear selected modules when switching track / faculty / year
-  useEffect(() => {
-    setSelectedModuleIds([]);
-  }, [track, selectedFacultyId, activeYearId]);
 
   // Live pool counter via GET /simulations/custom-count
   const customCountUrl = useMemo(() => {
@@ -541,17 +525,12 @@ export default function SimulationsPage() {
   }, [track, availableModules, selectedModuleIds, cityFaculties, selectedFacultyId, externatYears, selectedYearId]);
 
   function switchTrack(next: TrackKind) {
-    setTrack(next);
+    setUserSelectedTrack(next);
+    setUserQuestionCount(null);
+    setUserDurationMinutes(null);
+    setUserScope(null);
+    setSelectedModuleIds([]);
     setCustomError(null);
-    if (next === "externat") {
-      setQuestionCount(50);
-      setDurationMinutes(60);
-      setScope("all");
-    } else {
-      setQuestionCount(50);
-      setDurationMinutes(80);
-      setScope("annales");
-    }
   }
 
   async function handleLaunchCustom() {
@@ -627,7 +606,7 @@ export default function SimulationsPage() {
       });
   }
 
-  const sims = simsRes.data?.simulations ?? [];
+  const sims = useMemo(() => simsRes.data?.simulations ?? [], [simsRes.data]);
   const categorized = useMemo(() => {
     const live: SimulationItem[] = [];
     const upcoming: SimulationItem[] = [];
@@ -745,8 +724,8 @@ export default function SimulationsPage() {
                   key={p.id}
                   type="button"
                   onClick={() => {
-                    setQuestionCount(p.questions);
-                    setDurationMinutes(p.minutes);
+                    setUserQuestionCount(p.questions);
+                    setUserDurationMinutes(p.minutes);
                   }}
                   className={cx(
                     "rounded-pill border px-3.5 py-2 text-caption font-semibold transition duration-150",
@@ -767,7 +746,10 @@ export default function SimulationsPage() {
               id="sim-builder-faculty"
               label={t("sims.builder.facultyLabel")}
               value={selectedFacultyId}
-              onChange={(e) => setSelectedFacultyId(e.target.value)}
+              onChange={(e) => {
+                setUserSelectedFacultyId(e.target.value);
+                setSelectedModuleIds([]);
+              }}
             >
               {cityFaculties.map((f) => (
                 <option key={f.id} value={f.id}>
@@ -781,7 +763,10 @@ export default function SimulationsPage() {
                 id="sim-builder-year"
                 label={t("sims.builder.yearLabel")}
                 value={selectedYearId}
-                onChange={(e) => setSelectedYearId(e.target.value)}
+                onChange={(e) => {
+                  setUserSelectedYearId(e.target.value);
+                  setSelectedModuleIds([]);
+                }}
               >
                 {externatYears.map((y) => (
                   <option key={y.id} value={y.id}>
@@ -797,7 +782,7 @@ export default function SimulationsPage() {
                 <div className="grid grid-cols-2 gap-1 rounded-input border border-border bg-surface-1 p-1">
                   <button
                     type="button"
-                    onClick={() => setScope("annales")}
+                    onClick={() => setUserScope("annales")}
                     className={cx(
                       "rounded-lg px-2 py-1.5 text-caption font-semibold transition",
                       scope === "annales"
@@ -809,7 +794,7 @@ export default function SimulationsPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setScope("all")}
+                    onClick={() => setUserScope("all")}
                     className={cx(
                       "rounded-lg px-2 py-1.5 text-caption font-semibold transition",
                       scope === "all"
@@ -834,7 +819,7 @@ export default function SimulationsPage() {
                 max={200}
                 value={questionCount}
                 onChange={(e) =>
-                  setQuestionCount(Math.max(10, Math.min(200, Number(e.target.value) || 10)))
+                  setUserQuestionCount(Math.max(10, Math.min(200, Number(e.target.value) || 10)))
                 }
                 className="min-h-touch-target w-full rounded-input border border-border bg-surface-1 px-3 text-sm tabular-nums text-text-primary focus:border-accent-primary focus:outline-none"
               />
@@ -851,7 +836,7 @@ export default function SimulationsPage() {
                 max={240}
                 value={durationMinutes}
                 onChange={(e) =>
-                  setDurationMinutes(Math.max(10, Math.min(240, Number(e.target.value) || 10)))
+                  setUserDurationMinutes(Math.max(10, Math.min(240, Number(e.target.value) || 10)))
                 }
                 className="min-h-touch-target w-full rounded-input border border-border bg-surface-1 px-3 text-sm tabular-nums text-text-primary focus:border-accent-primary focus:outline-none"
               />
@@ -910,7 +895,7 @@ export default function SimulationsPage() {
               {availableCount === 0 && track === "residanat" && scope === "annales" ? (
                 <button
                   type="button"
-                  onClick={() => setScope("all")}
+                  onClick={() => setUserScope("all")}
                   className="mt-1 text-caption font-semibold text-accent-soft hover:underline"
                 >
                   {t("sims.builder.switchToAllScope")}

@@ -49,7 +49,7 @@ export function SimulationAiDebriefPanel({
   className?: string;
 }) {
   const { lang, t } = useLanguage();
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(autoLoad);
   const [debrief, setDebrief] = useState<SimulationAiDebriefData | null>(null);
   const [cached, setCached] = useState(false);
   const [errorState, setErrorState] = useState<{ code: string; message: string } | null>(null);
@@ -80,14 +80,33 @@ export function SimulationAiDebriefPanel({
   }
 
   useEffect(() => {
-    setDebrief(null);
-    setErrorState(null);
-    setCached(false);
-    if (autoLoad) {
-      void fetchDebrief();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, autoLoad]);
+    if (!autoLoad) return;
+    let cancelled = false;
+    apiFetch<DebriefApiResponse>(`/simulations/sessions/${sessionId}/ai-debrief`, {
+      method: "POST",
+      body: JSON.stringify({ lang }),
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setDebrief(res.debrief);
+        setCached(Boolean(res.cached));
+        setErrorState(null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError) {
+          setErrorState({ code: err.code, message: err.message });
+        } else {
+          setErrorState({ code: "UNKNOWN", message: t("sims.debrief.errorGeneric") });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [autoLoad, sessionId, lang, t]);
 
   const isEmailUnverified = errorState?.code === "EMAIL_NOT_VERIFIED";
   const isQuotaExhausted = errorState?.code === "AI_CREDITS_EXHAUSTED";
@@ -295,6 +314,7 @@ export function SimulationAiDebriefModal({
     >
       {sessionId ? (
         <SimulationAiDebriefPanel
+          key={sessionId}
           sessionId={sessionId}
           autoLoad
           className="border-0 bg-transparent p-0"
