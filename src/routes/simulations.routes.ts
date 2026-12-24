@@ -9,6 +9,7 @@ import { limitAiCalls } from "../middleware/rateLimit";
 import { uuidParam } from "../lib/common-schemas";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
+import { getOrLoadCached } from "../lib/response-cache";
 import { shuffle } from "../lib/shuffle";
 import { resolveViewerUniversityId } from "../lib/university-scope";
 import {
@@ -1108,51 +1109,61 @@ async function getSimulationLeaderboard(req: Request, res: Response, next: NextF
     const windowStart = new Date(sim.scheduledAt.getTime() - SESSION_WINDOW_PAD_MS);
     const windowEnd = new Date(endsAt.getTime() + SESSION_WINDOW_PAD_MS);
 
-    const rows = await prisma.studySession.findMany({
-      where: {
-        name: sim.title,
-        isOfficialMock: true,
-        startedAt: { gte: windowStart, lte: windowEnd },
-        completedAt: { not: null },
-      },
-      orderBy: { completedAt: "asc" },
-      select: {
-        userId: true,
-        startedAt: true,
-        completedAt: true,
-        timeLimitSeconds: true,
-        score: true,
-        user: {
-          select: {
-            fullName: true,
-            faculty: { select: { name: true } },
+    const entries = await getOrLoadCached(
+      `sim:lb:${sim.id}`,
+      15 * 1000,
+      async (): Promise<LeaderboardEntryInput[]> => {
+        const rows = await prisma.studySession.findMany({
+          where: {
+            name: sim.title,
+            isOfficialMock: true,
+            startedAt: { gte: windowStart, lte: windowEnd },
+            completedAt: { not: null },
           },
-        },
-      },
-    });
+          orderBy: { completedAt: "asc" },
+          select: {
+            userId: true,
+            startedAt: true,
+            completedAt: true,
+            timeLimitSeconds: true,
+            score: true,
+            user: {
+              select: {
+                fullName: true,
+                faculty: { select: { name: true } },
+              },
+            },
+          },
+        });
 
-    // Deduplicate per userId so a user only appears once on the leaderboard.
-    const byUser = new Map<string, LeaderboardEntryInput>();
-    for (const row of rows) {
-      if (!row.completedAt) continue;
-      if (byUser.has(row.userId)) continue;
-      const rawSeconds = Math.max(
-        1,
-        Math.floor((row.completedAt.getTime() - row.startedAt.getTime()) / 1000)
-      );
-      const durationSeconds =
-        row.timeLimitSeconds !== null ? Math.min(rawSeconds, row.timeLimitSeconds) : rawSeconds;
-      byUser.set(row.userId, {
-        userId: row.userId,
-        fullName: row.user.fullName,
-        facultyName: row.user.faculty?.name ?? null,
-        scorePercent: row.score === null ? 0 : row.score.toNumber(),
-        durationSeconds,
-        completedAt: row.completedAt,
-      });
+        // Deduplicate per userId so a user only appears once on the leaderboard.
+        const byUser = new Map<string, LeaderboardEntryInput>();
+        for (const row of rows) {
+          if (!row.completedAt) continue;
+          if (byUser.has(row.userId)) continue;
+          const rawSeconds = Math.max(
+            1,
+            Math.floor((row.completedAt.getTime() - row.startedAt.getTime()) / 1000)
+          );
+          const durationSeconds =
+            row.timeLimitSeconds !== null ? Math.min(rawSeconds, row.timeLimitSeconds) : rawSeconds;
+          byUser.set(row.userId, {
+            userId: row.userId,
+            fullName: row.user.fullName,
+            facultyName: row.user.faculty?.name ?? null,
+            scorePercent: row.score === null ? 0 : row.score.toNumber(),
+            durationSeconds,
+            completedAt: row.completedAt,
+          });
+        }
+        return [...byUser.values()];
+      }
+    );
+
+    const summary = computeSimulationLeaderboard(entries, viewerId);
+    if (!req.auth) {
+      res.setHeader("Cache-Control", "public, max-age=10, s-maxage=15, stale-while-revalidate=30");
     }
-
-    const summary = computeSimulationLeaderboard([...byUser.values()], viewerId);
     res.status(200).json({
       simulationId: sim.id,
       title: sim.title,

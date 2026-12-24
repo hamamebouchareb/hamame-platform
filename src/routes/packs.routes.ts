@@ -9,6 +9,7 @@ import { limitWalletActions } from "../middleware/rateLimit";
 import { uuidParam } from "../lib/common-schemas";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
+import { getOrLoadCached, invalidateResponseCache } from "../lib/response-cache";
 import {
   EXCLUDED_RESIDANAT_EXTERNAT_MODULES,
   UNSPECIFIED_SITTING_FACULTY,
@@ -646,7 +647,11 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
         );
       }
     } else {
-      catalog = await loadPacksCatalogBase(viewerUniversityId, facultySlug, excludedAnnalesFacSlugs);
+      catalog = await getOrLoadCached(
+        `counts:packs:list:${cacheKey}`,
+        2 * 60 * 1000,
+        () => loadPacksCatalogBase(viewerUniversityId, facultySlug, excludedAnnalesFacSlugs)
+      );
       listCatalogCache.set(cacheKey, catalog);
     }
 
@@ -1080,6 +1085,7 @@ const packDetailCache = createSwrCache<PackDetailCatalogBase>();
 export function invalidatePacksCaches(): void {
   listCatalogCache.clear();
   packDetailCache.clear();
+  invalidateResponseCache("counts:packs:");
 }
 
 function buildSittingFacSql(sittingFaculties: string[] | undefined, colPrefix = ""): Prisma.Sql | null {
@@ -1493,12 +1499,17 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
         );
       }
     } else {
-      detailBase = await loadPackDetailBase(
-        scope,
-        query,
-        viewerUniversityId,
-        effectiveSittingFaculties,
-        excludedFacSlugsForDetail
+      detailBase = await getOrLoadCached(
+        `counts:packs:detail:${cacheKey}`,
+        2 * 60 * 1000,
+        () =>
+          loadPackDetailBase(
+            scope,
+            query,
+            viewerUniversityId,
+            effectiveSittingFaculties,
+            excludedFacSlugsForDetail
+          )
       );
       packDetailCache.set(cacheKey, detailBase);
     }

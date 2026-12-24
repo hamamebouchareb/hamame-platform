@@ -6,6 +6,10 @@ import { optionalAuth } from "../middleware/auth";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
+import { getOrLoadCached } from "../lib/response-cache";
+
+const CURRICULUM_CACHE_TTL_MS = 5 * 60 * 1000;
+const CURRICULUM_CACHE_CONTROL = "public, max-age=60, s-maxage=300, stale-while-revalidate=600";
 
 // docs/hamame_api_contract.md — "Curriculum" section. Faculty → Year → Module → Unit →
 // Lesson, per FR-9/FR-10. Left public (no requireAuth) so guests can browse per the
@@ -40,15 +44,18 @@ async function listFaculties(req: Request, res: Response, next: NextFunction) {
       ? VISIBLE_ROLLOUT_STATUSES.filter((s) => s === rolloutStatus)
       : VISIBLE_ROLLOUT_STATUSES;
 
-    const faculties = await prisma.faculty.findMany({
-      where: {
-        rolloutStatus: { in: [...statusesToReturn] },
-        ...(selectable === "true" ? { slug: { startsWith: "fac-" } } : {}),
-      },
-      orderBy: { name: "asc" },
-    });
+    const cacheKey = `curriculum:faculties:${rolloutStatus ?? "all"}:${selectable ?? "all"}`;
+    const faculties = await getOrLoadCached(cacheKey, CURRICULUM_CACHE_TTL_MS, () =>
+      prisma.faculty.findMany({
+        where: {
+          rolloutStatus: { in: [...statusesToReturn] },
+          ...(selectable === "true" ? { slug: { startsWith: "fac-" } } : {}),
+        },
+        orderBy: { name: "asc" },
+      })
+    );
 
-    res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=600");
+    res.setHeader("Cache-Control", CURRICULUM_CACHE_CONTROL);
     res.status(200).json({ faculties });
   } catch (err) {
     next(err);
@@ -62,40 +69,45 @@ async function listYearsForFaculty(req: Request, res: Response, next: NextFuncti
   try {
     const { id } = req.params;
 
-    // Non-existent and hidden ('planned') faculties both resolve to the same 404 here,
-    // so a single query covering both cases is enough — no need to distinguish them.
-    const faculty = await prisma.faculty.findFirst({
-      where: { id, rolloutStatus: { in: [...VISIBLE_ROLLOUT_STATUSES] } },
-      select: { id: true, name: true },
-    });
-    if (!faculty) {
-      throw FACULTY_NOT_FOUND();
-    }
+    const payload = await getOrLoadCached(
+      `curriculum:faculty-years:${id}`,
+      CURRICULUM_CACHE_TTL_MS,
+      async () => {
+        // Non-existent and hidden ('planned') faculties both resolve to the same 404 here,
+        // so a single query covering both cases is enough — no need to distinguish them.
+        const faculty = await prisma.faculty.findFirst({
+          where: { id, rolloutStatus: { in: [...VISIBLE_ROLLOUT_STATUSES] } },
+          select: { id: true, name: true },
+        });
+        if (!faculty) {
+          throw FACULTY_NOT_FOUND();
+        }
 
-    const years = await prisma.year.findMany({
-      where: { facultyId: id },
-      orderBy: { orderIndex: "asc" },
-    });
+        const years = await prisma.year.findMany({
+          where: { facultyId: id },
+          orderBy: { orderIndex: "asc" },
+        });
 
-    // One grouped count (a single pooler connection) instead of the client firing one
-    // GET /years/:id/modules PER year: 22 parallel requests from the years page hit
-    // the Supabase pooler's ~10-connection limit, intermittently 500, and the cards
-    // then fell back to a false "0 modules" (observed live 2026-10-28: the Résidanat
-    // médecine card read 0 while the year holds 20 modules). Count semantics match
-    // GET /years/:id/modules exactly — modules by yearId alone; faculty visibility is
-    // already enforced above.
-    const moduleCounts = await prisma.module.groupBy({
-      by: ["yearId"],
-      where: { year: { facultyId: id } },
-      _count: { _all: true },
-    });
-    const countByYearId = new Map(moduleCounts.map((row) => [row.yearId, row._count._all]));
-    const yearsWithCounts = years.map((year) => ({ ...year, moduleCount: countByYearId.get(year.id) ?? 0 }));
+        const moduleCounts = await prisma.module.groupBy({
+          by: ["yearId"],
+          where: { year: { facultyId: id } },
+          _count: { _all: true },
+        });
+        const countByYearId = new Map(moduleCounts.map((row) => [row.yearId, row._count._all]));
+        const yearsWithCounts = years.map((year) => ({
+          ...year,
+          moduleCount: countByYearId.get(year.id) ?? 0,
+        }));
 
-    res.status(200).json({
-      context: { faculty: { id: faculty.id, name: faculty.name } },
-      years: yearsWithCounts,
-    });
+        return {
+          context: { faculty: { id: faculty.id, name: faculty.name } },
+          years: yearsWithCounts,
+        };
+      }
+    );
+
+    res.setHeader("Cache-Control", CURRICULUM_CACHE_CONTROL);
+    res.status(200).json(payload);
   } catch (err) {
     next(err);
   }
@@ -108,50 +120,59 @@ async function listModulesForYear(req: Request, res: Response, next: NextFunctio
   try {
     const { id } = req.params;
 
-    const year = await prisma.year.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        label: true,
-        faculty: { select: { id: true, name: true, rolloutStatus: true } },
-      },
-    });
-    if (!year) {
-      throw new ApiError(404, "YEAR_NOT_FOUND", "No year exists with this id.");
-    }
-    if (!isVisibleFacultyStatus(year.faculty.rolloutStatus)) {
-      throw FACULTY_NOT_FOUND();
-    }
+    const payload = await getOrLoadCached(
+      `curriculum:year-modules:${id}`,
+      CURRICULUM_CACHE_TTL_MS,
+      async () => {
+        const year = await prisma.year.findUnique({
+          where: { id },
+          select: {
+            id: true,
+            label: true,
+            faculty: { select: { id: true, name: true, rolloutStatus: true } },
+          },
+        });
+        if (!year) {
+          throw new ApiError(404, "YEAR_NOT_FOUND", "No year exists with this id.");
+        }
+        if (!isVisibleFacultyStatus(year.faculty.rolloutStatus)) {
+          throw FACULTY_NOT_FOUND();
+        }
 
-    const modules = await prisma.module.findMany({
-      where: { yearId: id },
-      orderBy: { orderIndex: "asc" },
-      include: { _count: { select: { units: true } } },
-    });
+        const modules = await prisma.module.findMany({
+          where: { yearId: id },
+          orderBy: { orderIndex: "asc" },
+          include: { _count: { select: { units: true } } },
+        });
 
-    const publishedLessons = await prisma.lesson.findMany({
-      where: { currentVersionId: { not: null }, unit: { module: { yearId: id } } },
-      select: { unit: { select: { moduleId: true } } },
-    });
-    const lessonCountByModule = new Map<string, number>();
-    for (const row of publishedLessons) {
-      const mid = row.unit.moduleId;
-      lessonCountByModule.set(mid, (lessonCountByModule.get(mid) ?? 0) + 1);
-    }
+        const publishedLessons = await prisma.lesson.findMany({
+          where: { currentVersionId: { not: null }, unit: { module: { yearId: id } } },
+          select: { unit: { select: { moduleId: true } } },
+        });
+        const lessonCountByModule = new Map<string, number>();
+        for (const row of publishedLessons) {
+          const mid = row.unit.moduleId;
+          lessonCountByModule.set(mid, (lessonCountByModule.get(mid) ?? 0) + 1);
+        }
 
-    res.status(200).json({
-      context: {
-        faculty: { id: year.faculty.id, name: year.faculty.name },
-        year: { id: year.id, label: year.label },
-      },
-      modules: modules.map((m) => ({
-        ...m,
-        _count: {
-          units: m._count.units,
-          lessons: lessonCountByModule.get(m.id) ?? 0,
-        },
-      })),
-    });
+        return {
+          context: {
+            faculty: { id: year.faculty.id, name: year.faculty.name },
+            year: { id: year.id, label: year.label },
+          },
+          modules: modules.map((m) => ({
+            ...m,
+            _count: {
+              units: m._count.units,
+              lessons: lessonCountByModule.get(m.id) ?? 0,
+            },
+          })),
+        };
+      }
+    );
+
+    res.setHeader("Cache-Control", CURRICULUM_CACHE_CONTROL);
+    res.status(200).json(payload);
   } catch (err) {
     next(err);
   }
@@ -164,48 +185,57 @@ async function listUnitsForModule(req: Request, res: Response, next: NextFunctio
   try {
     const { id } = req.params;
 
-    const courseModule = await prisma.module.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        name: true,
-        year: {
+    const payload = await getOrLoadCached(
+      `curriculum:module-units:${id}`,
+      CURRICULUM_CACHE_TTL_MS,
+      async () => {
+        const courseModule = await prisma.module.findUnique({
+          where: { id },
           select: {
             id: true,
-            label: true,
-            faculty: { select: { id: true, name: true, rolloutStatus: true } },
+            name: true,
+            year: {
+              select: {
+                id: true,
+                label: true,
+                faculty: { select: { id: true, name: true, rolloutStatus: true } },
+              },
+            },
           },
-        },
-      },
-    });
-    if (!courseModule) {
-      throw new ApiError(404, "MODULE_NOT_FOUND", "No module exists with this id.");
-    }
-    if (!isVisibleFacultyStatus(courseModule.year.faculty.rolloutStatus)) {
-      throw FACULTY_NOT_FOUND();
-    }
+        });
+        if (!courseModule) {
+          throw new ApiError(404, "MODULE_NOT_FOUND", "No module exists with this id.");
+        }
+        if (!isVisibleFacultyStatus(courseModule.year.faculty.rolloutStatus)) {
+          throw FACULTY_NOT_FOUND();
+        }
 
-    const units = await prisma.unit.findMany({
-      where: { moduleId: id },
-      orderBy: { orderIndex: "asc" },
-      include: {
-        _count: {
-          select: {
-            lessons: { where: { currentVersionId: { not: null } } },
-            questions: { where: { status: "approved" } },
+        const units = await prisma.unit.findMany({
+          where: { moduleId: id },
+          orderBy: { orderIndex: "asc" },
+          include: {
+            _count: {
+              select: {
+                lessons: { where: { currentVersionId: { not: null } } },
+                questions: { where: { status: "approved" } },
+              },
+            },
           },
-        },
-      },
-    });
+        });
 
-    res.status(200).json({
-      context: {
-        faculty: { id: courseModule.year.faculty.id, name: courseModule.year.faculty.name },
-        year: { id: courseModule.year.id, label: courseModule.year.label },
-        module: { id: courseModule.id, name: courseModule.name },
-      },
-      units,
-    });
+        return {
+          context: {
+            faculty: { id: courseModule.year.faculty.id, name: courseModule.year.faculty.name },
+            year: { id: courseModule.year.id, label: courseModule.year.label },
+            module: { id: courseModule.id, name: courseModule.name },
+          },
+          units,
+        };
+      }
+    );
+
+    res.setHeader("Cache-Control", CURRICULUM_CACHE_CONTROL);
+    res.status(200).json(payload);
   } catch (err) {
     next(err);
   }

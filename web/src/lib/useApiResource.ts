@@ -19,16 +19,70 @@ interface CacheEntry {
 
 const MAX_CACHE_ENTRIES = 150;
 const FRESH_MS = 20_000;
+const CATALOG_FRESH_MS = 5 * 60 * 1000;
+const SESSION_STORAGE_PREFIX = "hamame_swr_v1:";
+const CATALOG_PATH_REGEX = /^\/(faculties|years|modules|packs\/catalog)(\/|\?|$)/;
 
 const responseCache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<unknown>>();
 let cacheGeneration = 0;
 
+function isCatalogPath(path: string): boolean {
+  if (path.startsWith("/admin/") || path.startsWith("/packs/my-")) return false;
+  return CATALOG_PATH_REGEX.test(path);
+}
+
+function freshTtlForPath(path: string): number {
+  return isCatalogPath(path) ? CATALOG_FRESH_MS : FRESH_MS;
+}
+
+function readSessionStorageEntry(path: string): CacheEntry | undefined {
+  if (typeof window === "undefined" || !isCatalogPath(path)) return undefined;
+  try {
+    const raw = window.sessionStorage.getItem(`${SESSION_STORAGE_PREFIX}${path}`);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as Partial<CacheEntry>;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof parsed.fetchedAt === "number" &&
+      "data" in parsed
+    ) {
+      return { data: parsed.data, fetchedAt: parsed.fetchedAt };
+    }
+  } catch {
+    // Ignore Safari private mode, disabled storage, or malformed JSON.
+  }
+  return undefined;
+}
+
+function writeSessionStorageEntry(path: string, entry: CacheEntry): void {
+  if (typeof window === "undefined" || !isCatalogPath(path)) return;
+  try {
+    window.sessionStorage.setItem(`${SESSION_STORAGE_PREFIX}${path}`, JSON.stringify(entry));
+  } catch {
+    // Ignore quota exceeded or Safari private mode errors.
+  }
+}
+
+function getCacheEntry(key: string): CacheEntry | undefined {
+  const mem = responseCache.get(key);
+  if (mem) return mem;
+  const persisted = readSessionStorageEntry(key);
+  if (persisted) {
+    responseCache.set(key, persisted);
+    return persisted;
+  }
+  return undefined;
+}
+
 function setCacheEntry(key: string, data: unknown): void {
   if (responseCache.has(key)) {
     responseCache.delete(key);
   }
-  responseCache.set(key, { data, fetchedAt: Date.now() });
+  const entry: CacheEntry = { data, fetchedAt: Date.now() };
+  responseCache.set(key, entry);
+  writeSessionStorageEntry(key, entry);
   while (responseCache.size > MAX_CACHE_ENTRIES) {
     const oldestKey = responseCache.keys().next().value;
     if (oldestKey === undefined) break;
@@ -61,17 +115,34 @@ function fetchAndCache<T>(path: string): Promise<T> {
 }
 
 /**
- * Clears all cached GET responses and in-flight deduplication entries.
- * Called on logout, account switch, or 401/403 so data never leaks across users.
+ * Clears all cached GET responses (memory + sessionStorage catalog mirror) and
+ * in-flight deduplication entries. Called on logout, account switch, or 401/403
+ * so data never leaks across users.
  */
 export function clearApiResourceCache(): void {
   cacheGeneration += 1;
   responseCache.clear();
   inFlight.clear();
+  if (typeof window !== "undefined") {
+    try {
+      const toRemove: string[] = [];
+      for (let i = 0; i < window.sessionStorage.length; i += 1) {
+        const key = window.sessionStorage.key(i);
+        if (key && key.startsWith(SESSION_STORAGE_PREFIX)) {
+          toRemove.push(key);
+        }
+      }
+      for (const key of toRemove) {
+        window.sessionStorage.removeItem(key);
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  }
 }
 
 /**
- * Evicts cached GET responses (and in-flight deduplication entries) matching
+ * Evicts cached GET responses (memory + sessionStorage + in-flight) matching
  * `pathOrPrefix` (exact match, or followed by `?` or `/`). Call before
  * `refetch()` after a mutation so the UI never snaps back to stale data.
  */
@@ -86,12 +157,31 @@ export function invalidateApiResourceCache(pathOrPrefix: string): void {
   for (const key of Array.from(inFlight.keys())) {
     if (matches(key)) inFlight.delete(key);
   }
+  if (typeof window !== "undefined") {
+    try {
+      const toRemove: string[] = [];
+      for (let i = 0; i < window.sessionStorage.length; i += 1) {
+        const storageKey = window.sessionStorage.key(i);
+        if (!storageKey || !storageKey.startsWith(SESSION_STORAGE_PREFIX)) continue;
+        const pathKey = storageKey.slice(SESSION_STORAGE_PREFIX.length);
+        if (matches(pathKey)) {
+          toRemove.push(storageKey);
+        }
+      }
+      for (const key of toRemove) {
+        window.sessionStorage.removeItem(key);
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  }
 }
 
 /**
- * Fetches a GET endpoint with an in-memory Stale-While-Revalidate (SWR) cache and
- * in-flight request deduplication. Pass `null` to skip fetching (e.g. while waiting
- * for auth to hydrate).
+ * Fetches a GET endpoint with a tiered Stale-While-Revalidate (SWR) cache:
+ * - Dynamic user endpoints: 20s freshness in memory
+ * - Slow-changing catalog endpoints (/faculties, /years, /modules, /packs/catalog):
+ *   5 min freshness in memory + mirrored to sessionStorage for 0ms reload renders.
  */
 export function useApiResource<T>(path: string | null): ApiResourceState<T> {
   const [nonce, setNonce] = useState(0);
@@ -102,7 +192,7 @@ export function useApiResource<T>(path: string | null): ApiResourceState<T> {
     if (path === null) {
       return { data: null, error: null, errorCode: null, isLoading: false };
     }
-    const cached = responseCache.get(path);
+    const cached = getCacheEntry(path);
     if (cached) {
       return { data: cached.data as T, error: null, errorCode: null, isLoading: false };
     }
@@ -124,7 +214,7 @@ export function useApiResource<T>(path: string | null): ApiResourceState<T> {
     }
 
     const isExplicitRefetch = forceRefetchRef.current;
-    const cached = responseCache.get(path);
+    const cached = getCacheEntry(path);
 
     if (cached) {
       setState({
@@ -134,7 +224,7 @@ export function useApiResource<T>(path: string | null): ApiResourceState<T> {
         isLoading: false,
       });
 
-      const isFresh = Date.now() - cached.fetchedAt < FRESH_MS;
+      const isFresh = Date.now() - cached.fetchedAt < freshTtlForPath(path);
       if (isFresh && !isExplicitRefetch) {
         return;
       }

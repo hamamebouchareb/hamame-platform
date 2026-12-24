@@ -29,6 +29,7 @@ import {
   type PackConfigRow,
 } from "../lib/pack-scope";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
+import { getOrLoadCached, invalidateResponseCache } from "../lib/response-cache";
 
 // docs/hamame_api_contract.md — "Question Bank & Sessions" section (question-level
 // endpoints; session-lifecycle endpoints live in sessions.routes.ts).
@@ -333,6 +334,7 @@ const countsInFlight = new Set<string>();
 export function invalidateQuestionCountsCache(): void {
   countsCache.clear();
   countsInFlight.clear();
+  invalidateResponseCache("counts:");
 }
 
 function getCachedCounts(key: string): { payload: unknown; isStale: boolean } | undefined {
@@ -943,8 +945,15 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
       return;
     }
 
-    const payload = await computeQuestionCounts(parsed, viewerUniversityId, entitlementSqlClause);
+    const payload = await getOrLoadCached(
+      `counts:q:${cacheKey}`,
+      2 * 60 * 1000,
+      () => computeQuestionCounts(parsed, viewerUniversityId, entitlementSqlClause)
+    );
     setCachedCounts(cacheKey, payload);
+    if (!req.auth) {
+      res.setHeader("Cache-Control", "public, max-age=30, s-maxage=120, stale-while-revalidate=300");
+    }
     res.status(200).json(attachEntitlementLocks(payload, entitlements, lockScope, configsMap));
   } catch (err) {
     next(err);
@@ -1115,57 +1124,70 @@ async function getCoverage(req: Request, res: Response, next: NextFunction) {
     >;
     const viewerUniversityId = await resolveViewerUniversityId(prisma, req.auth?.userId);
 
-    const where = buildQuestionWhere({ facultyId, yearId, source, viewerUniversityId });
-    // Sequential awaits (pooler guidance).
-    const total = await prisma.question.count({ where });
-    const groups = await prisma.question.groupBy({
-      by: ["unitId"],
-      where,
-      _count: { _all: true },
-    });
-    let modules: Array<{
-      moduleId: string;
-      moduleName: string;
-      yearLabel: string;
-      facultyName: string;
-      questions: number;
-    }> = [];
-    if (groups.length > 0) {
-      const units = await prisma.unit.findMany({
-        where: { id: { in: groups.map((group) => group.unitId) } },
-        select: {
-          id: true,
-          module: {
-            select: {
-              id: true,
-              name: true,
-              year: { select: { label: true, faculty: { select: { name: true } } } },
+    const coverageKey = `counts:coverage:${JSON.stringify([
+      viewerUniversityId ?? null,
+      facultyId ?? null,
+      yearId ?? null,
+      source ?? null,
+    ])}`;
+
+    const payload = await getOrLoadCached(coverageKey, 2 * 60 * 1000, async () => {
+      const where = buildQuestionWhere({ facultyId, yearId, source, viewerUniversityId });
+      // Sequential awaits (pooler guidance).
+      const total = await prisma.question.count({ where });
+      const groups = await prisma.question.groupBy({
+        by: ["unitId"],
+        where,
+        _count: { _all: true },
+      });
+      let modules: Array<{
+        moduleId: string;
+        moduleName: string;
+        yearLabel: string;
+        facultyName: string;
+        questions: number;
+      }> = [];
+      if (groups.length > 0) {
+        const units = await prisma.unit.findMany({
+          where: { id: { in: groups.map((group) => group.unitId) } },
+          select: {
+            id: true,
+            module: {
+              select: {
+                id: true,
+                name: true,
+                year: { select: { label: true, faculty: { select: { name: true } } } },
+              },
             },
           },
-        },
-      });
-      const byUnitId = new Map(units.map((unit) => [unit.id, unit.module]));
-      const byModuleId = new Map<
-        string,
-        { moduleId: string; moduleName: string; yearLabel: string; facultyName: string; questions: number }
-      >();
-      for (const group of groups) {
-        const module = byUnitId.get(group.unitId);
-        if (!module) continue;
-        const entry = byModuleId.get(module.id) ?? {
-          moduleId: module.id,
-          moduleName: module.name,
-          yearLabel: module.year.label,
-          facultyName: module.year.faculty.name,
-          questions: 0,
-        };
-        entry.questions += group._count._all;
-        byModuleId.set(module.id, entry);
+        });
+        const byUnitId = new Map(units.map((unit) => [unit.id, unit.module]));
+        const byModuleId = new Map<
+          string,
+          { moduleId: string; moduleName: string; yearLabel: string; facultyName: string; questions: number }
+        >();
+        for (const group of groups) {
+          const module = byUnitId.get(group.unitId);
+          if (!module) continue;
+          const entry = byModuleId.get(module.id) ?? {
+            moduleId: module.id,
+            moduleName: module.name,
+            yearLabel: module.year.label,
+            facultyName: module.year.faculty.name,
+            questions: 0,
+          };
+          entry.questions += group._count._all;
+          byModuleId.set(module.id, entry);
+        }
+        modules = [...byModuleId.values()].sort((a, b) => b.questions - a.questions);
       }
-      modules = [...byModuleId.values()].sort((a, b) => b.questions - a.questions);
-    }
+      return { total, modules };
+    });
 
-    res.status(200).json({ total, modules });
+    if (!req.auth) {
+      res.setHeader("Cache-Control", "public, max-age=60, s-maxage=120, stale-while-revalidate=300");
+    }
+    res.status(200).json(payload);
   } catch (err) {
     next(err);
   }

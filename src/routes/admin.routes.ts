@@ -9,6 +9,7 @@ import { requireRole } from "../middleware/requireRole";
 import { isAdminRole, lockAndAuthorizeUserMutation } from "../lib/admin-role-policy";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
+import { invalidateResponseCache } from "../lib/response-cache";
 import { expireSubscriptions } from "../jobs/expireSubscriptions";
 import { unsuspendUsers } from "../jobs/unsuspendUsers";
 import { generateLeaderboardSnapshots } from "../jobs/generateLeaderboardSnapshots";
@@ -654,6 +655,8 @@ async function setFacultyRolloutStatus(req: Request, res: Response, next: NextFu
     }
 
     const updated = await prisma.faculty.update({ where: { id }, data: { rolloutStatus } });
+    invalidateResponseCache("curriculum:");
+    invalidateResponseCache("counts:");
 
     res.status(200).json({ faculty: updated });
   } catch (err) {
@@ -697,6 +700,7 @@ async function setFacultyTrailer(req: Request, res: Response, next: NextFunction
       data: { trailerUrl },
       select: { id: true, trailerUrl: true },
     });
+    invalidateResponseCache("curriculum:");
 
     res.status(200).json({ faculty: updated });
   } catch (err) {
@@ -1719,6 +1723,7 @@ async function createSimulation(req: Request, res: Response, next: NextFunction)
         createdBy: req.auth!.userId,
       },
     });
+    invalidateResponseCache("sim:lb:");
     res.status(201).json(formatSimulationResponse(sim));
   } catch (err) {
     next(err);
@@ -1799,6 +1804,7 @@ async function updateSimulation(req: Request, res: Response, next: NextFunction)
         ...(body.cancelledAt !== undefined ? { cancelledAt: body.cancelledAt } : {}),
       },
     });
+    invalidateResponseCache(`sim:lb:${id}`);
     res.status(200).json(formatSimulationResponse(sim));
   } catch (err) {
     next(err);
@@ -1823,6 +1829,7 @@ async function deleteSimulation(req: Request, res: Response, next: NextFunction)
       throw new ApiError(404, "SIMULATION_NOT_FOUND", "No simulation exists with this id.");
     }
     await prisma.simulation.delete({ where: { id } });
+    invalidateResponseCache(`sim:lb:${id}`);
     res.status(204).send();
   } catch (err) {
     next(err);

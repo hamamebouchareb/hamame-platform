@@ -1,3 +1,4 @@
+import compression from "compression";
 import cors from "cors";
 import express from "express";
 import apiRoutes from "./routes";
@@ -31,6 +32,7 @@ export function createApp() {
   const app = express();
 
   app.use(cors(corsOptions));
+  app.use(compression({ threshold: 1024 }));
   // rawBody: the Chargily webhook signature is an HMAC of the exact bytes.
   // Receipt uploads carry a base64 image (≤10 MB raw), so only those routes
   // get the larger limit; everything else keeps this default. DM
