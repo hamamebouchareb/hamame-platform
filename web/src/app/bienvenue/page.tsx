@@ -8,6 +8,7 @@ import type { I18nKey } from "@/lib/i18n";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
+import { trackOnboardingComplete } from "@/lib/analytics";
 import { cx } from "@/lib/cx";
 import { BrandMark, Button, Card, ErrorState, Icon, Input, LoadingSkeleton, UserAvatar } from "@/components";
 import {
@@ -186,6 +187,11 @@ export default function BienvenuePage() {
       if (fullName.trim() !== user?.fullName) body.fullName = fullName.trim();
       if (effectivePhotoUrl.trim()) body.profilePhotoUrl = effectivePhotoUrl.trim();
       await apiFetch("/users/me", { method: "PUT", body: JSON.stringify(body) });
+      trackOnboardingComplete({
+        track,
+        wilaya: selectedFacultyCity ?? undefined,
+        studyLevel: selectedYearLabel ?? undefined,
+      });
       await refreshProfile();
       router.push("/dashboard");
     } catch (err) {

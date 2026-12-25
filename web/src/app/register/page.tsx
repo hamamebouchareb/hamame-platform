@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { ApiError } from "@/lib/api";
+import { trackSignUp } from "@/lib/analytics";
 import { BrandLockup, GoogleSignInButton, LanguageToggle } from "@/components";
 import { EmailVerificationModal } from "@/components/auth/EmailVerificationModal";
 
@@ -47,6 +48,7 @@ export default function RegisterPage() {
         password,
         fullName,
       });
+      trackSignUp("email");
       setPendingVerifyEmail(email.trim().toLowerCase());
     } catch (err) {
       didRegisterRef.current = false;

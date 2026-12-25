@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
+import { trackSignUp } from "@/lib/analytics";
 
 export default function AuthCallbackPage() {
   const router = useRouter();
@@ -36,6 +37,15 @@ export default function AuthCallbackPage() {
 
     loginWithToken(googleToken)
       .then((profile) => {
+        const createdMs = Date.parse(profile.createdAt);
+        const isNewGoogleAccount =
+          Number.isFinite(createdMs) &&
+          Date.now() - createdMs < 2 * 60 * 1000 &&
+          !profile.facultyId &&
+          !profile.yearId;
+        if (isNewGoogleAccount) {
+          trackSignUp("google");
+        }
         router.replace(profile.facultyId && profile.yearId ? "/dashboard" : "/bienvenue");
       })
       .catch(() => {

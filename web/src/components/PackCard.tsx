@@ -6,6 +6,7 @@ import { localeFor, type I18nKey } from "@/lib/i18n";
 import { accentVar, type AccentTone } from "@/components/FeatureCard";
 import { Icon } from "@/components/Icon";
 import { cx } from "@/lib/cx";
+import { trackBeginCheckout } from "@/lib/analytics";
 import type { PackSummary } from "@/lib/types";
 
 const EXTERNAT_TITLE_KEYS: Record<number, I18nKey> = {
@@ -283,6 +284,14 @@ export function PackCard({
               <Link
                 href={buyHref}
                 data-pack-buy-btn
+                onClick={() =>
+                  trackBeginCheckout({
+                    packId: pack.packKey,
+                    packName: title,
+                    value: startingPriceDzd,
+                    currency: "DZD",
+                  })
+                }
                 className="inline-flex min-h-touch-target min-w-0 items-center justify-center gap-1.5 rounded-pill bg-accent-primary px-3.5 text-center text-meta font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
               >
                 <span className="truncate">{t("packs.buyPack")}</span>

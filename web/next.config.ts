@@ -15,14 +15,61 @@ const nextConfig: NextConfig = {
   // auth redirect) never run. Allow the loopback host used by the e2e harness.
   allowedDevOrigins: ["127.0.0.1", "localhost"],
   async headers() {
+    const isDev = process.env.NODE_ENV !== "production";
+    const apiOrigin = (() => {
+      const raw = process.env.NEXT_PUBLIC_API_URL?.trim();
+      if (!raw) return null;
+      try {
+        return new URL(raw).origin;
+      } catch {
+        return null;
+      }
+    })();
+
+    const scriptSrc = [
+      "'self'",
+      "'unsafe-inline'",
+      ...(isDev ? ["'unsafe-eval'"] : []),
+      "https://www.googletagmanager.com",
+    ];
+    const connectSrc = Array.from(
+      new Set([
+        "'self'",
+        ...(isDev ? ["http://localhost:3000", "ws://localhost:3001", "ws://127.0.0.1:3001"] : []),
+        ...(apiOrigin ? [apiOrigin] : []),
+        "https://*.up.railway.app",
+        "https://*.sentry.io",
+        "https://*.supabase.co",
+        "https://*.r2.cloudflarestorage.com",
+        "https://*.google-analytics.com",
+        "https://*.analytics.google.com",
+        "https://www.googletagmanager.com",
+      ])
+    );
+    const imgSrc = [
+      "'self'",
+      "data:",
+      "blob:",
+      "https://*.supabase.co",
+      "https://*.r2.cloudflarestorage.com",
+      "https://*.google-analytics.com",
+      "https://www.googletagmanager.com",
+      "https:",
+    ];
+
+    const csp = [
+      `script-src ${scriptSrc.join(" ")}`,
+      `connect-src ${connectSrc.join(" ")}`,
+      `img-src ${imgSrc.join(" ")}`,
+    ].join("; ");
+
     return [
       {
         source: "/:path*",
         headers: [
           {
             key: "Content-Security-Policy",
-            value:
-              "img-src 'self' data: blob: https://*.supabase.co https://*.r2.cloudflarestorage.com https:",
+            value: csp,
           },
         ],
       },

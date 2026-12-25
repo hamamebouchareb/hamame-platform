@@ -7,6 +7,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
 import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
+import { trackPurchase } from "@/lib/analytics";
 import { cx } from "@/lib/cx";
 import {
   Button,
@@ -244,6 +245,16 @@ export default function PackCheckoutClient({
           setReturnCheck({ state: "failed" });
           return;
         }
+        trackPurchase({
+          transactionId: res.order.orderRef,
+          packId: res.order.packSlug,
+          packName: res.order.facultyName
+            ? `${res.order.packSlug} · ${res.order.facultyName}`
+            : res.order.packSlug,
+          value: res.order.finalPriceDzd,
+          currency: "DZD",
+          paymentMethod: res.order.paymentMethod,
+        });
         setReturnCheck({ state: "idle" });
         setConfirmedOrder(res.order);
         setStep(3);
@@ -567,6 +578,14 @@ export default function PackCheckoutClient({
         invalidateApiResourceCache("/packs");
         invalidateApiResourceCache("/subscriptions/me/entitlements");
       }
+      trackPurchase({
+        transactionId: res.order.orderRef,
+        packId: res.order.packSlug,
+        packName: packTitle,
+        value: res.order.finalPriceDzd,
+        currency: "DZD",
+        paymentMethod: method,
+      });
       setConfirmedOrder(res.order);
       setStep(3);
     } catch (err) {
