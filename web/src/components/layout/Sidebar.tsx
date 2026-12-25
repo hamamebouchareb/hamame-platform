@@ -66,14 +66,20 @@ function NavRow({
       aria-label={collapsed ? collapsedTooltip : undefined}
       title={collapsed ? collapsedTooltip : undefined}
       className={cx(
-        "inline-flex min-h-touch-target w-full items-center gap-3 rounded-control px-2.5 font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+        "relative inline-flex min-h-touch-target w-full items-center gap-3 rounded-control px-2.5 transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
         dense ? "text-meta" : "text-body",
         collapsed ? "justify-center px-0" : null,
         active
-          ? "bg-surface-3 text-accent-soft"
-          : "text-text-secondary hover:bg-surface-2 hover:text-text-primary active:bg-surface-2"
+          ? "bg-accent-primary/10 font-semibold text-accent-soft"
+          : "font-medium text-text-secondary hover:bg-surface-2 hover:text-text-primary active:bg-surface-2"
       )}
     >
+      {active ? (
+        <span
+          aria-hidden
+          className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-pill bg-accent-primary"
+        />
+      ) : null}
       {item.icon ? (
         <Icon name={item.icon} size={18} className="shrink-0" />
       ) : (
@@ -104,45 +110,18 @@ function GroupSection({
   open: boolean;
   onToggle: () => void;
 }) {
-  const pathname = usePathname();
   const { t } = useLanguage();
   const headingId = `nav-group-${group.id}`;
-  const hasActive = group.items.some((item) => isNavActive(pathname, item.href));
-  const [flyout, setFlyout] = useState(false);
 
   if (collapsed) {
     return (
-      <div
-        className="relative"
-        onMouseEnter={() => setFlyout(true)}
-        onMouseLeave={() => setFlyout(false)}
-      >
-        <button
-          type="button"
-          aria-expanded={flyout}
-          title={t(group.labelKey)}
-          aria-label={t(group.labelKey)}
-          onClick={() => setFlyout((v) => !v)}
-          className={cx(
-            "inline-flex min-h-touch-target w-full items-center justify-center rounded-control text-text-secondary transition hover:bg-surface-2 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-            hasActive ? "text-accent-soft" : null
-          )}
-        >
-          <Icon
-            name={group.id === "study" ? "qcm" : group.id === "community" ? "groups" : "wallet"}
-            size={18}
-          />
-        </button>
-        {flyout ? (
-          <div className="absolute left-full top-0 z-40 ml-2 w-52 rounded-card border border-border bg-surface-1 p-2 shadow-card">
-            <p className="px-2 pb-1 text-caption font-medium uppercase tracking-wide text-text-tertiary">
-              {t(group.labelKey)}
-            </p>
-            {group.items.map((item) => (
-              <NavRow key={item.href} item={item} collapsed={false} dense />
-            ))}
-          </div>
-        ) : null}
+      <div className="mt-1 border-t border-border/70 pt-1.5">
+        <p className="sr-only">{t(group.labelKey)}</p>
+        <nav aria-label={t(group.labelKey)} className="flex flex-col gap-0.5">
+          {group.items.map((item) => (
+            <NavRow key={item.href} item={item} collapsed dense />
+          ))}
+        </nav>
       </div>
     );
   }

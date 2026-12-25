@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
@@ -133,6 +133,32 @@ function firstName(fullName?: string | null): string {
   return trimmed.split(/\s+/)[0] || trimmed;
 }
 
+type GreetingBucket = "default" | "morning" | "afternoon" | "evening";
+
+function subscribeMinuteTick(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  const id = window.setInterval(callback, 60_000);
+  return () => window.clearInterval(id);
+}
+
+function getGreetingBucketSnapshot(): GreetingBucket {
+  const hour = new Date().getHours();
+  if (hour >= 5 && hour < 12) return "morning";
+  if (hour >= 12 && hour < 18) return "afternoon";
+  return "evening";
+}
+
+function getGreetingBucketServerSnapshot(): GreetingBucket {
+  return "default";
+}
+
+function greetingKeyForBucket(bucket: GreetingBucket): I18nKey {
+  if (bucket === "morning") return "dashboard.greetingMorning";
+  if (bucket === "afternoon") return "dashboard.greetingAfternoon";
+  if (bucket === "evening") return "dashboard.greetingEvening";
+  return "dashboard.greeting";
+}
+
 function formatActivity(
   item: RecentActivityItem,
   t: (
@@ -177,6 +203,11 @@ export default function DashboardPage() {
   const { lang, t } = useLanguage();
   const toast = useToast();
   const canFetch = isHydrated && !!user;
+  const greetingBucket = useSyncExternalStore(
+    subscribeMinuteTick,
+    getGreetingBucketSnapshot,
+    getGreetingBucketServerSnapshot
+  );
 
   const progress = useApiResource<ProgressSummary>(canFetch ? "/progress/me" : null);
   const readiness = useApiResource<ExamReadiness>(canFetch ? "/progress/readiness" : null);
@@ -414,7 +445,7 @@ export default function DashboardPage() {
 
             {/* 2. Hero / welcome + Exam Readiness */}
             <ProfileHero
-              greeting={t("dashboard.greeting", { name: firstName(user.fullName) })}
+              greeting={t(greetingKeyForBucket(greetingBucket), { name: firstName(user.fullName) })}
               score={readinessData ? readinessData.score : null}
               scoreLabel={readinessData ? readinessLabel(lang, readinessData.label) : null}
               insufficientData={readiness.data?.insufficientData ?? true}
@@ -658,7 +689,7 @@ export default function DashboardPage() {
                     key={action.id}
                     href={action.href}
                     className={cx(
-                      "group flex flex-col gap-2.5 rounded-card border border-border bg-surface-1 p-4 shadow-card transition hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:flex-row sm:items-start sm:gap-3",
+                      "hamame-card-interactive group flex flex-col gap-2.5 rounded-card border border-border bg-surface-1 p-4 shadow-card hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:flex-row sm:items-start sm:gap-3",
                       action.hoverBorder
                     )}
                   >

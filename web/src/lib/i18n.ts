@@ -806,6 +806,9 @@ const fr = {
   "dashboard.startSubtitle": "Première étape : une session QCM dans votre faculté.",
   "dashboard.startCta": "Commencer une session",
   "dashboard.greeting": "Bonjour, {name}",
+  "dashboard.greetingMorning": "Bonjour, {name}",
+  "dashboard.greetingAfternoon": "Bonjour, {name}",
+  "dashboard.greetingEvening": "Bonsoir, {name}",
   "dashboard.emptyActive":
     "Pas encore assez de réponses notées pour estimer votre préparation (minimum {min} essais QCM/QCS).",
   "dashboard.emptyNew":
@@ -4319,6 +4322,9 @@ const en: Record<I18nKey, string> = {
   "dashboard.startSubtitle": "First step: a QCM session in your faculty.",
   "dashboard.startCta": "Start a session",
   "dashboard.greeting": "Hello, {name}",
+  "dashboard.greetingMorning": "Good morning, {name}",
+  "dashboard.greetingAfternoon": "Good afternoon, {name}",
+  "dashboard.greetingEvening": "Good evening, {name}",
   "dashboard.emptyActive":
     "Not enough graded answers yet to estimate your readiness (minimum {min} QCM/QCS attempts).",
   "dashboard.emptyNew":

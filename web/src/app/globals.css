@@ -22,6 +22,10 @@
   }
 }
 
+html {
+  scroll-padding-top: 5rem;
+}
+
 html,
 body {
   overflow-x: clip;
@@ -57,6 +61,33 @@ body {
   line-height: 1.5;
 }
 
+@media (pointer: fine) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-border-strong) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--color-border-strong);
+    border-radius: var(--radius-pill);
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--color-text-tertiary);
+  }
+}
+
 .no-scrollbar {
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -64,6 +95,31 @@ body {
 
 .no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+.hamame-card-interactive {
+  transition:
+    transform 150ms var(--ease-standard),
+    border-color 150ms var(--ease-standard),
+    box-shadow 150ms var(--ease-standard);
+}
+
+.hamame-card-interactive:hover {
+  transform: translateY(-2px);
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-card-lg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hamame-card-interactive {
+    transition:
+      border-color 150ms var(--ease-standard),
+      box-shadow 150ms var(--ease-standard);
+  }
+
+  .hamame-card-interactive:hover {
+    transform: none;
+  }
 }
 
 *:focus-visible {

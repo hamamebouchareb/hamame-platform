@@ -6,7 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { useAuth } from "@/context/AuthContext";
@@ -18,28 +18,78 @@ export type ResolvedTheme = "light" | "dark";
 const THEME_STORAGE_KEY = "hamame_theme";
 const THEME_SET_KEY = "hamame_theme_set";
 
-export const DEFAULT_THEME: ThemeChoice = "dark";
+export const DEFAULT_THEME: ThemeChoice = "light";
 
 function isThemeChoice(value: unknown): value is ThemeChoice {
   return value === "light" || value === "dark" || value === "system";
 }
 
 function systemTheme(): ResolvedTheme {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return "dark";
-  return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return "light";
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-function resolve(choice: ThemeChoice): ResolvedTheme {
-  return choice === "system" ? systemTheme() : choice;
+// External store for OS dark-mode preference so `resolved` updates reactively
+// whenever the user flips their OS theme while `theme === "system"`.
+function subscribeOsTheme(callback: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return () => undefined;
+  }
+  const query = window.matchMedia("(prefers-color-scheme: dark)");
+  query.addEventListener("change", callback);
+  return () => query.removeEventListener("change", callback);
 }
 
-function readStored(): ThemeChoice | null {
+function getOsThemeServerSnapshot(): ResolvedTheme {
+  return "light";
+}
+
+// External store for localStorage theme choice (+ in-memory fallback when
+// storage is unavailable, e.g. Safari private mode). Encoded as a primitive
+// string so Object.is stability is guaranteed without extra allocations.
+let sessionThemeOverride: ThemeChoice | null = null;
+const storageListeners = new Set<() => void>();
+
+function emitStorageChange() {
+  for (const listener of storageListeners) {
+    listener();
+  }
+}
+
+function subscribeStoredTheme(callback: () => void): () => void {
+  storageListeners.add(callback);
+  if (typeof window === "undefined") {
+    return () => {
+      storageListeners.delete(callback);
+    };
+  }
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === THEME_STORAGE_KEY || event.key === THEME_SET_KEY) {
+      callback();
+    }
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    storageListeners.delete(callback);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+function getStoredThemeSnapshot(): string {
+  if (sessionThemeOverride) return `set:${sessionThemeOverride}`;
+  if (typeof window === "undefined") return "none";
   try {
     const raw = window.localStorage.getItem(THEME_STORAGE_KEY);
-    return isThemeChoice(raw) ? raw : null;
+    if (!isThemeChoice(raw)) return "none";
+    const explicit = window.localStorage.getItem(THEME_SET_KEY) === "1";
+    return `${explicit ? "set" : "stored"}:${raw}`;
   } catch {
-    return null;
+    return "none";
   }
+}
+
+function getStoredThemeServerSnapshot(): string {
+  return "none";
 }
 
 interface ThemeContextValue {
@@ -53,72 +103,70 @@ interface ThemeContextValue {
 const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
 
 /**
- * UI theme state. The app shipped dark-only while the server column
- * defaulted to 'light', so a stored server 'light' can never mean a
- * deliberate pick — this deliberately deviates from LanguageContext's
- * server-wins rule: an explicit local pick wins; otherwise server
- * dark/system is adopted; otherwise (pristine 'light') we converge on dark
- * locally and write it back best-effort so the row tells the truth.
+ * UI theme state, defaulting to light mode.
+ * Precedence:
+ *   1. Explicit local choice (THEME_SET_KEY === "1") wins.
+ *   2. Otherwise adopt valid server preference (`user?.theme`).
+ *   3. Otherwise stored local value, falling back to DEFAULT_THEME ("light").
  */
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
-  const [theme, setThemeState] = useState<ThemeChoice>(DEFAULT_THEME);
 
-  // First-run convergence + server adoption (localStorage unavailable during SSR).
-  // Sync-from-external-system on mount — same documented convention as
-  // useApiResource and the dashboard localStorage reads.
-  /* eslint-disable react-hooks/set-state-in-effect */
+  const storedSnapshot = useSyncExternalStore(
+    subscribeStoredTheme,
+    getStoredThemeSnapshot,
+    getStoredThemeServerSnapshot
+  );
+  const osTheme = useSyncExternalStore(
+    subscribeOsTheme,
+    systemTheme,
+    getOsThemeServerSnapshot
+  );
+
+  const serverTheme: ThemeChoice | null = isThemeChoice(user?.theme) ? user.theme : null;
+
+  const theme: ThemeChoice = useMemo(() => {
+    if (storedSnapshot.startsWith("set:")) {
+      const value = storedSnapshot.slice(4);
+      if (isThemeChoice(value)) return value;
+    }
+    if (serverTheme) return serverTheme;
+    if (storedSnapshot.startsWith("stored:")) {
+      const value = storedSnapshot.slice(7);
+      if (isThemeChoice(value)) return value;
+    }
+    return DEFAULT_THEME;
+  }, [storedSnapshot, serverTheme]);
+
+  // Mirror adopted server theme into localStorage so the pre-paint script in
+  // layout.tsx matches on the next page load without a flash.
   useEffect(() => {
+    if (storedSnapshot.startsWith("set:") || !serverTheme) return;
     try {
-      const stored = readStored();
-      if (stored) {
-        setThemeState(stored);
-      }
-      if (window.localStorage.getItem(THEME_SET_KEY) === "1") return;
-      const server = user?.theme;
-      if (server === "dark" || server === "system") {
-        setThemeState(server);
-        window.localStorage.setItem(THEME_STORAGE_KEY, server);
-      } else if (!stored) {
-        window.localStorage.setItem(THEME_STORAGE_KEY, DEFAULT_THEME);
-        if (user) {
-          void apiFetch("/users/me/preferences", {
-            method: "PUT",
-            body: JSON.stringify({ theme: DEFAULT_THEME }),
-          }).catch(() => undefined);
-        }
+      if (window.localStorage.getItem(THEME_STORAGE_KEY) !== serverTheme) {
+        window.localStorage.setItem(THEME_STORAGE_KEY, serverTheme);
       }
     } catch {
-      // Storage unavailable — session-only theme.
+      // Ignore storage errors.
     }
-  }, [user]);
-  /* eslint-enable react-hooks/set-state-in-effect */
+  }, [storedSnapshot, serverTheme]);
 
-  // Paint + follow OS changes while 'system' is picked.
-  const resolved = useMemo(() => resolve(theme), [theme]);
+  const resolved: ResolvedTheme = theme === "system" ? osTheme : theme;
+
   useEffect(() => {
     document.documentElement.dataset.theme = resolved;
   }, [resolved]);
 
-  useEffect(() => {
-    if (theme !== "system" || typeof window.matchMedia !== "function") return;
-    const query = window.matchMedia("(prefers-color-scheme: light)");
-    function onChange() {
-      document.documentElement.dataset.theme = resolve("system");
-    }
-    query.addEventListener("change", onChange);
-    return () => query.removeEventListener("change", onChange);
-  }, [theme]);
-
   const setTheme = useCallback(
     (next: ThemeChoice) => {
-      setThemeState(next);
+      sessionThemeOverride = next;
       try {
         window.localStorage.setItem(THEME_STORAGE_KEY, next);
         window.localStorage.setItem(THEME_SET_KEY, "1");
       } catch {
-        // Ignore — state is already correct for this session.
+        // Ignore — sessionThemeOverride keeps state accurate for this session.
       }
+      emitStorageChange();
       if (user) {
         // Best-effort only: the toggle must work even if the save fails.
         void apiFetch("/users/me/preferences", {

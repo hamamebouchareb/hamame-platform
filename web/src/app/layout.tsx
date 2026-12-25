@@ -7,6 +7,7 @@ import { ThemeProvider } from "@/context/ThemeContext";
 import { AskHamameProvider, NetworkStatusBanner, ToastProvider } from "@/components";
 import { EmailVerificationGate } from "@/components/auth/EmailVerificationGate";
 import { CapacitorBridge } from "@/components/CapacitorBridge";
+import { RouteProgressBar } from "@/components/RouteProgressBar";
 
 const manrope = Manrope({
   variable: "--font-hamame-sans",
@@ -76,10 +77,10 @@ export default function RootLayout({
     >
       <head>
         {/* Pre-paint theme: mirrors ThemeContext resolution (stored pick, else
-            dark) so returners never flash the wrong theme. No secrets here. */}
+            light) so visitors never flash the wrong theme. No secrets here. */}
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var t=localStorage.getItem("hamame_theme");var r=t==="light"?"light":t==="system"&&matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.dataset.theme=r;var s=localStorage.getItem("hamame_sidebar");document.documentElement.dataset.sidebar=s==="collapsed"?"collapsed":"open";}catch(e){}})();`,
+            __html: `(function(){try{var t=localStorage.getItem("hamame_theme");var r=t==="dark"?"dark":t==="system"&&matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=r;var s=localStorage.getItem("hamame_sidebar");document.documentElement.dataset.sidebar=s==="collapsed"?"collapsed":"open";}catch(e){}})();`,
           }}
         />
       </head>
@@ -88,6 +89,7 @@ export default function RootLayout({
           <LanguageProvider>
             <ThemeProvider>
               <ToastProvider>
+                <RouteProgressBar />
                 <CapacitorBridge />
                 <NetworkStatusBanner />
                 <EmailVerificationGate />

@@ -36,11 +36,56 @@ export interface AppHeaderProps {
   menuLinks?: { href: string; label: string }[] | NavKeyEntry[];
 }
 
-const THEME_CYCLE: Record<ThemeChoice, { next: ThemeChoice; glyph: string; labelKey: "theme.light" | "theme.dark" | "theme.system" }> = {
-  light: { next: "dark", glyph: "☀", labelKey: "theme.light" },
-  dark: { next: "system", glyph: "☾", labelKey: "theme.dark" },
-  system: { next: "light", glyph: "◐", labelKey: "theme.system" },
+const THEME_CYCLE: Record<ThemeChoice, { next: ThemeChoice; labelKey: "theme.light" | "theme.dark" | "theme.system" }> = {
+  light: { next: "dark", labelKey: "theme.light" },
+  dark: { next: "system", labelKey: "theme.dark" },
+  system: { next: "light", labelKey: "theme.system" },
 };
+
+function ThemeIcon({ theme }: { theme: ThemeChoice }) {
+  const common = {
+    width: 18,
+    height: 18,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.8,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    "aria-hidden": true,
+    className: "shrink-0",
+  };
+
+  if (theme === "light") {
+    return (
+      <svg {...common}>
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2" />
+        <path d="M12 20v2" />
+        <path d="m4.93 4.93 1.41 1.41" />
+        <path d="m17.66 17.66 1.41 1.41" />
+        <path d="M2 12h2" />
+        <path d="M20 12h2" />
+        <path d="m6.34 17.66-1.41 1.41" />
+        <path d="m19.07 4.93-1.41 1.41" />
+      </svg>
+    );
+  }
+  if (theme === "dark") {
+    return (
+      <svg {...common}>
+        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...common}>
+      <rect x="2" y="3" width="20" height="14" rx="2" />
+      <path d="M8 21h8" />
+      <path d="M12 17v4" />
+    </svg>
+  );
+}
 
 /** Compact header theme control: one tap cycles Clair → Sombre → Système.
  *  The full three-way choice lives in settings; this is the quick path. */
@@ -55,9 +100,7 @@ function ThemeCycleButton({ theme, onCycle }: { theme: ThemeChoice; onCycle: (ne
       title={`${t("theme.label")} — ${t(current.labelKey)}`}
       className="inline-flex min-h-touch-target min-w-touch-target items-center justify-center rounded-pill text-text-secondary transition hover:bg-surface-2 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
     >
-      <span aria-hidden className="text-body leading-none">
-        {current.glyph}
-      </span>
+      <ThemeIcon theme={theme} />
     </button>
   );
 }
@@ -309,9 +352,7 @@ export function AppHeader({
                 onClick={() => setTheme(THEME_CYCLE[theme].next)}
                 className="inline-flex min-h-touch-target w-full items-center gap-3 rounded-control px-3 text-meta font-medium text-text-secondary transition hover:bg-surface-2 hover:text-text-primary"
               >
-                <span aria-hidden className="w-[18px] text-center text-body leading-none">
-                  {THEME_CYCLE[theme].glyph}
-                </span>
+                <ThemeIcon theme={theme} />
                 <span>{`${t("theme.label")} — ${t(THEME_CYCLE[theme].labelKey)}`}</span>
               </button>
             </div>
@@ -349,10 +390,16 @@ export function AppHeader({
                 href={item.href}
                 aria-current={active ? "page" : undefined}
                 className={cx(
-                  "flex min-h-14 min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-center text-caption font-medium leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                  active ? "text-accent-soft" : "text-text-secondary"
+                  "relative flex min-h-14 min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-center text-caption font-medium leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                  active ? "font-semibold text-accent-soft" : "text-text-secondary"
                 )}
               >
+                {active ? (
+                  <span
+                    aria-hidden
+                    className="absolute left-1/2 top-0 h-0.5 w-8 -translate-x-1/2 rounded-pill bg-accent-primary"
+                  />
+                ) : null}
                 {item.icon ? <Icon name={item.icon} size={18} /> : null}
                 <span className="line-clamp-1 w-full truncate">{t(item.href === "/dashboard" ? "nav.homeShort" : item.labelKey)}</span>
               </Link>
