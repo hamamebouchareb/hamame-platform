@@ -19,6 +19,11 @@
 
 import http from "k6/http";
 import { check, sleep } from "k6";
+import { Trend } from "k6/metrics";
+
+const facultiesDuration = new Trend("faculties_duration", true);
+const simulationsDuration = new Trend("simulations_duration", true);
+const coverageDuration = new Trend("coverage_duration", true);
 
 const TARGET_URL = (__ENV.TARGET_URL || "https://hamame.app").replace(/\/+$/, "");
 const PEAK_VUS = Number(__ENV.PEAK_VUS || 1000);
@@ -56,6 +61,7 @@ export default function () {
     headers: baseHeaders,
     tags: { endpoint: "faculties" },
   });
+  facultiesDuration.add(facRes.timings.duration);
   check(facRes, {
     "faculties status 200": (r) => r.status === 200,
   });
@@ -67,6 +73,7 @@ export default function () {
     headers: baseHeaders,
     tags: { endpoint: "simulations" },
   });
+  simulationsDuration.add(simRes.timings.duration);
   check(simRes, {
     "simulations status 200": (r) => r.status === 200,
   });
@@ -78,6 +85,7 @@ export default function () {
     headers: baseHeaders,
     tags: { endpoint: "questions_coverage" },
   });
+  coverageDuration.add(countsRes.timings.duration);
   check(countsRes, {
     "questions coverage status 200": (r) => r.status === 200,
   });

@@ -657,6 +657,7 @@ async function setFacultyRolloutStatus(req: Request, res: Response, next: NextFu
     const updated = await prisma.faculty.update({ where: { id }, data: { rolloutStatus } });
     invalidateResponseCache("curriculum:");
     invalidateResponseCache("counts:");
+    invalidateResponseCache("sim:list:");
 
     res.status(200).json({ faculty: updated });
   } catch (err) {
@@ -1724,6 +1725,7 @@ async function createSimulation(req: Request, res: Response, next: NextFunction)
       },
     });
     invalidateResponseCache("sim:lb:");
+    invalidateResponseCache("sim:list:");
     res.status(201).json(formatSimulationResponse(sim));
   } catch (err) {
     next(err);
@@ -1805,6 +1807,7 @@ async function updateSimulation(req: Request, res: Response, next: NextFunction)
       },
     });
     invalidateResponseCache(`sim:lb:${id}`);
+    invalidateResponseCache("sim:list:");
     res.status(200).json(formatSimulationResponse(sim));
   } catch (err) {
     next(err);
@@ -1830,6 +1833,7 @@ async function deleteSimulation(req: Request, res: Response, next: NextFunction)
     }
     await prisma.simulation.delete({ where: { id } });
     invalidateResponseCache(`sim:lb:${id}`);
+    invalidateResponseCache("sim:list:");
     res.status(204).send();
   } catch (err) {
     next(err);

@@ -9,7 +9,7 @@ import { limitAiCalls } from "../middleware/rateLimit";
 import { uuidParam } from "../lib/common-schemas";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { getOrLoadCached } from "../lib/response-cache";
+import { getOrLoadCached, invalidateResponseCache } from "../lib/response-cache";
 import { shuffle } from "../lib/shuffle";
 import { resolveViewerUniversityId } from "../lib/university-scope";
 import {
@@ -70,6 +70,9 @@ export function simulationStatusOf(sim: {
 }
 
 const SESSION_WINDOW_PAD_MS = 5 * 60_000;
+const PUBLIC_SIMULATIONS_CACHE_TTL_MS = 5 * 60 * 1000;
+const PUBLIC_SIMULATIONS_CACHE_CONTROL =
+  "public, max-age=30, s-maxage=120, stale-while-revalidate=300";
 
 function serializeScore(score: { toNumber: () => number } | null): number | null {
   return score === null ? null : score.toNumber();
@@ -98,25 +101,39 @@ async function listSimulations(req: Request, res: Response, next: NextFunction) 
     const { facultyId, yearId, status } = req.query as z.infer<typeof listQuerySchema>;
     const viewerId = req.auth?.userId ?? null;
 
-    const sims = await prisma.simulation.findMany({
-      where: {
-        ...(facultyId ? { facultyId } : {}),
-        ...(yearId ? { yearId } : {}),
-        faculty: {
-          rolloutStatus: { in: ["beta", "live"] },
-          ...(facultyId ? {} : { slug: { not: "medicine" } }),
+    const loadSims = () =>
+      prisma.simulation.findMany({
+        where: {
+          ...(facultyId ? { facultyId } : {}),
+          ...(yearId ? { yearId } : {}),
+          faculty: {
+            rolloutStatus: { in: ["beta", "live"] },
+            ...(facultyId ? {} : { slug: { not: "medicine" } }),
+          },
         },
-      },
-      include: {
-        faculty: { select: { id: true, name: true } },
-        year: { select: { id: true, label: true } },
-        _count: { select: { registrations: true } },
-        ...(viewerId
-          ? { registrations: { where: { userId: viewerId }, select: { id: true } } }
-          : {}),
-      },
-      orderBy: { scheduledAt: "asc" },
-    });
+        include: {
+          faculty: { select: { id: true, name: true } },
+          year: { select: { id: true, label: true } },
+          _count: { select: { registrations: true } },
+          ...(viewerId
+            ? { registrations: { where: { userId: viewerId }, select: { id: true } } }
+            : {}),
+        },
+        orderBy: { scheduledAt: "asc" },
+      });
+
+    // Unauthenticated catalog reads share a stampede-proof cache key (status is
+    // still derived live in memory below so scheduled -> live -> completed
+    // transitions remain exact). Authenticated reads stay isolated and uncached
+    // so per-user registrations and mySession remain fresh.
+    const sims =
+      viewerId === null
+        ? await getOrLoadCached(
+            `sim:list:public:${facultyId ?? "all"}:${yearId ?? "all"}`,
+            PUBLIC_SIMULATIONS_CACHE_TTL_MS,
+            loadSims
+          )
+        : await loadSims();
 
     // Sequentially fetch the viewer's official mock StudySession rows in ONE query (no N+1).
     const simTitles = [...new Set(sims.map((s) => s.title))];
@@ -184,6 +201,9 @@ async function listSimulations(req: Request, res: Response, next: NextFunction) 
       (a, b) => rank[a.status] - rank[b.status] || a.scheduledAt.getTime() - b.scheduledAt.getTime()
     );
 
+    if (viewerId === null) {
+      res.setHeader("Cache-Control", PUBLIC_SIMULATIONS_CACHE_CONTROL);
+    }
     res.status(200).json({ simulations: items });
   } catch (err) {
     next(err);
@@ -888,6 +908,7 @@ async function registerForSimulation(req: Request, res: Response, next: NextFunc
       update: {},
       create: { simulationId: id, userId },
     });
+    invalidateResponseCache("sim:list:");
     res.status(200).json({ registered: true, simulationId: id });
   } catch (err) {
     next(err);
@@ -902,6 +923,7 @@ async function unregisterFromSimulation(req: Request, res: Response, next: NextF
     const { id } = req.params as { id: string };
     await findVisibleSimulation(id);
     await prisma.simulationRegistration.deleteMany({ where: { simulationId: id, userId } });
+    invalidateResponseCache("sim:list:");
     res.status(200).json({ registered: false, simulationId: id });
   } catch (err) {
     next(err);

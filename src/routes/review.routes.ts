@@ -6,6 +6,7 @@ import { requireAuth } from "../middleware/auth";
 import { requireRole } from "../middleware/requireRole";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
+import { invalidateResponseCache } from "../lib/response-cache";
 import { createNotificationBestEffort } from "./notifications.routes";
 
 // docs/hamame_api_contract.md — "Content Authoring & Validation (Instructor/Reviewer)".
@@ -373,6 +374,7 @@ async function approveContent(req: Request, res: Response, next: NextFunction) {
       throw new ApiError(409, "INVALID_STATUS", "This question is no longer pending review.");
     }
     const updatedQuestion = await prisma.question.findUniqueOrThrow({ where: { id } });
+    invalidateResponseCache("counts:");
 
     res.status(200).json({ question: updatedQuestion });
 
