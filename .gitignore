@@ -5,6 +5,9 @@ node_modules/
 .env
 .env.local
 .env.*.local
+.env.azure
+.env.supabase.backup
+backups/
 
 # build artifacts
 dist/
