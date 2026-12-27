@@ -4,7 +4,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
-import { useApiResource } from "@/lib/useApiResource";
+import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { cx } from "@/lib/cx";
 import {
@@ -236,6 +236,7 @@ export default function AdminSimulationsPage() {
       setScheduledAt("");
       setModuleIds([]);
       toast.success({ title: t("admin.simCreated") });
+      invalidateApiResourceCache("/admin/simulations");
       refetch();
     } catch (err) {
       const message = err instanceof ApiError ? err.message : t("auth.genericError");
@@ -274,6 +275,7 @@ export default function AdminSimulationsPage() {
       });
       setRescheduleId(null);
       toast.success({ title: t("admin.simUpdated") });
+      invalidateApiResourceCache("/admin/simulations");
       refetch();
     } catch (err) {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
@@ -289,6 +291,7 @@ export default function AdminSimulationsPage() {
       await apiFetch(`/admin/simulations/${id}`, { method: "DELETE" });
       setDeletingId(null);
       toast.success({ title: t("admin.simDeleted") });
+      invalidateApiResourceCache("/admin/simulations");
       refetch();
     } catch (err) {
       setDeleteError(err instanceof ApiError ? err.message : t("auth.genericError"));
@@ -303,6 +306,7 @@ export default function AdminSimulationsPage() {
       isHydrated={isHydrated}
       onLogout={handleLogout}
       width="content"
+      back={{ href: "/dashboard", label: t("auth.back") }}
       title={t("admin.simulations")}
       loadingLabel={t("common.loading")}
     >

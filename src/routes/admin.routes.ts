@@ -658,6 +658,8 @@ async function setFacultyRolloutStatus(req: Request, res: Response, next: NextFu
     invalidateResponseCache("curriculum:");
     invalidateResponseCache("counts:");
     invalidateResponseCache("sim:list:");
+    invalidatePacksCaches();
+    invalidatePublicStatsCache();
 
     res.status(200).json({ faculty: updated });
   } catch (err) {
@@ -2490,6 +2492,7 @@ async function updateAdminPricingSettings(req: Request, res: Response, next: Nex
       },
     });
     invalidatePricingSettingsCache();
+    invalidatePacksCaches();
     res.status(200).json({ settings: row });
   } catch (err) {
     next(err);
@@ -2841,5 +2844,10 @@ router.get("/orders/:id/receipt", requireAdmin, validateParams(uuidParam("id")),
 router.post("/orders/:id/approve", requireAdmin, validateParams(uuidParam("id")), validateBody(orderDecisionBodySchema), approveAdminOrder);
 router.post("/orders/:id/reject", requireAdmin, validateParams(uuidParam("id")), validateBody(orderDecisionBodySchema), rejectAdminOrder);
 
-export { bulkUpsertAdminPackConfigs, upsertAdminPackConfig };
+export {
+  bulkUpsertAdminPackConfigs,
+  setFacultyRolloutStatus,
+  updateAdminPricingSettings,
+  upsertAdminPackConfig,
+};
 export default router;

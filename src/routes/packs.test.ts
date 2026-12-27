@@ -2,11 +2,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { NextFunction, Request, Response } from "express";
 import { createPackOrder, getPackDetail, invalidatePacksCaches, listPacks, quotePack, shouldHideEmptyPack } from "./packs.routes";
-import { bulkUpsertAdminPackConfigs } from "./admin.routes";
+import {
+  bulkUpsertAdminPackConfigs,
+  setFacultyRolloutStatus,
+  updateAdminPricingSettings,
+} from "./admin.routes";
 import { prisma } from "../lib/prisma";
 import { ApiError } from "../lib/errors";
-import { invalidatePricingSettingsCache } from "../lib/pack-pricing";
+import { invalidatePricingSettingsCache, loadPricingSettings } from "../lib/pack-pricing";
 import { invalidatePackConfigCache, SLUG_TO_SITTING_FACULTY } from "../lib/pack-scope";
+import { getOrLoadCached } from "../lib/response-cache";
+import { warmPublicStatsCache } from "./public.routes";
 
 const USER_ID = "11111111-1111-4111-8111-111111111111";
 const FACULTY_ID = "22222222-2222-4222-8222-222222222222";
@@ -616,5 +622,177 @@ test("partial-free Externat Year 1 (10/11 Free, Alger Premium 500/1200/2500 DA) 
           }
         }
       )
+  );
+});
+
+test("setFacultyRolloutStatus returns 404 for unknown faculty and invalidates packs + public stats caches on update", async () => {
+  let publicStatsLoads = 0;
+  let packsCacheLoads = 0;
+
+  await withPrismaStubs(
+    {
+      faculty: {
+        findUnique: async (args: { where: { id: string } }) =>
+          args.where.id === FACULTY_ID
+            ? { id: FACULTY_ID, slug: "fac-alger", name: "Faculté de Médecine d'Alger", rolloutStatus: "beta" }
+            : null,
+        update: async (args: { where: { id: string }; data: { rolloutStatus: string } }) => ({
+          id: args.where.id,
+          slug: "fac-alger",
+          name: "Faculté de Médecine d'Alger",
+          rolloutStatus: args.data.rolloutStatus,
+        }),
+        findMany: async () => [
+          { id: FACULTY_ID, slug: "fac-alger", name: "Faculté de Médecine d'Alger" },
+        ],
+        count: async () => 1,
+      },
+      packConfig: {
+        findMany: async () => [],
+      },
+      $queryRaw: (async () => {
+        publicStatsLoads += 1;
+        return [
+          {
+            total_questions: 100,
+            externat_questions: 80,
+            residanat_questions: 20,
+            annales_questions: 20,
+            explained_questions: 99,
+            total_modules: 10,
+            total_faculties: 1,
+          },
+        ];
+      }) as unknown as Record<string, unknown>,
+    },
+    async () => {
+      // 1. Unknown faculty ID -> 404 FACULTY_NOT_FOUND
+      {
+        const req = makeReq({
+          auth: { userId: USER_ID, tokenVersion: 1, roles: ["super_admin"] },
+          params: { id: "99999999-9999-4999-8999-999999999999" },
+          body: { rolloutStatus: "live" },
+        });
+        const { res } = makeRes();
+        const { next, getError } = makeNext();
+        await setFacultyRolloutStatus(req, res, next);
+        const err = getError();
+        assert.ok(err instanceof ApiError);
+        assert.equal(err.statusCode, 404);
+        assert.equal(err.code, "FACULTY_NOT_FOUND");
+      }
+
+      // 2. Prime both packs response cache and public stats cache
+      await getOrLoadCached("counts:packs:rollout-test", 60_000, async () => {
+        packsCacheLoads += 1;
+        return "v1";
+      });
+      warmPublicStatsCache();
+      await new Promise((r) => setTimeout(r, 20));
+      const initialPublicLoads = publicStatsLoads;
+      assert.equal(packsCacheLoads, 1);
+      assert.ok(initialPublicLoads >= 1, "Expected public stats cache to be primed");
+
+      // 3. Flip rollout status -> must invalidate BOTH packs cache and public stats cache
+      {
+        const req = makeReq({
+          auth: { userId: USER_ID, tokenVersion: 1, roles: ["super_admin"] },
+          params: { id: FACULTY_ID },
+          body: { rolloutStatus: "live" },
+        });
+        const { res, getStatus, getBody } = makeRes();
+        const { next, getError } = makeNext();
+        await setFacultyRolloutStatus(req, res, next);
+        assert.equal(getError(), null);
+        assert.equal(getStatus(), 200);
+        const body = getBody() as { faculty: { rolloutStatus: string } };
+        assert.equal(body.faculty.rolloutStatus, "live");
+      }
+
+      // Verify packs cache was invalidated (loader runs again)
+      await getOrLoadCached("counts:packs:rollout-test", 60_000, async () => {
+        packsCacheLoads += 1;
+        return "v2";
+      });
+      assert.equal(packsCacheLoads, 2);
+
+      // Verify public stats cache was invalidated (warm triggers a fresh DB load)
+      warmPublicStatsCache();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(
+        publicStatsLoads > initialPublicLoads,
+        "Expected public stats cache to reload after rolloutStatus update"
+      );
+    }
+  );
+});
+
+test("updateAdminPricingSettings invalidates both pricing-settings and packs caches", async () => {
+  invalidatePricingSettingsCache();
+  let storedDiscount = 20;
+  let packsCacheLoads = 0;
+
+  await withPrismaStubs(
+    {
+      pricingSettings: {
+        findUnique: async () => ({
+          id: "default",
+          groupEnabled: true,
+          groupMinSize: 4,
+          groupDiscountPercent: storedDiscount,
+          referralEnabled: true,
+          referralDiscountPercent: 10,
+          referralRewardDays: 15,
+          referralRewardAiCredits: 20,
+        }),
+        upsert: async (args: { update: { groupDiscountPercent?: number } }) => {
+          if (typeof args.update.groupDiscountPercent === "number") {
+            storedDiscount = args.update.groupDiscountPercent;
+          }
+          return {
+            id: "default",
+            groupEnabled: true,
+            groupMinSize: 4,
+            groupDiscountPercent: storedDiscount,
+            referralEnabled: true,
+            referralDiscountPercent: 10,
+            referralRewardDays: 15,
+            referralRewardAiCredits: 20,
+          };
+        },
+      },
+    },
+    async () => {
+      // Prime pricing settings cache and packs response cache
+      const before = await loadPricingSettings(prisma);
+      assert.equal(before.groupDiscountPercent, 20);
+      await getOrLoadCached("counts:packs:pricing-settings-test", 60_000, async () => {
+        packsCacheLoads += 1;
+        return "v1";
+      });
+      assert.equal(packsCacheLoads, 1);
+
+      // Update pricing settings via admin handler
+      const req = makeReq({
+        auth: { userId: USER_ID, tokenVersion: 1, roles: ["super_admin"] },
+        body: { groupDiscountPercent: 25 },
+      });
+      const { res, getStatus } = makeRes();
+      const { next, getError } = makeNext();
+      await updateAdminPricingSettings(req, res, next);
+      assert.equal(getError(), null);
+      assert.equal(getStatus(), 200);
+
+      // Verify pricing settings cache immediately reflects 25%
+      const after = await loadPricingSettings(prisma);
+      assert.equal(after.groupDiscountPercent, 25);
+
+      // Verify packs cache was invalidated
+      await getOrLoadCached("counts:packs:pricing-settings-test", 60_000, async () => {
+        packsCacheLoads += 1;
+        return "v2";
+      });
+      assert.equal(packsCacheLoads, 2);
+    }
   );
 });

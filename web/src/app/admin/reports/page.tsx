@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
-import { useApiResource } from "@/lib/useApiResource";
+import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { cx } from "@/lib/cx";
 import {
@@ -268,6 +268,8 @@ function AdminReportsPageContent() {
             ? t("admin.reportsResolveSuccess")
             : t("admin.reportsDismissSuccess"),
       });
+      invalidateApiResourceCache("/moderation/reports");
+      invalidateApiResourceCache("/moderation/queue");
       void refetch();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : t("auth.genericError"));
@@ -297,6 +299,8 @@ function AdminReportsPageContent() {
       if (urlRestrictUserId) {
         router.replace("/admin/reports");
       }
+      invalidateApiResourceCache("/moderation/reports");
+      invalidateApiResourceCache("/moderation/queue");
       toast.success({ title: t("admin.reportsRestrictSuccess") });
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : t("auth.genericError");

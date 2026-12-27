@@ -790,6 +790,7 @@ export default function AdminPacksPage() {
       isHydrated={isHydrated}
       onLogout={handleLogout}
       width="wide"
+      back={{ href: "/dashboard", label: t("auth.back") }}
       title={t("adminPacks.title")}
       description={t("adminPacks.subtitle")}
       loadingLabel={t("common.loading")}

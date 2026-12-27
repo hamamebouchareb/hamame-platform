@@ -223,6 +223,7 @@ export default function AdminLimitsPage() {
       isHydrated={isHydrated}
       onLogout={handleLogout}
       width="content"
+      back={{ href: "/dashboard", label: t("auth.back") }}
       title={t("admin.limits")}
       loadingLabel={t("common.loading")}
     >

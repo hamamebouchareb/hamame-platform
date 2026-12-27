@@ -440,6 +440,7 @@ export default function AdminCodesPage() {
       isHydrated={isHydrated}
       onLogout={handleLogout}
       width="wide"
+      back={{ href: "/dashboard", label: t("auth.back") }}
       title={t("admin.codes")}
       loadingLabel={t("common.loading")}
     >

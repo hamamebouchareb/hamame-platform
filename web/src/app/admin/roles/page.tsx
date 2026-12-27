@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
-import { useApiResource } from "@/lib/useApiResource";
+import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { cx } from "@/lib/cx";
 import {
@@ -422,6 +422,7 @@ function AdminRolesPageContent() {
       }
       setPendingGrant(null);
       toast.success({ title: t("admin.rolesGrantSuccess", { role }) });
+      invalidateApiResourceCache("/admin/users");
       void staffRes.refetch();
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : t("auth.genericError");
@@ -447,6 +448,7 @@ function AdminRolesPageContent() {
       }
       setPendingRevoke(null);
       toast.success({ title: t("admin.rolesRevokeSuccess", { role }) });
+      invalidateApiResourceCache("/admin/users");
       void staffRes.refetch();
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : t("auth.genericError");

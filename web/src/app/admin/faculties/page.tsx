@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
-import { useApiResource } from "@/lib/useApiResource";
+import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import {
   Card,
@@ -51,7 +51,7 @@ export default function AdminFacultiesPage() {
   // PUT /admin/faculties/:id/trailer; body {trailerUrl: null} clears.
   const [trailerDrafts, setTrailerDrafts] = useState<Record<string, string>>({});
   const [trailerBusyId, setTrailerBusyId] = useState<string | null>(null);
-  const [trailerError, setTrailerError] = useState<string | null>(null);
+  const [trailerError, setTrailerError] = useState<{ facultyId: string; message: string } | null>(null);
 
   async function saveTrailer(row: FacultyRow, value: string) {
     setTrailerError(null);
@@ -62,6 +62,7 @@ export default function AdminFacultiesPage() {
         method: "PUT",
         body: JSON.stringify({ trailerUrl: trimmed.length > 0 ? trimmed : null }),
       });
+      invalidateApiResourceCache("/admin/faculties");
       refetch();
       setTrailerDrafts((prev) => {
         const next = { ...prev };
@@ -69,7 +70,10 @@ export default function AdminFacultiesPage() {
         return next;
       });
     } catch (err) {
-      setTrailerError(err instanceof ApiError ? err.message : t("auth.genericError"));
+      setTrailerError({
+        facultyId: row.id,
+        message: err instanceof ApiError ? err.message : t("auth.genericError"),
+      });
     } finally {
       setTrailerBusyId(null);
     }
@@ -85,6 +89,7 @@ export default function AdminFacultiesPage() {
         body: JSON.stringify({ rolloutStatus: pending.status }),
       });
       setPending(null);
+      invalidateApiResourceCache("/admin/faculties");
       refetch();
     } catch (err) {
       setSaveError(err instanceof ApiError ? err.message : t("auth.genericError"));
@@ -99,6 +104,7 @@ export default function AdminFacultiesPage() {
       isHydrated={isHydrated}
       onLogout={handleLogout}
       width="narrow"
+      back={{ href: "/dashboard", label: t("auth.back") }}
       title={t("admin.faculties")}
       loadingLabel={t("common.loading")}
     >
@@ -175,7 +181,9 @@ export default function AdminFacultiesPage() {
                     <p className="text-caption text-text-tertiary break-all">{row.trailerUrl}</p>
                   ) : null}
                 </div>
-                {trailerError && <ErrorState message={trailerError} className="mt-2" />}
+                {trailerError?.facultyId === row.id ? (
+                  <ErrorState message={trailerError.message} className="mt-2" />
+                ) : null}
               </Card>
             ))}
           </ul>

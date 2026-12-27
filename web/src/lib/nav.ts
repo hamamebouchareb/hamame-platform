@@ -94,10 +94,7 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
     labelKey: "admin.groupSales",
     items: [
       { href: "/admin/packs", labelKey: "admin.packs", icon: "offers" },
-      { href: "/admin/wallet", labelKey: "admin.wallet", icon: "wallet" },
       { href: "/admin/codes", labelKey: "admin.codes", icon: "key" },
-      { href: "/admin/payouts", labelKey: "admin.payouts", icon: "payout" },
-      { href: "/admin/points", labelKey: "admin.points", icon: "points" },
     ],
   },
   {
@@ -154,7 +151,6 @@ export function adminNavForRoles(roles: string[] | undefined): NavKeyEntry[] {
   const hrefs = new Set<string>();
   if (roles.includes("support_agent")) {
     hrefs.add("/admin/codes");
-    hrefs.add("/admin/wallet");
   }
   if (roles.includes("moderator")) hrefs.add("/admin/reports");
   const reviewer = canReviewContent(roles);
