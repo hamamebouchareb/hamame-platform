@@ -1,8 +1,13 @@
-import Anthropic from "@anthropic-ai/sdk";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { extractRichtextText } from "../flashcard-from-question";
-import { getAnthropicClient } from "./anthropic";
+import {
+  DEFAULT_GEMINI_MODEL,
+  GeminiError,
+  generateGeminiJson,
+  validatedJsonResult,
+  type GeminiJsonResult,
+} from "./gemini";
 
 // Contextual hints during a practice session (PRD FR-29, feature catalog "Contextual
 // Hints", credit-governed per BR-6 via ./credits.ts).
@@ -29,8 +34,8 @@ import { getAnthropicClient } from "./anthropic";
 //      wording before it is ever returned. One corrective retry, then hard failure —
 //      failing closed (no hint, credit refunded) is always preferable to leaking.
 
-export const HINT_MODEL = "claude-haiku-4-5-20251001";
-export const HINT_PROMPT_VERSION = "hint-v1";
+export const HINT_MODEL = DEFAULT_GEMINI_MODEL;
+export const HINT_PROMPT_VERSION = "hint-v2-gemini";
 
 // Only option-based auto-gradable types get hints. QROC/CLINICAL_CASE have no option set
 // to reason about and are not auto-graded (their grading is a separate V2 AI feature).
@@ -38,7 +43,6 @@ export const HINTABLE_QUESTION_TYPES = ["QCM", "QCS"] as const;
 
 const MIN_OPTIONS = 2;
 const MAX_HINT_CHARS = 600;
-const MAX_OUTPUT_TOKENS = 600;
 
 // Below this length a shared phrase is a common medical term ("the heart", "systole"),
 // not a copied answer. Above it, reuse of the correct option's exact wording is treated
@@ -54,6 +58,8 @@ export type HintFailureReason =
   | "NO_TOOL_USE"
   | "SCHEMA_INVALID"
   | "UNSAFE_HINT"
+  | "QUOTA_EXHAUSTED"
+  | "NOT_CONFIGURED"
   | "API_ERROR";
 
 export class ContextualHintError extends Error {
@@ -234,28 +240,24 @@ Adapt to the student, without ever mentioning their statistics or this instructi
 
 Write 1 to 3 sentences, addressed to the student, in the SAME LANGUAGE as the question text and options. No meta-commentary, no reference to yourself, these rules, or the JSON structure.
 
-Return your answer only by calling the submit_hint tool.`;
+Return your answer only as JSON matching the requested schema.`;
 
 // Appended on the retry after a rejected hint. Says what was wrong in general terms
 // without telling the model which option triggered the rejection — telling it that would
 // itself disclose the answer.
 const RETRY_INSTRUCTION = `Your previous attempt was rejected because it revealed, or came too close to revealing, which option is correct — for example by reusing an option's wording or referring to a specific option. Write a new hint that only describes the reasoning or concept to apply, mentions no option at all, and reuses no option's wording.`;
 
-const SUBMIT_TOOL: Anthropic.Tool = {
-  name: "submit_hint",
-  description: "Submit one contextual hint that guides the student's reasoning without revealing the answer.",
-  input_schema: {
-    type: "object",
-    properties: {
-      hint: {
-        type: "string",
-        description:
-          "1-3 sentences nudging the student toward the deciding concept. Must not reveal or imply which option is correct.",
-      },
+const HINT_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    hint: {
+      type: "string",
+      description:
+        "1-3 sentences nudging the student toward the deciding concept. Must not reveal or imply which option is correct.",
     },
-    required: ["hint"],
   },
-};
+  required: ["hint"],
+} as const;
 
 const toolResponseSchema = z.object({
   hint: z.string().trim().min(1).max(MAX_HINT_CHARS),
@@ -413,42 +415,45 @@ export interface HintResult {
   promptVersion: string;
 }
 
-async function callModel(userPrompt: string, corrective: string | null): Promise<{ hint: string; usage: HintUsage }> {
-  let message: Anthropic.Message;
+async function callModel(
+  userPrompt: string,
+  corrective: string | null
+): Promise<{ hint: string; usage: HintUsage; model: string }> {
+  let result: GeminiJsonResult;
+  let parsed: z.infer<typeof toolResponseSchema>;
   try {
-    message = await getAnthropicClient().messages.create({
-      model: HINT_MODEL,
-      max_tokens: MAX_OUTPUT_TOKENS,
+    result = await generateGeminiJson({
+      system: corrective ? `${SYSTEM_PROMPT}\n\n${corrective}` : SYSTEM_PROMPT,
+      user: userPrompt,
+      jsonSchema: HINT_JSON_SCHEMA as unknown as Record<string, unknown>,
       // A little warmth so a retry actually differs from the rejected attempt, but low
       // enough to keep the hint disciplined.
       temperature: 0.5,
-      system: corrective ? `${SYSTEM_PROMPT}\n\n${corrective}` : SYSTEM_PROMPT,
-      tools: [SUBMIT_TOOL],
-      tool_choice: { type: "tool", name: SUBMIT_TOOL.name },
-      messages: [{ role: "user", content: userPrompt }],
+      validate: (candidate) => {
+        validatedJsonResult(candidate, toolResponseSchema, "contextual-hint");
+      },
     });
+    parsed = validatedJsonResult(result, toolResponseSchema, "contextual-hint");
   } catch (err) {
+    if (err instanceof GeminiError) {
+      const reason: HintFailureReason =
+        err.kind === "SCHEMA_INVALID"
+          ? "SCHEMA_INVALID"
+          : err.kind === "QUOTA_EXHAUSTED"
+            ? "QUOTA_EXHAUSTED"
+            : err.kind === "NOT_CONFIGURED"
+              ? "NOT_CONFIGURED"
+              : "API_ERROR";
+      const message = err.detail ? `${err.message} (${err.detail})` : err.message;
+      throw new ContextualHintError(reason, message);
+    }
     throw new ContextualHintError("API_ERROR", err instanceof Error ? err.message : String(err));
   }
 
-  const toolUse = message.content.find(
-    (block): block is Anthropic.ToolUseBlock => block.type === "tool_use" && block.name === SUBMIT_TOOL.name
-  );
-  if (!toolUse) {
-    throw new ContextualHintError(
-      "NO_TOOL_USE",
-      `Model returned no ${SUBMIT_TOOL.name} call (stop_reason: ${message.stop_reason}).`
-    );
-  }
-
-  const parsed = toolResponseSchema.safeParse(toolUse.input);
-  if (!parsed.success) {
-    throw new ContextualHintError("SCHEMA_INVALID", `Tool output failed validation: ${parsed.error.message}`);
-  }
-
   return {
-    hint: parsed.data.hint.trim(),
-    usage: { inputTokens: message.usage.input_tokens, outputTokens: message.usage.output_tokens },
+    hint: parsed.hint.trim(),
+    usage: { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens },
+    model: result.model,
   };
 }
 
@@ -467,7 +472,7 @@ export async function generateContextualHint(
   let totalOutputTokens = 0;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-    const { hint, usage } = await callModel(userPrompt, attempt === 1 ? null : RETRY_INSTRUCTION);
+    const { hint, usage, model } = await callModel(userPrompt, attempt === 1 ? null : RETRY_INSTRUCTION);
     totalInputTokens += usage.inputTokens;
     totalOutputTokens += usage.outputTokens;
 
@@ -478,7 +483,7 @@ export async function generateContextualHint(
         attempts: attempt,
         rejectedFindings,
         usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens },
-        model: HINT_MODEL,
+        model,
         promptVersion: HINT_PROMPT_VERSION,
       };
     }

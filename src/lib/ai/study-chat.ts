@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { generateGeminiText, isGeminiConfigured } from "./gemini";
+import { generateGeminiText } from "./gemini";
 
 // AI study chat (medspark.online ChatAI parity, approved gap list). V2 scope: a
 // one-POST chat turn under the same guard sequence as the contextual hint —
@@ -116,12 +116,6 @@ export async function generateStudyChatReply(
   history: StudyChatMessage[],
   context: StudyChatContext | null
 ): Promise<StudyChatResult> {
-  if (!isGeminiConfigured()) {
-    // Same degrade guard as ./anthropic.ts consumers: an unconfigured optional
-    // dependency is a 503 condition decided BEFORE any credit is reserved.
-    throw new Error("GEMINI_API_KEY is not set — see .env.example.");
-  }
-
   const response = await generateGeminiText({
     system: buildStudyChatSystemPrompt(context),
     messages: history.map((message) => ({ role: message.role, content: message.content })),

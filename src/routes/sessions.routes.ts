@@ -38,7 +38,7 @@ import {
   SITTING_FACULTY_TO_SLUG,
 } from "../lib/pack-scope";
 import { checkAndAwardBadges, notifyBadgeEarned } from "../lib/badge-awards";
-import { isAiConfigured } from "../lib/ai/anthropic";
+import { isAnyAiProviderConfigured, redactKeyLike } from "../lib/ai/gemini";
 import {
   ContextualHintError,
   HINTABLE_QUESTION_TYPES,
@@ -1553,7 +1553,7 @@ async function requestHint(req: Request, res: Response, next: NextFunction) {
     // must report that reason, not a misleading "AI unavailable". Still before any credit
     // is reserved, so a missing key can never cost a student a credit, and 503 rather than
     // 500 — an unconfigured dependency is not a bug.
-    if (!isAiConfigured()) {
+    if (!isAnyAiProviderConfigured()) {
       throw new ApiError(
         503,
         "AI_NOT_CONFIGURED",
@@ -1587,7 +1587,7 @@ async function requestHint(req: Request, res: Response, next: NextFunction) {
       await refundAiCredit(prisma, userId, reservation);
 
       if (err instanceof ContextualHintError && err.reason === "UNSAFE_HINT") {
-        console.error(`[sessions:hint] unsafe hint discarded for question ${questionId}: ${err.message}`);
+        console.error(`[sessions:hint] unsafe hint discarded for question ${questionId}: ${redactKeyLike(err.message)}`);
         throw new ApiError(
           502,
           "HINT_UNSAFE",
@@ -1595,7 +1595,26 @@ async function requestHint(req: Request, res: Response, next: NextFunction) {
         );
       }
 
-      console.error(`[sessions:hint] generation failed for question ${questionId}`, err);
+      if (err instanceof ContextualHintError && err.reason === "QUOTA_EXHAUSTED") {
+        throw new ApiError(
+          503,
+          "AI_QUOTA_EXHAUSTED",
+          "The AI provider's free quota is temporarily exhausted. No credit was used — please try again later."
+        );
+      }
+
+      if (err instanceof ContextualHintError && err.reason === "NOT_CONFIGURED") {
+        throw new ApiError(
+          503,
+          "AI_NOT_CONFIGURED",
+          "AI features are not configured on this server. No credit was used."
+        );
+      }
+
+      console.error(
+        `[sessions:hint] generation failed for question ${questionId}`,
+        redactKeyLike(err instanceof Error ? err.message : String(err))
+      );
       throw new ApiError(502, "AI_GENERATION_FAILED", "Hint generation failed. No credit was used.");
     }
 

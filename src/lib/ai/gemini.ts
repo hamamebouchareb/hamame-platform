@@ -228,11 +228,12 @@ function usageFrom(response: {
 
 /**
  * Runs a Gemini call using the configured model, retrying once on `FAST_FALLBACK_GEMINI_MODEL`
- * when `GEMINI_MODEL` is unset and the default model fails with any kind in `FALLBACK_TRIGGER_KINDS`.
+ * when the configured model is not already `FAST_FALLBACK_GEMINI_MODEL` and fails with any kind
+ * in `FALLBACK_TRIGGER_KINDS`.
  */
 export async function withGeminiTimeoutFallback<T>(run: (model: string) => Promise<T>): Promise<T> {
   const model = getGeminiModel();
-  const canFallback = !process.env.GEMINI_MODEL?.trim() && model !== FAST_FALLBACK_GEMINI_MODEL;
+  const canFallback = model !== FAST_FALLBACK_GEMINI_MODEL;
   try {
     return await run(model);
   } catch (err) {

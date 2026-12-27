@@ -265,7 +265,23 @@ describe("withGeminiTimeoutFallback", () => {
     }
   });
 
-  it("does not fall back on CONFIGURATION, INVALID_REQUEST, or when GEMINI_MODEL is explicitly set", async () => {
+  it("falls back to gemini-3.5-flash-lite even when GEMINI_MODEL is explicitly set to another model", async () => {
+    for (const configured of [DEFAULT_GEMINI_MODEL, "gemini-3.6-flash"] as const) {
+      process.env.GEMINI_MODEL = configured;
+      const seen: string[] = [];
+      const result = await withGeminiTimeoutFallback(async (model) => {
+        seen.push(model);
+        if (model === configured) {
+          throw new GeminiError("TIMEOUT", "504 DEADLINE_EXCEEDED");
+        }
+        return { model, ok: true };
+      });
+      assert.deepEqual(seen, [configured, FAST_FALLBACK_GEMINI_MODEL]);
+      assert.deepEqual(result, { model: FAST_FALLBACK_GEMINI_MODEL, ok: true });
+    }
+  });
+
+  it("does not fall back on CONFIGURATION, INVALID_REQUEST, or when GEMINI_MODEL is already flash-lite", async () => {
     delete process.env.GEMINI_MODEL;
     for (const kind of ["CONFIGURATION", "INVALID_REQUEST"] as const) {
       const seenNonRetryable: string[] = [];
@@ -279,15 +295,15 @@ describe("withGeminiTimeoutFallback", () => {
       assert.deepEqual(seenNonRetryable, [DEFAULT_GEMINI_MODEL]);
     }
 
-    process.env.GEMINI_MODEL = DEFAULT_GEMINI_MODEL;
-    const seenPinned: string[] = [];
+    process.env.GEMINI_MODEL = FAST_FALLBACK_GEMINI_MODEL;
+    const seenLite: string[] = [];
     await assert.rejects(
       withGeminiTimeoutFallback(async (model) => {
-        seenPinned.push(model);
+        seenLite.push(model);
         throw new GeminiError("TIMEOUT", "504 DEADLINE_EXCEEDED");
       }),
       (err: unknown) => err instanceof GeminiError && err.kind === "TIMEOUT"
     );
-    assert.deepEqual(seenPinned, [DEFAULT_GEMINI_MODEL]);
+    assert.deepEqual(seenLite, [FAST_FALLBACK_GEMINI_MODEL]);
   });
 });

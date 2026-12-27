@@ -755,11 +755,34 @@ async function listAdminPlans(_req: Request, res: Response, next: NextFunction) 
 
 router.get("/plans", requireAdmin, listAdminPlans);
 
+// Keeps plans.features.description in sync when an admin updates daily AI credit allowances
+// without explicitly supplying a replacement description.
+export function syncPlanFeaturesDescription(
+  existingFeatures: Record<string, unknown>,
+  patchFeatures: z.infer<typeof planFeaturesPatchSchema>
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...existingFeatures, ...patchFeatures };
+  const dailyAllowance = patchFeatures.aiCredits?.dailyAllowance;
+  const descriptionExplicitlySet = Object.prototype.hasOwnProperty.call(patchFeatures, "description");
+  if (
+    typeof dailyAllowance === "number" &&
+    !descriptionExplicitlySet &&
+    typeof merged.description === "string"
+  ) {
+    const label = `${dailyAllowance} ${dailyAllowance === 1 ? "crédit" : "crédits"} IA par jour`;
+    merged.description = merged.description.replace(
+      /\b\d+\s*cr[eé]dits?\s+IA\s+par\s+jour\b/gi,
+      label
+    );
+  }
+  return merged;
+}
+
 // PUT / PATCH /api/admin/plans/:id — BR-1, BR-6 to BR-9 monetization config.
 //
 // Can reconfigure pricing/plan features platform-wide — role-gated to Admins/Super
 // Admins via requireRole below (see the top-of-file comment).
-async function updatePlan(req: Request, res: Response, next: NextFunction) {
+export async function updatePlan(req: Request, res: Response, next: NextFunction) {
   try {
     const { id } = req.params;
     const { name, priceDzd, billingPeriod, features, isActive } = req.body as z.infer<typeof updatePlanSchema>;
@@ -770,7 +793,8 @@ async function updatePlan(req: Request, res: Response, next: NextFunction) {
     }
 
     const existingFeatures = parsePlanFeatures(plan.features) ?? {};
-    const mergedFeatures = features !== undefined ? { ...existingFeatures, ...features } : undefined;
+    const mergedFeatures =
+      features !== undefined ? syncPlanFeaturesDescription(existingFeatures, features) : undefined;
 
     const updated = await prisma.plan.update({
       where: { id },
