@@ -268,12 +268,20 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="relative flex min-h-dvh flex-col items-center justify-center px-4 py-10">
-      <div className="absolute right-4 top-4">
+    <main className="relative flex min-h-dvh flex-col items-center justify-center px-4 pb-10 pt-20">
+      <div className="absolute inset-x-4 top-4 flex items-center justify-between gap-2">
+        <Link
+          href="/"
+          className="inline-flex min-h-touch-target items-center gap-1.5 text-meta font-medium text-text-secondary transition hover:text-accent-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+        >
+          <span aria-hidden>←</span> {t("auth.backToHome")}
+        </Link>
         <LanguageToggle />
       </div>
       <div className="w-full max-w-sm">
-        <BrandLockup href="/" size={40} className="mb-6 justify-center" />
+        <div className="mb-6 flex justify-center">
+          <BrandLockup href="/" size={40} ariaLabel={`Hamame — ${t("auth.backToHome")}`} />
+        </div>
         <h1 className="mb-6 text-center font-display text-h2 font-bold text-text-primary">
           {t("auth.loginTitle")}
         </h1>

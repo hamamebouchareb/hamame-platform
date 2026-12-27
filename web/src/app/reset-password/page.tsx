@@ -1,13 +1,11 @@
 "use client";
 
-"use client";
-
 import { Suspense, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { apiFetch, ApiError } from "@/lib/api";
 import { useLanguage } from "@/context/LanguageContext";
-import { LanguageToggle, LoadingSkeleton } from "@/components";
+import { BrandLockup, LanguageToggle, LoadingSkeleton } from "@/components";
 
 const inputClass =
   "w-full rounded-input border border-border bg-surface-2 px-4 py-3 text-body text-text-primary placeholder:text-text-tertiary focus:border-border-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring";
@@ -62,11 +60,20 @@ function ResetPasswordForm() {
 
   if (success) {
     return (
-      <main className="relative flex min-h-screen flex-col items-center justify-center px-4 py-10">
-        <div className="absolute right-4 top-4">
+      <main className="relative flex min-h-dvh flex-col items-center justify-center px-4 pb-10 pt-20">
+        <div className="absolute inset-x-4 top-4 flex items-center justify-between gap-2">
+          <Link
+            href="/"
+            className="inline-flex min-h-touch-target items-center gap-1.5 text-meta font-medium text-text-secondary transition hover:text-accent-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+          >
+            <span aria-hidden>←</span> {t("auth.backToHome")}
+          </Link>
           <LanguageToggle />
         </div>
         <div className="w-full max-w-sm text-center">
+          <div className="mb-6 flex justify-center">
+            <BrandLockup href="/" size={40} ariaLabel={`Hamame — ${t("auth.backToHome")}`} />
+          </div>
           <h1 className="mb-4 font-display text-h2 font-bold text-text-primary">
             {t("auth.resetDone")}
           </h1>
@@ -85,11 +92,20 @@ function ResetPasswordForm() {
   }
 
   return (
-    <main className="relative flex min-h-screen flex-col items-center justify-center px-4 py-10">
-      <div className="absolute right-4 top-4">
+    <main className="relative flex min-h-dvh flex-col items-center justify-center px-4 pb-10 pt-20">
+      <div className="absolute inset-x-4 top-4 flex items-center justify-between gap-2">
+        <Link
+          href="/"
+          className="inline-flex min-h-touch-target items-center gap-1.5 text-meta font-medium text-text-secondary transition hover:text-accent-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+        >
+          <span aria-hidden>←</span> {t("auth.backToHome")}
+        </Link>
         <LanguageToggle />
       </div>
       <div className="w-full max-w-sm">
+        <div className="mb-6 flex justify-center">
+          <BrandLockup href="/" size={40} ariaLabel={`Hamame — ${t("auth.backToHome")}`} />
+        </div>
         <h1 className="mb-6 text-center font-display text-h2 font-bold text-text-primary">
           {t("auth.resetTitle")}
         </h1>

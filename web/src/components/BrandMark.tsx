@@ -51,16 +51,19 @@ export function BrandLockup({
   href = "/dashboard",
   size = 32,
   wordmark = true,
+  ariaLabel,
   className,
 }: {
   href?: string;
   size?: number;
   wordmark?: boolean;
+  ariaLabel?: string;
   className?: string;
 }) {
   return (
     <Link
       href={href}
+      aria-label={ariaLabel}
       className={cx(
         "inline-flex min-h-touch-target shrink-0 items-center gap-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
         className
