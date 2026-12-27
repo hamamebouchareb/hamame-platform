@@ -219,12 +219,15 @@ export default function PackDetailClient({
       const m = list.find((f) => f.facultyId === userFacultyId);
       if (m) return m;
     }
+    if (packKey.startsWith("externat-") && list.length > 0) {
+      return list[0]!;
+    }
     return null;
   }, [catalogMeta.data, initialFacultySlug, packKey, userFacultyId]);
 
   // Apply initial ?faculty= query filter once on Externat packs, auto-scope to the student's
-  // unlocked packAccess faculty when !initialFacultySlug, and default faculty-scoped Pack
-  // Résidanat Complet Tab 2 to that faculty's sittingFaculty when opened directly on Tab 2.
+  // unlocked packAccess faculty or profile/default faculty (Externat is always single-faculty),
+  // and default faculty-scoped Pack Résidanat Complet Tab 2 to that faculty's sittingFaculty.
   const initialSittingApplied = useRef(false);
   const packAccessForInit = entitlements.data?.premium?.packAccess ?? null;
   /* eslint-disable react-hooks/set-state-in-effect */
@@ -241,6 +244,9 @@ export default function PackDetailClient({
       ) {
         initialSittingApplied.current = true;
         setSittingFaculties([packAccessForInit.sittingFaculty]);
+      } else if (!initialFacultySlug && myFaculty) {
+        initialSittingApplied.current = true;
+        setSittingFaculties([myFaculty.sittingFaculty]);
       }
     } else if (
       packKey.startsWith("residanat-fac-") &&

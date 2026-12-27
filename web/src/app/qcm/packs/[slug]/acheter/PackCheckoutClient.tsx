@@ -715,6 +715,7 @@ export default function PackCheckoutClient({
         isHydrated={isHydrated}
         onLogout={handleLogout}
         width="content"
+        back={{ href: detailHref || "/offres", label: t("auth.back") }}
         title={packTitle}
         loadingLabel={t("common.loading")}
       >
@@ -745,6 +746,7 @@ export default function PackCheckoutClient({
       isHydrated={isHydrated}
       onLogout={handleLogout}
       width="content"
+      back={{ href: detailHref || "/offres", label: t("auth.back") }}
       title={t("checkout.title")}
       description={packTitle}
       loadingLabel={t("common.loading")}

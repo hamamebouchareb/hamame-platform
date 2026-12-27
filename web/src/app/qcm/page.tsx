@@ -131,7 +131,6 @@ function QcmPageContent() {
   // Deep-link ?pack=...&faculty=... via useSearchParams (SSR + in-app navigation safe)
   const pickedPackKey = searchParams.get("pack")?.trim() || null;
   const urlFacultySlug = searchParams.get("faculty")?.trim() || null;
-  const [explicitNationalForPack, setExplicitNationalForPack] = useState<string | null>(null);
   const activePackTabRef = useRef<HTMLButtonElement | null>(null);
 
   const packsRes = useApiResource<PacksCatalogResponse>(canFetch ? "/packs" : null);
@@ -274,14 +273,18 @@ function QcmPageContent() {
   const defaultFacultySlug =
     ownedExternatForSelectedYear[0]?.facultySlug ??
     activePackAccess?.facultySlug ??
-    (userFacultyId ? (faculties.find((f) => f.facultyId === userFacultyId)?.slug ?? null) : null);
+    (userFacultyId ? (faculties.find((f) => f.facultyId === userFacultyId)?.slug ?? null) : null) ??
+    faculties[0]?.slug ??
+    null;
 
-  const pickedFacultySlug =
-    urlFacultySlug ?? (explicitNationalForPack === effectivePackKey ? "__national__" : null);
+  const validUrlFacultySlug =
+    urlFacultySlug && faculties.some((f) => f.slug === urlFacultySlug)
+      ? urlFacultySlug
+      : null;
 
   const effectiveFacultySlug =
     selectedPackObj?.kind === "externat"
-      ? (pickedFacultySlug === "__national__" ? null : (pickedFacultySlug ?? defaultFacultySlug))
+      ? (validUrlFacultySlug ?? defaultFacultySlug)
       : null;
 
   function packPillLabel(pack: PackSummary): string {
@@ -303,30 +306,16 @@ function QcmPageContent() {
     const nextPack = visiblePacks.find((p) => p.packKey === nextPackKey);
     const facForUrl =
       nextPack?.kind === "externat"
-        ? (nextFacultySlug === undefined
-            ? effectiveFacultySlug
-            : nextFacultySlug === "__national__"
-              ? null
-              : nextFacultySlug)
+        ? (nextFacultySlug ?? effectiveFacultySlug ?? defaultFacultySlug)
         : null;
-    if (nextPack?.kind !== "externat") {
-      setExplicitNationalForPack(null);
-    } else if (nextFacultySlug === "__national__") {
-      setExplicitNationalForPack(nextPackKey);
-    } else if (nextFacultySlug !== undefined) {
-      setExplicitNationalForPack(null);
-    } else if (effectiveFacultySlug === null && explicitNationalForPack !== null) {
-      setExplicitNationalForPack(nextPackKey);
-    }
     const qs = new URLSearchParams({ pack: nextPackKey });
     if (facForUrl) qs.set("faculty", facForUrl);
     router.replace(`/qcm?${qs.toString()}`, { scroll: false });
   }
 
   function selectFacultyInUrl(nextSlug: string) {
-    setExplicitNationalForPack(nextSlug === "__national__" ? effectivePackKey : null);
     const qs = new URLSearchParams({ pack: effectivePackKey });
-    if (nextSlug !== "__national__") qs.set("faculty", nextSlug);
+    if (nextSlug) qs.set("faculty", nextSlug);
     router.replace(`/qcm?${qs.toString()}`, { scroll: false });
   }
 
@@ -387,7 +376,10 @@ function QcmPageContent() {
                 {visiblePacks.map((pack) => {
                   const active = pack.packKey === effectivePackKey;
                   const isFree = isPackSummaryFree(pack);
+                  const isPartialFree = Boolean(pack.isPartialFree);
                   const isLocked = !accessibleKeySet.has(pack.packKey);
+                  const showLockIcon =
+                    !isFree && !isPartialFree && isLocked && pack.access === "locked";
                   return (
                     <button
                       key={pack.packKey}
@@ -405,7 +397,7 @@ function QcmPageContent() {
                             : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
                       )}
                     >
-                      {isLocked ? <span aria-hidden>🔒</span> : null}
+                      {showLockIcon ? <span aria-hidden>🔒</span> : null}
                       <span>{packPillLabel(pack)}</span>
                       {pack.isPartialFree ? (
                         <span
@@ -444,21 +436,8 @@ function QcmPageContent() {
               <ScrollablePillBar
                 ariaLabel={t("packs.facultySwitcherAria")}
                 listClassName="gap-1.5 py-0.5"
-                depsKey={`${faculties.length}:${effectiveFacultySlug ?? "national"}`}
+                depsKey={`${faculties.length}:${effectiveFacultySlug ?? "default"}`}
               >
-                <button
-                  type="button"
-                  aria-pressed={effectiveFacultySlug === null}
-                  onClick={() => selectFacultyInUrl("__national__")}
-                  className={cx(
-                    "inline-flex h-8 shrink-0 items-center rounded-pill border px-3 text-caption font-semibold transition",
-                    effectiveFacultySlug === null
-                      ? "border-accent-primary bg-accent-primary/15 text-accent-soft"
-                      : "border-border bg-surface-1 text-text-secondary hover:bg-surface-2 hover:text-text-primary"
-                  )}
-                >
-                  {t("packs.facultyNational")}
-                </button>
                 {faculties.map((fac) => {
                   const active = effectiveFacultySlug === fac.slug;
                   return (

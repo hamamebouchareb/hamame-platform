@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { ReactNode } from "react";
+import { useLanguage } from "@/context/LanguageContext";
 
 /**
  * Consistent back affordance for drill pages (Task 3b). Prefers in-app
@@ -12,10 +13,11 @@ import type { ReactNode } from "react";
  */
 export function BackLink({ href, children }: { href: string; children: ReactNode }) {
   const router = useRouter();
+  const { t } = useLanguage();
   return (
     <Link
       href={href}
-      aria-label="Retour"
+      aria-label={t("auth.back")}
       onClick={(event) => {
         if (typeof window !== "undefined" && window.history.length > 1) {
           event.preventDefault();

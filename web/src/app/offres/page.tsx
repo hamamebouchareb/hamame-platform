@@ -97,16 +97,20 @@ function OffersPageContent() {
   }
 
   const [selectedTrack, setSelectedTrack] = useState<StudyTrack>("medecine");
-  const [selectedFaculty, setSelectedFaculty] = useState<string>("national");
+  const [selectedFaculty, setSelectedFaculty] = useState<string>("");
+  const [annalesScope, setAnnalesScope] = useState<"national" | "faculty">("national");
   const [copiedRef, setCopiedRef] = useState(false);
   const facultyAutoApplied = useRef(false);
 
   const packsEndpoint =
-    selectedFaculty && selectedFaculty !== "national"
+    selectedFaculty
       ? `/packs?faculty=${encodeURIComponent(selectedFaculty)}`
       : "/packs";
 
   const packsRes = useApiResource<PacksCatalogResponse>(packsEndpoint);
+  const nationalCatalogRes = useApiResource<PacksCatalogResponse>(
+    selectedFaculty && annalesScope === "national" ? "/packs" : null
+  );
   const plans = useApiResource<{ plans: PlanRow[] }>("/plans");
   const entitlementsRes = useApiResource<Entitlements>(
     isAuthed ? "/subscriptions/me/entitlements" : null
@@ -123,17 +127,18 @@ function OffersPageContent() {
   const premium = entitlementsRes.data?.premium ?? null;
   const activePackAccess = premium?.packAccess ?? null;
 
-  // Auto-select the logged-in student's active Premium faculty first, falling back to profile faculty.
+  // Auto-select a concrete faculty so Externat packs are always scoped to a single faculty:
+  // active Premium faculty -> user profile faculty -> first available faculty.
   useEffect(() => {
-    if (!isAuthed || facultyAutoApplied.current || !packsRes.data?.faculties) return;
-    if (entitlementsRes.isLoading && !entitlementsRes.data) return;
-    const preferredSlug = activePackAccess?.facultySlug ?? null;
-    const preferredId = activePackAccess?.facultyId ?? userFacultyId;
-    if (!preferredSlug && !preferredId) return;
+    if (facultyAutoApplied.current || !packsRes.data?.faculties || packsRes.data.faculties.length === 0) return;
+    if (isAuthed && entitlementsRes.isLoading && !entitlementsRes.data) return;
+    const preferredSlug = isAuthed ? (activePackAccess?.facultySlug ?? null) : null;
+    const preferredId = isAuthed ? (activePackAccess?.facultyId ?? userFacultyId) : null;
     facultyAutoApplied.current = true;
     const match =
       (preferredSlug ? packsRes.data.faculties.find((f) => f.slug === preferredSlug) : null) ??
-      (preferredId ? packsRes.data.faculties.find((f) => f.facultyId === preferredId) : null);
+      (preferredId ? packsRes.data.faculties.find((f) => f.facultyId === preferredId) : null) ??
+      packsRes.data.faculties[0];
     if (match) {
       queueMicrotask(() => setSelectedFaculty(match.slug));
     }
@@ -169,17 +174,20 @@ function OffersPageContent() {
 
   const allPacksFree = isAllPacksFree(packsRes.data);
 
-  const faculties = packsRes.data?.faculties ?? [];
-  const activeFacultyObj = faculties.find((f) => f.slug === selectedFaculty) ?? null;
+  const faculties = useMemo(() => packsRes.data?.faculties ?? [], [packsRes.data]);
+  const activeFacultyObj = faculties.find((f) => f.slug === selectedFaculty) ?? faculties[0] ?? null;
   const userFacultySlug = useMemo(
     () => (userFacultyId ? (faculties.find((f) => f.facultyId === userFacultyId)?.slug ?? null) : null),
     [userFacultyId, faculties]
   );
 
-  const annalesPacks = useMemo(
-    () => (packsRes.data?.packs ?? []).filter((p) => p.kind === "annales" && p.accessMode !== "hidden"),
-    [packsRes.data]
-  );
+  const annalesPacks = useMemo(() => {
+    const source =
+      annalesScope === "national" && selectedFaculty
+        ? (nationalCatalogRes.data?.packs ?? packsRes.data?.packs ?? [])
+        : (packsRes.data?.packs ?? []);
+    return source.filter((p) => p.kind === "annales" && p.accessMode !== "hidden");
+  }, [annalesScope, selectedFaculty, nationalCatalogRes.data, packsRes.data]);
   const externatPacks = useMemo(
     () => (packsRes.data?.packs ?? []).filter((p) => p.kind === "externat" && p.accessMode !== "hidden"),
     [packsRes.data]
@@ -465,25 +473,12 @@ function OffersPageContent() {
                 </Card>
               ) : (
                 <>
-                  {/* Faculty Switcher Bar */}
+                  {/* Faculty Switcher Bar (per-faculty only; National scope lives exclusively on Annales Officielles) */}
                   {faculties.length > 0 ? (
                     <section aria-label={t("packs.facultySwitcherAria")}>
                       <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1.5">
-                        <button
-                          type="button"
-                          aria-pressed={selectedFaculty === "national"}
-                          onClick={() => setSelectedFaculty("national")}
-                          className={cx(
-                            "inline-flex min-h-touch-target shrink-0 items-center gap-2 rounded-pill border px-4 text-meta font-semibold transition",
-                            selectedFaculty === "national"
-                              ? "border-accent-qcm bg-accent-qcm text-white shadow-glow-qcm"
-                              : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
-                          )}
-                        >
-                          {t("packs.facultyNational")}
-                        </button>
                         {faculties.map((fac) => {
-                          const active = selectedFaculty === fac.slug;
+                          const active = (activeFacultyObj?.slug ?? selectedFaculty) === fac.slug;
                           const totalFacCount = fac.externatCount + fac.residanatCount;
                           return (
                             <button
@@ -555,17 +550,49 @@ function OffersPageContent() {
                     </div>
                   ) : null}
 
-                  {/* Pack Cards — Annales Officielles (free badge/copy shown dynamically from effective accessMode) */}
+                  {/* Pack Cards — Annales Officielles (only section offering National vs Faculty scope) */}
                   {annalesPacks.length > 0 ? (
                     <section aria-labelledby="offers-annales-heading">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 id="offers-annales-heading" className="font-display text-h3 font-bold text-text-primary">
-                          {t("packs.annalesSection")}
-                        </h2>
-                        {annalesAreFree ? (
-                          <span className="rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success">
-                            {t("packs.freeBadge")}
-                          </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 id="offers-annales-heading" className="font-display text-h3 font-bold text-text-primary">
+                            {t("packs.annalesSection")}
+                          </h2>
+                          {annalesAreFree ? (
+                            <span className="rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success">
+                              {t("packs.freeBadge")}
+                            </span>
+                          ) : null}
+                        </div>
+                        {activeFacultyObj ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              aria-pressed={annalesScope === "national"}
+                              onClick={() => setAnnalesScope("national")}
+                              className={cx(
+                                "inline-flex h-8 shrink-0 items-center rounded-pill border px-3 text-caption font-semibold transition",
+                                annalesScope === "national"
+                                  ? "border-accent-primary bg-accent-primary/15 text-accent-soft"
+                                  : "border-border bg-surface-1 text-text-secondary hover:bg-surface-2 hover:text-text-primary"
+                              )}
+                            >
+                              {t("packs.facultyNational")}
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={annalesScope === "faculty"}
+                              onClick={() => setAnnalesScope("faculty")}
+                              className={cx(
+                                "inline-flex h-8 shrink-0 items-center rounded-pill border px-3 text-caption font-semibold transition",
+                                annalesScope === "faculty"
+                                  ? "border-accent-primary bg-accent-primary/15 text-accent-soft"
+                                  : "border-border bg-surface-1 text-text-secondary hover:bg-surface-2 hover:text-text-primary"
+                              )}
+                            >
+                              {activeFacultyObj.shortName}
+                            </button>
+                          </div>
                         ) : null}
                       </div>
                       <p className="mt-1 text-meta text-text-secondary">
@@ -576,7 +603,7 @@ function OffersPageContent() {
                           <PackCard
                             key={pack.packKey}
                             pack={pack}
-                            selectedFacultySlug={activeFacultyObj?.slug ?? null}
+                            selectedFacultySlug={annalesScope === "faculty" ? (activeFacultyObj?.slug ?? null) : null}
                             showProgress={isAuthed}
                           />
                         ))}
@@ -614,7 +641,6 @@ function OffersPageContent() {
                               selectedFacultySlug={activeFacultyObj?.slug ?? null}
                               isUserMatch={isMatch}
                               matchBadgeLabel={t("packs.myYearBadge")}
-                              onResetToNational={() => setSelectedFaculty("national")}
                               showProgress={isAuthed}
                             />
                           );
