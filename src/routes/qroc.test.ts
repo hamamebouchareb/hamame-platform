@@ -293,7 +293,16 @@ test("generateQrocGrade validates structured JSON output with mocked Gemini", as
 test("gradeQroc rejects empty reference answer with 422 without consuming AI quota", async () => {
   let creditReserved = false;
 
-  await withEnv({ GEMINI_API_KEY: "test-key", DATABASE_URL: undefined, JWT_SECRET: "test-jwt-secret" }, async () => {
+  await withEnv(
+    {
+      GEMINI_API_KEY: "test-key",
+      DATABASE_URL: undefined,
+      JWT_SECRET: "test-jwt-secret",
+      CLOUDFLARE_ACCOUNT_ID: undefined,
+      CLOUDFLARE_AI_API_TOKEN: undefined,
+      GROQ_API_KEY: undefined,
+    },
+    async () => {
     await withPrismaStubs(
       {
         plan: {
@@ -384,7 +393,16 @@ test("gradeQroc rejects empty reference answer with 422 without consuming AI quo
 
 test("gradeQroc enforces daily AI quota and returns 429 AI_CREDITS_EXHAUSTED when exhausted", async () => {
   invalidatePackConfigCache();
-  await withEnv({ GEMINI_API_KEY: "test-key", DATABASE_URL: undefined, JWT_SECRET: "test-jwt-secret" }, async () => {
+  await withEnv(
+    {
+      GEMINI_API_KEY: "test-key",
+      DATABASE_URL: undefined,
+      JWT_SECRET: "test-jwt-secret",
+      CLOUDFLARE_ACCOUNT_ID: undefined,
+      CLOUDFLARE_AI_API_TOKEN: undefined,
+      GROQ_API_KEY: undefined,
+    },
+    async () => {
     await withPrismaStubs(
       {
         plan: {
@@ -470,17 +488,10 @@ test("gradeQroc enforces daily AI quota and returns 429 AI_CREDITS_EXHAUSTED whe
             resetAt: new Date(Date.now() + 3600_000),
           }),
         },
+        $queryRaw: async () => [],
         $transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
           fn({
-            $queryRaw: async () => [
-              {
-                user_id: USER_ID,
-                daily_allowance: 5,
-                used_today: 5,
-                purchased_credits: 0,
-                reset_at: new Date(Date.now() + 3600_000),
-              },
-            ],
+            $queryRaw: async () => [],
           }),
       },
       async () => {
