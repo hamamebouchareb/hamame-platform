@@ -13,13 +13,14 @@ import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
 import { ExplanationBody } from "@/components/ExplanationBody";
 import { MarkdownContent, renderInlineMarkdown } from "@/components/MarkdownContent";
 import { AiExplainPanel } from "@/components/AiExplainPanel";
+import { QrocGradingPanel } from "@/components/QrocGradingPanel";
 import { SimulationAiDebriefPanel } from "@/components/SimulationAiDebriefPanel";
 import { EnqueueReviewButton } from "@/components/EnqueueReviewButton";
 import { Icon } from "@/components/Icon";
 import { NoteComposer } from "@/components/NoteComposer";
 import { ShareWithFriend } from "@/components/ShareWithFriend";
 import { useToast } from "@/components/Toast";
-import type { SessionDetail, SessionResultItem, SessionSummary } from "@/lib/types";
+import type { SelfGradeResponse, SessionDetail, SessionResultItem, SessionSummary } from "@/lib/types";
 
 const LETTERS = "ABCDEFGHIJ".split("");
 const RESULTS_PAGE_SIZE = 25;
@@ -95,6 +96,8 @@ export default function SessionResultsPage() {
   const [isEnqueuingErrors, setIsEnqueuingErrors] = useState(false);
   const [enqueuedSessionId, setEnqueuedSessionId] = useState<string | null>(null);
   const [markedIdsList, setMarkedIdsList] = useState<string[]>([]);
+  const [selfGradeBySqId, setSelfGradeBySqId] = useState<Record<string, boolean>>({});
+  const [scoreOverride, setScoreOverride] = useState<number | null | undefined>(undefined);
   const enqueuedErrorsDone = enqueuedSessionId === sessionId;
 
   useEffect(() => {
@@ -106,19 +109,37 @@ export default function SessionResultsPage() {
 
   const markedIdSet = useMemo(() => new Set(markedIdsList), [markedIdsList]);
 
+  const effectiveResults = useMemo(() => {
+    const raw = data?.results ?? [];
+    if (Object.keys(selfGradeBySqId).length === 0) return raw;
+    return raw.map((r) =>
+      Object.prototype.hasOwnProperty.call(selfGradeBySqId, r.sessionQuestionId)
+        ? { ...r, isCorrect: selfGradeBySqId[r.sessionQuestionId]! }
+        : r
+    );
+  }, [data, selfGradeBySqId]);
+
   const stats = useMemo(() => {
-    const results = data?.results ?? [];
-    const gradable = results.filter((r) => isGradable(r.question.type));
+    const results = effectiveResults;
+    const isQrocGraded = (r: SessionResultItem) =>
+      r.question.type === "QROC" && (r.isCorrect === true || r.isCorrect === false);
+    const gradable = results.filter((r) => isGradable(r.question.type) || isQrocGraded(r));
     const correct = gradable.filter((r) => r.isCorrect === true).length;
     const incorrect = gradable.filter((r) => r.isCorrect === false).length;
+    const ungradedQrocCount = results.filter(
+      (r) => r.question.type === "QROC" && r.isCorrect === null
+    ).length;
     const unanswered = results.filter(isUnanswered).length;
     const marked = results.filter((r) => markedIdSet.has(r.sessionQuestionId)).length;
-    const weak = results.filter((r) => r.isCorrect === false || (isGradable(r.question.type) && r.studentAnswer === null));
+    const weak = results.filter(
+      (r) => r.isCorrect === false || (isGradable(r.question.type) && r.studentAnswer === null)
+    );
     const incorrectItems = results.filter((r) => r.isCorrect === false);
     return {
       correct,
       incorrect,
       unanswered,
+      ungradedQrocCount,
       answeredGradable: correct + incorrect,
       marked,
       weak,
@@ -126,7 +147,7 @@ export default function SessionResultsPage() {
       gradableCount: gradable.length,
       totalCount: results.length,
     };
-  }, [data, markedIdSet]);
+  }, [effectiveResults, markedIdSet]);
 
   // FR-16 read side — the builder's "Statistiques détaillées" switch gates the results
   // screen's detailed accuracy/breakdown (stat chips, ratio bar, weak-points list). The
@@ -134,23 +155,23 @@ export default function SessionResultsPage() {
   const showDetailedStats = data?.session.showStats !== false;
 
   const filteredResults = useMemo(() => {
-    if (!data) return [];
+    if (effectiveResults.length === 0) return [];
     let list: SessionResultItem[];
     switch (activeFilter) {
       case "incorrect":
-        list = data.results.filter((r) => r.isCorrect === false);
+        list = effectiveResults.filter((r) => r.isCorrect === false);
         break;
       case "correct":
-        list = data.results.filter((r) => r.isCorrect === true);
+        list = effectiveResults.filter((r) => r.isCorrect === true);
         break;
       case "unanswered":
-        list = data.results.filter(isUnanswered);
+        list = effectiveResults.filter(isUnanswered);
         break;
       case "marked":
-        list = data.results.filter((r) => markedIdSet.has(r.sessionQuestionId));
+        list = effectiveResults.filter((r) => markedIdSet.has(r.sessionQuestionId));
         break;
       default:
-        list = data.results;
+        list = effectiveResults;
         break;
     }
 
@@ -166,7 +187,7 @@ export default function SessionResultsPage() {
       if (item.clinicalCaseParts.some((part) => part.promptText.toLowerCase().includes(q))) return true;
       return false;
     });
-  }, [data, activeFilter, markedIdSet, searchQuery]);
+  }, [effectiveResults, activeFilter, markedIdSet, searchQuery]);
 
   const paginatedResults = useMemo(
     () => filteredResults.slice(0, visibleCount),
@@ -353,7 +374,8 @@ export default function SessionResultsPage() {
     );
   }
 
-  const roundedScore = data?.session.score === null || data?.session.score === undefined ? null : Math.round(data.session.score);
+  const effectiveScore = scoreOverride !== undefined ? scoreOverride : (data?.session.score ?? null);
+  const roundedScore = effectiveScore === null || effectiveScore === undefined ? null : Math.round(effectiveScore);
   const scoreStrokeClass =
     roundedScore === null
       ? "stroke-border"
@@ -386,7 +408,7 @@ export default function SessionResultsPage() {
   const continuation = data?.session.continuation ?? null;
 
   return (
-    <main className="min-h-dvh overflow-x-clip bg-background pb-16 text-text-primary">
+    <main className="min-h-dvh overflow-x-clip bg-background pb-24 text-text-primary md:pb-16">
       <div className="h-0.5 w-full bg-accent-qcm" aria-hidden />
 
       {/* Sticky top navigation bar — users can always jump straight to Dashboard,
@@ -765,7 +787,12 @@ export default function SessionResultsPage() {
               </div>
 
               {/* Filter pills */}
-              <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label={t("results.detailTitle")}>
+              <div className="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label={t("results.detailTitle")}>
+                {stats.ungradedQrocCount > 0 ? (
+                  <span className="inline-flex min-h-[36px] items-center rounded-pill border border-warning/40 bg-warning/10 px-3 text-caption font-semibold text-warning">
+                    {t("qroc.ungradedBadge", { count: stats.ungradedQrocCount })}
+                  </span>
+                ) : null}
                 {(
                   [
                     { id: "all" as const, label: t("results.filterAll"), count: data.results.length },
@@ -944,8 +971,38 @@ export default function SessionResultsPage() {
                           </ul>
                         )}
 
-                        {result.options.length === 0 && (
-                          <p className="mt-3 text-meta text-text-secondary">
+                        {result.question.type === "QROC" && (
+                          <div className="mt-3 flex flex-col gap-3">
+                            <div className="rounded-input border border-border bg-surface-2 px-3.5 py-2.5">
+                              <p className="text-caption font-semibold uppercase tracking-wide text-text-tertiary">
+                                {t("results.yourAnswer", { answer: "" }).replace(/\s*:\s*$/, "")}
+                              </p>
+                              <p className="mt-1 whitespace-pre-line break-words text-meta leading-relaxed text-text-primary">
+                                {result.studentAnswer?.freeTextAnswer || t("results.noAnswer")}
+                              </p>
+                            </div>
+                            {!result.explanationLocked && result.studentAnswer !== null ? (
+                              <QrocGradingPanel
+                                sessionId={sessionId}
+                                questionId={result.question.id}
+                                studentAnswer={result.studentAnswer.freeTextAnswer ?? ""}
+                                modelAnswer={result.modelAnswer ?? result.question.modelAnswer ?? null}
+                                fallbackExplanationText={expl ? expl.paragraphs.join("\n\n") : ""}
+                                isCorrect={result.isCorrect}
+                                onSelfGraded={(res: SelfGradeResponse) => {
+                                  setSelfGradeBySqId((prev) => ({
+                                    ...prev,
+                                    [result.sessionQuestionId]: res.attempt.isCorrect,
+                                  }));
+                                  setScoreOverride(res.sessionScore);
+                                }}
+                              />
+                            ) : null}
+                          </div>
+                        )}
+
+                        {result.question.type === "CLINICAL_CASE" && result.options.length === 0 && (
+                          <p className="mt-3 whitespace-pre-line text-meta text-text-secondary">
                             {t("results.yourAnswer", {
                               answer: result.studentAnswer?.freeTextAnswer || t("results.noAnswer"),
                             })}

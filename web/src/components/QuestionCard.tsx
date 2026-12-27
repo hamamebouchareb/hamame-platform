@@ -8,11 +8,13 @@ import { AnswerOption } from "@/components/AnswerOption";
 import { AiExplainPanel } from "@/components/AiExplainPanel";
 import { ExplanationBody } from "@/components/ExplanationBody";
 import { MarkdownContent, renderInlineMarkdown } from "@/components/MarkdownContent";
+import { QrocGradingPanel } from "@/components/QrocGradingPanel";
 import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
 import { ShareWithFriend } from "@/components/ShareWithFriend";
-import type { ClinicalCasePartRef, QuestionOptionRef, QuestionType } from "@/lib/types";
+import type { ClinicalCasePartRef, QuestionOptionRef, QuestionType, SelfGradeResponse } from "@/lib/types";
 
 const LETTERS = "ABCDEFGHIJ".split("");
+const QROC_MAX_CHARS = 4000;
 
 export interface QuestionAnswerState {
   selectedOptionIds: string[];
@@ -21,6 +23,7 @@ export interface QuestionAnswerState {
   isCorrect?: boolean | null;
   explanationParagraphs?: string[];
   explanationImages?: string[];
+  modelAnswer?: string | null;
   explanationLocked?: boolean;
   submitError?: string | null;
   /** Correct option ids (practice mode, post-submit only — never in exam mode). */
@@ -59,6 +62,7 @@ export interface QuestionCardProps {
   onToggleOption: (optionId: string) => void;
   onSelectOption: (optionId: string) => void;
   onFreeTextChange: (value: string) => void;
+  onQrocSelfGraded?: (result: SelfGradeResponse) => void;
   onSubmit: () => void;
   isSubmitting: boolean;
   onRetrySubmit?: () => void;
@@ -89,6 +93,7 @@ export function QuestionCard({
   onToggleOption,
   onSelectOption,
   onFreeTextChange,
+  onQrocSelfGraded,
   onSubmit,
   isSubmitting,
   onRetrySubmit,
@@ -305,14 +310,35 @@ export function QuestionCard({
           ))}
 
         {(type === "QROC" || type === "CLINICAL_CASE") && (
-          <textarea
-            value={answer.freeText}
-            disabled={answer.submitted || isSubmitting}
-            onChange={(event) => onFreeTextChange(event.target.value)}
-            rows={4}
-            placeholder={t("qcard.freePh")}
-            className="min-h-touch-target w-full rounded-input border border-border bg-surface-2 px-4 py-3 text-body text-text-primary placeholder:text-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60"
-          />
+          <div className="flex flex-col gap-1.5">
+            {answer.submitted ? (
+              <div className="rounded-input border border-border bg-surface-2 px-4 py-3 text-[16px] leading-relaxed text-text-primary">
+                <p className="whitespace-pre-line break-words">
+                  {answer.freeText.trim() || t("results.noAnswer")}
+                </p>
+              </div>
+            ) : (
+              <>
+                <textarea
+                  value={answer.freeText}
+                  disabled={answer.submitted || isSubmitting}
+                  maxLength={QROC_MAX_CHARS}
+                  onChange={(event) => onFreeTextChange(event.target.value)}
+                  rows={4}
+                  placeholder={t("qcard.freePh")}
+                  className="min-h-touch-target w-full rounded-input border border-border bg-surface-2 px-4 py-3 text-[16px] leading-relaxed text-text-primary placeholder:text-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60"
+                />
+                <p
+                  className={cx(
+                    "text-right text-caption tabular-nums",
+                    answer.freeText.length >= QROC_MAX_CHARS ? "font-semibold text-danger" : "text-text-tertiary"
+                  )}
+                >
+                  {answer.freeText.length} / {QROC_MAX_CHARS}
+                </p>
+              </>
+            )}
+          </div>
         )}
       </div>
 
@@ -383,6 +409,33 @@ export function QuestionCard({
                   {t("qcard.unlockExplanations")}
                 </Link>
               </section>
+            ) : type === "QROC" && questionId && sessionId ? (
+              <>
+                <QrocGradingPanel
+                  sessionId={sessionId}
+                  questionId={questionId}
+                  studentAnswer={answer.freeText}
+                  modelAnswer={answer.modelAnswer}
+                  fallbackExplanationText={(answer.explanationParagraphs ?? []).join("\n\n")}
+                  isCorrect={answer.isCorrect}
+                  onSelfGraded={(res) => onQrocSelfGraded?.(res)}
+                />
+                {answer.modelAnswer?.trim() &&
+                ((answer.explanationParagraphs?.length ?? 0) > 0 || (answer.explanationImages?.length ?? 0) > 0) ? (
+                  <section className="rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
+                    <h3 className="mb-2 text-meta font-semibold uppercase tracking-wide text-accent-soft">
+                      {t("qcard.explanation")}
+                    </h3>
+                    <ExplanationBody
+                      paragraphs={answer.explanationParagraphs ?? []}
+                      images={answer.explanationImages}
+                      letterMap={letterMap}
+                      correctLetters={correctLetters}
+                      questionId={questionId}
+                    />
+                  </section>
+                ) : null}
+              </>
             ) : (answer.explanationParagraphs?.length ?? 0) > 0 || (answer.explanationImages?.length ?? 0) > 0 ? (
               <section className="rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
                 <h3 className="mb-2 text-meta font-semibold uppercase tracking-wide text-accent-soft">

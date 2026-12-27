@@ -109,6 +109,7 @@ const TYPE_OPTIONS: { value: QuestionType; labelKey: I18nKey }[] = [
   { value: "QCS", labelKey: "rb.typeQcs" },
   { value: "QCM", labelKey: "rb.typeQcm" },
   { value: "QROC", labelKey: "rb.typeQroc" },
+  { value: "CLINICAL_CASE", labelKey: "rb.typeClinicalCase" },
 ];
 
 const ORDER_OPTIONS: { value: ResultSort; labelKey: I18nKey }[] = [

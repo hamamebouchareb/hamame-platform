@@ -557,6 +557,7 @@ model Question {
   difficulty            String?
   bodyRichtext          Json      @map("body_richtext") @db.JsonB
   explanationRichtext   Json      @map("explanation_richtext") @db.JsonB // validated baseline explanation (FR-18)
+  modelAnswer           String?   @map("model_answer") // optional reference answer for QROC self-grading & AI correction
   aiEnhancedExplanation Json?     @map("ai_enhanced_explanation") @db.JsonB // V2 -- layered, never replaces baseline
   authoredBy            String?   @map("authored_by") @db.Uuid
   reviewedBy            String?   @map("reviewed_by") @db.Uuid

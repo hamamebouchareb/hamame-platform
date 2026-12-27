@@ -33,6 +33,8 @@ interface AnswerState {
   submitted: boolean;
   isCorrect?: boolean | null;
   explanationParagraphs?: string[];
+  explanationImages?: string[];
+  modelAnswer?: string | null;
   explanationLocked?: boolean;
   submitError?: string | null;
   /** Correct option ids (practice mode, post-submit only — never in exam mode). */
@@ -488,6 +490,7 @@ export default function SessionQuestionPage() {
             isCorrect: attempt.isCorrect,
             explanationParagraphs: explanationContent?.paragraphs,
             explanationImages: explanationContent?.images,
+            modelAnswer: attempt.modelAnswer ?? null,
             explanationLocked: Boolean(attempt.explanationLocked),
             correctOptionIds: attempt.correctOptionIds,
           },
@@ -1202,6 +1205,15 @@ export default function SessionQuestionPage() {
               onToggleOption={toggleQcmOption}
               onSelectOption={selectQcsOption}
               onFreeTextChange={setFreeText}
+              onQrocSelfGraded={(res) => {
+                setAnswers((prev) => ({
+                  ...prev,
+                  [currentEntry.sessionQuestionId]: {
+                    ...(prev[currentEntry.sessionQuestionId] ?? emptyAnswerState()),
+                    isCorrect: res.attempt.isCorrect,
+                  },
+                }));
+              }}
               onSubmit={handleSubmitAnswer}
               onRetrySubmit={handleSubmitAnswer}
               isSubmitting={isSubmittingAnswer || timeUp}

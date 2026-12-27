@@ -17,7 +17,8 @@ import { prisma } from "../lib/prisma";
 import { buildQuestionWhere } from "../lib/question-filters";
 import { isExamAnswerExpired } from "../lib/exam-deadline";
 import { sortQuestionIdsByKey } from "../lib/session-sort";
-import { computeSessionScore, gradeAnswer, isAutoGradableType } from "../lib/scoring";
+import { computeSessionGradingSummary, gradeAnswer, isAutoGradableType } from "../lib/scoring";
+import { computeNextReviewSchedule } from "../lib/srs";
 import { shuffle } from "../lib/shuffle";
 import { awardSessionPoints } from "../lib/points";
 import { autoReviewEnabled } from "../lib/review-policy";
@@ -1030,7 +1031,7 @@ const listSessionsQuerySchema = paginationQuery.extend({
   mode: z.enum(["practice", "exam"]).optional(),
 });
 
-async function listSessions(req: Request, res: Response, next: NextFunction) {
+export async function listSessions(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
     const { page, limit, mode } = req.query as unknown as z.infer<typeof listSessionsQuerySchema>;
@@ -1055,6 +1056,7 @@ async function listSessions(req: Request, res: Response, next: NextFunction) {
             question: {
               select: {
                 id: true,
+                type: true,
                 unit: {
                   select: {
                     id: true,
@@ -1085,6 +1087,8 @@ async function listSessions(req: Request, res: Response, next: NextFunction) {
       sessions: sessions.map((session) => {
         let answered = 0;
         let correct = 0;
+        let gradedCount = 0;
+        let ungradedQrocCount = 0;
         const byUnit = new Map<
           string,
           {
@@ -1095,15 +1099,24 @@ async function listSessions(req: Request, res: Response, next: NextFunction) {
             facultyName: string;
             total: number;
             answered: number;
+            gradedCount: number;
             correct: number;
           }
         >();
+        const isUntimedPractice =
+          session.mode === "practice" && !(session.timeLimitSeconds !== null && session.timeLimitSeconds > 0);
         for (const sq of session.sessionQuestions) {
           const latest = sq.attempts[0] ?? null;
           const isAnswered = latest !== null;
           const isCorrect = latest?.isCorrect === true;
+          const isGraded = latest?.isCorrect === true || latest?.isCorrect === false;
+          const countsInGraded =
+            isGraded || (isAutoGradableType(sq.question.type) && !isUntimedPractice && session.completedAt !== null);
           if (isAnswered) answered += 1;
           if (isCorrect) correct += 1;
+          if (countsInGraded) gradedCount += 1;
+          if (sq.question.type === "QROC" && !isGraded) ungradedQrocCount += 1;
+
           const unit = sq.question.unit;
           const key = unit.id;
           const entry = byUnit.get(key) ?? {
@@ -1114,28 +1127,44 @@ async function listSessions(req: Request, res: Response, next: NextFunction) {
             facultyName: unit.module.year.faculty.name,
             total: 0,
             answered: 0,
+            gradedCount: 0,
             correct: 0,
           };
           entry.total += 1;
           if (isAnswered) entry.answered += 1;
+          if (countsInGraded) entry.gradedCount += 1;
           if (isCorrect) entry.correct += 1;
           byUnit.set(key, entry);
         }
         const hideCorrectness = session.mode === "exam" && session.completedAt === null;
+        const computedScore =
+          hideCorrectness
+            ? null
+            : session.score !== null
+              ? serializeScore(session.score)
+              : gradedCount > 0
+                ? Math.round((correct / gradedCount) * 10000) / 100
+                : null;
         return {
           id: session.id,
           name: session.name,
           mode: session.mode,
           startedAt: session.startedAt,
           completedAt: session.completedAt,
-          score: hideCorrectness ? null : serializeScore(session.score),
+          score: computedScore,
+          totalQuestions: session.sessionQuestions.length,
+          gradedCount: hideCorrectness ? null : gradedCount,
+          ungradedQrocCount,
           stats: {
             total: session.sessionQuestions.length,
             answered,
+            gradedCount: hideCorrectness ? null : gradedCount,
+            ungradedQrocCount,
             correct: hideCorrectness ? null : correct,
           },
           units: [...byUnit.values()].map((u) => ({
             ...u,
+            gradedCount: hideCorrectness ? null : u.gradedCount,
             correct: hideCorrectness ? null : u.correct,
           })),
         };
@@ -1175,10 +1204,10 @@ router.get(
 );
 
 // POST /api/sessions/:id/answers — submit answer(s) for a question in-session.
-const submitAnswerSchema = z.object({
+export const submitAnswerSchema = z.object({
   questionId: z.string().uuid(),
   selectedOptionIds: z.array(z.string().uuid()).optional(),
-  freeTextAnswer: z.string().optional(),
+  freeTextAnswer: z.string().trim().max(4000).optional(),
 });
 
 // BR-4: build a receipt from an allowlist. Even an unrestricted exam
@@ -1188,6 +1217,7 @@ export function formatSessionAttempt(
   attempt: Attempt,
   question: ScopedQuestion & {
     explanationRichtext: Prisma.JsonValue;
+    modelAnswer?: string | null;
     options: { id: string; isCorrect: boolean }[];
   },
   access: QuestionAccess | null
@@ -1201,12 +1231,18 @@ export function formatSessionAttempt(
   };
   if (mode !== "practice") return receipt;
   if (!access || !hasSessionQuestionAccess(access, question)) {
-    return { ...receipt, explanation: null, explanationLocked: true };
+    return {
+      ...receipt,
+      explanation: null,
+      ...(question.modelAnswer !== undefined ? { modelAnswer: null } : {}),
+      explanationLocked: true,
+    };
   }
   return {
     ...receipt,
     isCorrect: attempt.isCorrect,
     explanation: question.explanationRichtext,
+    ...(question.modelAnswer !== undefined ? { modelAnswer: question.modelAnswer } : {}),
     explanationLocked: false,
     correctOptionIds: question.options.filter((option) => option.isCorrect).map((option) => option.id),
   };
@@ -1258,6 +1294,7 @@ async function submitAnswer(req: Request, res: Response, next: NextFunction) {
               type: true,
               ...sessionScopeSelect,
               explanationRichtext: true,
+              modelAnswer: true,
               options: { select: { id: true, isCorrect: true } },
             },
           },
@@ -1288,6 +1325,161 @@ async function submitAnswer(req: Request, res: Response, next: NextFunction) {
 }
 
 router.post("/:id/answers", validateParams(uuidParam("id")), validateBody(submitAnswerSchema), submitAnswer);
+
+// POST /api/sessions/:id/answers/self-grade — student self-grades a QROC attempt
+// ("J'avais juste" = true, "À revoir" = false). Allowed in practice mode after
+// submitting freeTextAnswer AND post-completion on the Results page. Updates
+// Attempt.isCorrect, triggers SM-2 review queue update, and recalculates
+// completed session score cleanly.
+export const selfGradeSchema = z.object({
+  questionId: z.string().uuid(),
+  isCorrect: z.boolean(),
+});
+
+export async function selfGradeQroc(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params;
+    const userId = req.auth!.userId;
+    const { questionId, isCorrect } = req.body as z.infer<typeof selfGradeSchema>;
+
+    const session = await requireOwnedSession(id, userId);
+
+    // BR-4: never reveal or grade mid-exam before completion.
+    if (session.mode === "exam" && session.completedAt === null) {
+      throw new ApiError(
+        403,
+        "EXAM_RESULTS_WITHHELD",
+        "Self-grading unlocks when the exam is finished and results are revealed."
+      );
+    }
+
+    const sq = await prisma.sessionQuestion.findFirst({
+      where: { sessionId: id, questionId },
+      select: {
+        id: true,
+        question: { select: { id: true, type: true } },
+      },
+    });
+    if (!sq) {
+      throw new ApiError(404, "SESSION_QUESTION_NOT_FOUND", "This question is not part of this session.");
+    }
+    if (sq.question.type !== "QROC") {
+      throw new ApiError(400, "NOT_A_QROC_QUESTION", "Self-grading is only supported for QROC questions.");
+    }
+
+    const latestAttempt = await prisma.attempt.findFirst({
+      where: { sessionQuestionId: sq.id },
+      orderBy: [{ answeredAt: "desc" }, { id: "desc" }],
+      select: { id: true, sessionQuestionId: true, freeTextAnswer: true, answeredAt: true },
+    });
+    if (!latestAttempt) {
+      throw new ApiError(404, "ATTEMPT_NOT_FOUND", "Submit an answer for this QROC before self-grading.");
+    }
+
+    const now = new Date();
+    const updatedAttempt = await prisma.attempt.update({
+      where: { id: latestAttempt.id },
+      data: { isCorrect },
+      select: { id: true, sessionQuestionId: true, freeTextAnswer: true, isCorrect: true, answeredAt: true },
+    });
+
+    // Trigger SM-2 spaced-repetition hook:
+    // - "À revoir" (false) enters / resets the review queue (quality 1).
+    // - "J'avais juste" (true) advances an existing review queue item (quality 4).
+    try {
+      const existingReview = await prisma.reviewQueueItem.findUnique({
+        where: { userId_questionId: { userId, questionId } },
+        select: { id: true, easeFactor: true, lastReviewedAt: true },
+      });
+      if (!isCorrect) {
+        const settings = await prisma.reviewSettings.findUnique({
+          where: { userId },
+          select: { isEnabled: true },
+        });
+        if (existingReview || autoReviewEnabled(settings)) {
+          const schedule = computeNextReviewSchedule({
+            easeFactor: existingReview ? Number(existingReview.easeFactor) : 2.5,
+            lastReviewedAt: existingReview?.lastReviewedAt ?? null,
+            quality: 1,
+            now,
+          });
+          await prisma.reviewQueueItem.upsert({
+            where: { userId_questionId: { userId, questionId } },
+            create: {
+              userId,
+              questionId,
+              easeFactor: schedule.easeFactor,
+              lastReviewedAt: schedule.lastReviewedAt,
+              dueAt: now,
+            },
+            update: {
+              easeFactor: schedule.easeFactor,
+              lastReviewedAt: schedule.lastReviewedAt,
+              dueAt: schedule.dueAt,
+            },
+          });
+        }
+      } else if (existingReview) {
+        const schedule = computeNextReviewSchedule({
+          easeFactor: Number(existingReview.easeFactor),
+          lastReviewedAt: existingReview.lastReviewedAt,
+          quality: 4,
+          now,
+        });
+        await prisma.reviewQueueItem.update({
+          where: { id: existingReview.id },
+          data: {
+            easeFactor: schedule.easeFactor,
+            lastReviewedAt: schedule.lastReviewedAt,
+            dueAt: schedule.dueAt,
+          },
+        });
+      }
+    } catch (err) {
+      console.error(`[sessions:self-grade] SM-2 review hook failed for question ${questionId}`, err);
+    }
+
+    // Recompute session graded counts (and persist updated score if session is completed).
+    const allSq = await prisma.sessionQuestion.findMany({
+      where: { sessionId: id },
+      select: {
+        question: { select: { id: true, type: true } },
+        attempts: {
+          orderBy: [{ answeredAt: "desc" }, { id: "desc" }],
+          take: 1,
+          select: { isCorrect: true },
+        },
+      },
+    });
+    const isUntimedPractice =
+      session.mode === "practice" && !(session.timeLimitSeconds !== null && session.timeLimitSeconds > 0);
+    const summary = computeSessionGradingSummary(allSq, { mode: isUntimedPractice ? "practice" : "exam" });
+
+    if (session.completedAt !== null) {
+      await prisma.studySession.update({
+        where: { id },
+        data: { score: summary.score },
+      });
+    }
+
+    res.status(200).json({
+      attempt: updatedAttempt,
+      sessionScore: summary.score,
+      gradedCount: summary.gradedCount,
+      correctCount: summary.correctCount,
+      ungradedQrocCount: summary.ungradedQrocCount,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.post(
+  "/:id/answers/self-grade",
+  validateParams(uuidParam("id")),
+  validateBody(selfGradeSchema),
+  selfGradeQroc
+);
 
 // POST /api/sessions/:id/hints — contextual hint for a question in an active practice
 // session (FR-29, credit-governed per BR-6).
@@ -1477,15 +1669,17 @@ export async function completeSessionInTransaction(
     question: { id: row.question_id, type: row.question_type },
     attempts: row.has_attempt ? [{ isCorrect: row.is_correct }] : [],
   }));
-  const gradable = sessionQuestions.filter((sq) => isAutoGradableType(sq.question.type));
   const isUntimedPractice =
     locked.mode === "practice" && !(locked.timeLimitSeconds !== null && locked.timeLimitSeconds > 0);
+  const summary = computeSessionGradingSummary(sessionQuestions, {
+    mode: isUntimedPractice ? "practice" : "exam",
+  });
   const completedAt = new Date();
   const completed = await tx.studySession.update({
     where: { id, userId, completedAt: null },
     data: {
       completedAt,
-      score: computeSessionScore(sessionQuestions, { mode: isUntimedPractice ? "practice" : "exam" }),
+      score: summary.score,
     },
     select: { completedAt: true, score: true },
   });
@@ -1496,7 +1690,7 @@ export async function completeSessionInTransaction(
       userId,
       sessionId: id,
       streakDays: streak.currentStreakDays,
-      correctCount: gradable.filter((sq) => sq.attempts[0]?.isCorrect === true).length,
+      correctCount: summary.correctCount,
     });
   } catch (err) {
     console.error(`[sessions:submit] points-award failed for session ${id}`, err);
@@ -1513,10 +1707,12 @@ export async function completeSessionInTransaction(
     console.error(`[sessions:submit] badge-award check failed for session ${id}`, err);
   }
 
-  // Only explicitly missed interactive questions enter review. Unanswered
-  // questions lower the score but are not attempts. Preserve existing due dates.
+  // Only explicitly missed interactive questions (including self-graded QROCs)
+  // enter review. Unanswered questions lower the score but are not attempts.
   const wrongQuestionIds = [...new Set(
-    gradable.filter((sq) => sq.attempts[0]?.isCorrect === false).map((sq) => sq.question.id)
+    sessionQuestions
+      .filter((sq) => (isAutoGradableType(sq.question.type) || sq.question.type === "QROC") && sq.attempts[0]?.isCorrect === false)
+      .map((sq) => sq.question.id)
   )];
   if (wrongQuestionIds.length > 0) {
     const settings = await tx.reviewSettings.findUnique({
@@ -1611,6 +1807,7 @@ type SessionResultRow = {
   faculty_slug: string;
   body_richtext: Prisma.JsonValue;
   explanation_richtext: Prisma.JsonValue;
+  model_answer?: string | null;
   has_attempt: boolean;
   selected_option_ids: Prisma.JsonValue;
   free_text_answer: string | null;
@@ -1651,6 +1848,7 @@ export function formatSessionResult(
       source: row.question_source,
       difficulty: row.question_difficulty,
       bodyRichtext: allowed ? row.body_richtext : null,
+      modelAnswer: allowed ? (row.model_answer ?? null) : null,
     },
     studentAnswer: row.has_attempt
       ? { selectedOptionIds: row.selected_option_ids, freeTextAnswer: row.free_text_answer }
@@ -1659,6 +1857,7 @@ export function formatSessionResult(
     options: allowed ? reorderOptions(options, row.option_order) : [],
     clinicalCaseParts: allowed ? parts : [],
     explanation: allowed ? row.explanation_richtext : null,
+    modelAnswer: allowed ? (row.model_answer ?? null) : null,
     explanationLocked: !allowed,
   };
 }
@@ -1695,6 +1894,7 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
         f.slug AS faculty_slug,
         q.body_richtext,
         q.explanation_richtext,
+        q.model_answer,
         (la.id IS NOT NULL) AS has_attempt,
         la.selected_option_ids,
         la.free_text_answer,

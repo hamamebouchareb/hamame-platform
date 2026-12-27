@@ -60,6 +60,7 @@ export const draftQuestionSchema = z
     publishNow: z.boolean().optional(),
     bodyRichtext: jsonObject,
     explanationRichtext: jsonObject,
+    modelAnswer: z.string().trim().max(4000).nullable().optional(),
     options: z
       .array(
         z.object({
@@ -233,6 +234,7 @@ export function createAuthoringHandlers(db: PrismaClient = prisma) {
         publishNow,
         bodyRichtext,
         explanationRichtext,
+        modelAnswer,
         options,
         clinicalCaseParts,
         universityId,
@@ -277,6 +279,7 @@ export function createAuthoringHandlers(db: PrismaClient = prisma) {
           universityId: universityId ?? null,
           bodyRichtext: bodyRichtext as Prisma.InputJsonValue,
           explanationRichtext: explanationRichtext as Prisma.InputJsonValue,
+          modelAnswer: modelAnswer?.trim() ? modelAnswer.trim() : null,
           authoredBy: userId,
           ...(publishNow
             ? {
@@ -435,6 +438,7 @@ export function createAuthoringHandlers(db: PrismaClient = prisma) {
         period,
         bodyRichtext,
         explanationRichtext,
+        modelAnswer,
         options,
         clinicalCaseParts,
         universityId,
@@ -474,6 +478,7 @@ export function createAuthoringHandlers(db: PrismaClient = prisma) {
           universityId: universityId ?? null,
           bodyRichtext: bodyRichtext as Prisma.InputJsonValue,
           explanationRichtext: explanationRichtext as Prisma.InputJsonValue,
+          modelAnswer: modelAnswer?.trim() ? modelAnswer.trim() : null,
           options: normalizedOptions,
           clinicalCaseParts:
             clinicalCaseParts && clinicalCaseParts.length > 0
@@ -543,6 +548,7 @@ export function createAuthoringHandlers(db: PrismaClient = prisma) {
             universityId: question.universityId,
             bodyRichtext: question.bodyRichtext,
             explanationRichtext: question.explanationRichtext,
+            modelAnswer: question.modelAnswer,
             reviewComment: question.reviewComment,
             options: question.options,
             hierarchy: {

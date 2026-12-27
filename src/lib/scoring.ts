@@ -42,16 +42,52 @@ export interface ComputeSessionScoreOptions {
   mode?: "practice" | "exam";
 }
 
+export interface SessionGradingSummary {
+  score: number | null;
+  correctCount: number;
+  gradedCount: number;
+  ungradedQrocCount: number;
+}
+
+/**
+ * Unified session grading summary:
+ * - Auto-gradable questions (QCM / QCS): in practice mode, only answered ones
+ *   enter the denominator; in exam mode, all of them enter the denominator.
+ * - QROC questions: self-graded QROCs (`isCorrect === true | false`) count 1 pt
+ *   when true and 0 when false. Ungraded QROCs (`isCorrect === null`) are
+ *   excluded from the graded denominator until the student self-grades them.
+ */
+export function computeSessionGradingSummary(
+  questions: ScorableQuestion[],
+  options?: ComputeSessionScoreOptions
+): SessionGradingSummary {
+  let gradedCount = 0;
+  let correctCount = 0;
+  let ungradedQrocCount = 0;
+
+  for (const sq of questions) {
+    const latest = sq.attempts[0] ?? null;
+    if (isAutoGradableType(sq.question.type)) {
+      if (options?.mode === "practice" && !latest) continue;
+      gradedCount += 1;
+      if (latest?.isCorrect === true) correctCount += 1;
+    } else if (sq.question.type === "QROC") {
+      if (latest && (latest.isCorrect === true || latest.isCorrect === false)) {
+        gradedCount += 1;
+        if (latest.isCorrect === true) correctCount += 1;
+      } else {
+        ungradedQrocCount += 1;
+      }
+    }
+  }
+
+  const score = gradedCount > 0 ? (correctCount / gradedCount) * 100 : null;
+  return { score, correctCount, gradedCount, ungradedQrocCount };
+}
+
 export function computeSessionScore(
   questions: ScorableQuestion[],
   options?: ComputeSessionScoreOptions
 ): number | null {
-  const gradableQuestions = questions.filter((sq) => isAutoGradableType(sq.question.type));
-  const denominator =
-    options?.mode === "practice"
-      ? gradableQuestions.filter((sq) => sq.attempts.length > 0)
-      : gradableQuestions;
-  const correctCount = denominator.filter((sq) => sq.attempts[0]?.isCorrect === true).length;
-  const score = denominator.length > 0 ? (correctCount / denominator.length) * 100 : null;
-  return score;
+  return computeSessionGradingSummary(questions, options).score;
 }

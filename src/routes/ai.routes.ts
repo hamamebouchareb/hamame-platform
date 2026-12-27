@@ -23,6 +23,12 @@ import {
   loadExplainQuestion,
   type ExplainAnswerStudentContext,
 } from "../lib/ai/explain-answer";
+import {
+  GradeQrocError,
+  generateQrocGrade,
+  loadGradeQrocQuestion,
+  resolveQrocReferenceAnswer,
+} from "../lib/ai/grade-qroc";
 import { generateStudyChatReply, studyChatRequestSchema, type StudyChatContext } from "../lib/ai/study-chat";
 import { ApiError } from "../lib/errors";
 import { validateBody } from "../middleware/validate";
@@ -35,12 +41,12 @@ import { resolveViewerUniversityId } from "../lib/university-scope";
 // Logs a concise, key-redacted summary (no secrets, no PII) and attaches safe tags/context
 // to Sentry so 502 AI_GENERATION_FAILED alerts surface the underlying ai_failure_reason.
 function recordAiFailureDiagnostic(
-  feature: "explain_answer" | "study_chat",
+  feature: "explain_answer" | "study_chat" | "grade_qroc",
   err: unknown,
   meta: { questionId?: string; unitId?: string | null }
 ): void {
   const reason =
-    err instanceof ExplainAnswerError
+    err instanceof ExplainAnswerError || err instanceof GradeQrocError
       ? err.reason
       : err instanceof GeminiError
         ? err.kind
@@ -455,5 +461,159 @@ async function explainAnswer(req: Request, res: Response, next: NextFunction) {
 }
 
 router.post("/explain-answer", requireVerifiedEmail, limitAiCalls, validateBody(explainAnswerBodySchema), requireQcmAccess, limitQcmBurst, explainAnswer);
+
+// POST /api/ai/grade-qroc — optional AI correction for a QROC question grounded
+// strictly in the DB reference answer (modelAnswer || explanationRichtext).
+// Never auto-overwrites Attempt.isCorrect; the student keeps final self-grade control.
+export const gradeQrocBodySchema = z.object({
+  sessionId: z.string().uuid(),
+  questionId: z.string().uuid(),
+});
+
+export async function gradeQroc(req: Request, res: Response, next: NextFunction) {
+  try {
+    const userId = req.auth!.userId;
+    const { sessionId, questionId } = req.body as z.infer<typeof gradeQrocBodySchema>;
+
+    const viewerUniversityId = await resolveViewerUniversityId(prisma, userId);
+    const question = await loadGradeQrocQuestion(prisma, questionId, viewerUniversityId);
+    if (!question) {
+      throw new ApiError(404, "QUESTION_NOT_FOUND", "No accessible question exists with this id.");
+    }
+    if (question.type !== "QROC") {
+      throw new ApiError(400, "NOT_A_QROC_QUESTION", "AI QROC grading is only available for QROC questions.");
+    }
+
+    const sessionQuestion = await prisma.sessionQuestion.findFirst({
+      where: { sessionId, questionId },
+      select: { id: true, session: { select: { userId: true, mode: true, completedAt: true } } },
+    });
+    if (!sessionQuestion || sessionQuestion.session.userId !== userId) {
+      throw new ApiError(
+        403,
+        "QUESTION_NOT_ANSWERED",
+        "AI correction is available after answering the question in your own session."
+      );
+    }
+    if (sessionQuestion.session.mode === "exam" && sessionQuestion.session.completedAt === null) {
+      throw new ApiError(
+        403,
+        "EXAM_RESULTS_WITHHELD",
+        "Exam corrections unlock when the exam is finished and results are revealed."
+      );
+    }
+
+    const latestAttempt = await prisma.attempt.findFirst({
+      where: { sessionQuestionId: sessionQuestion.id },
+      orderBy: [{ answeredAt: "desc" }, { id: "desc" }],
+      select: { id: true, freeTextAnswer: true },
+    });
+    if (!latestAttempt) {
+      throw new ApiError(
+        403,
+        "QUESTION_NOT_ANSWERED",
+        "AI correction is available after answering the question in your own session."
+      );
+    }
+
+    await requireStudyQuestion(prisma, userId, questionId);
+
+    const referenceAnswer = resolveQrocReferenceAnswer(question);
+    const studentAnswer = (latestAttempt.freeTextAnswer ?? "").trim();
+
+    if (!referenceAnswer) {
+      throw new ApiError(
+        422,
+        "QROC_NO_REFERENCE_ANSWER",
+        "Aucune réponse de référence n'est disponible pour cette QROC. Aucun crédit n'a été utilisé."
+      );
+    }
+    if (!studentAnswer) {
+      throw new ApiError(
+        422,
+        "QROC_EMPTY_ANSWER",
+        "Votre réponse est vide : écrivez une réponse avant de demander la correction IA. Aucun crédit n'a été utilisé."
+      );
+    }
+
+    if (!isAnyAiProviderConfigured()) {
+      throw new ApiError(
+        503,
+        "AI_NOT_CONFIGURED",
+        "AI features are not configured on this server. No credit was used."
+      );
+    }
+
+    const allowances = await resolveAiCreditAllowances(prisma, userId);
+    await ensureAiCreditBalance(prisma, userId, allowances);
+
+    const reservation = await reserveAiCredit(prisma, userId);
+    if (!reservation.reserved) {
+      throw new ApiError(
+        429,
+        "AI_CREDITS_EXHAUSTED",
+        `No AI credits remaining today (${reservation.dailyAllowance} per day on your plan). Your balance resets at ${reservation.resetAt.toISOString()}.`,
+        formatCreditsExhaustedDetails(reservation)
+      );
+    }
+
+    let generation: Awaited<ReturnType<typeof generateQrocGrade>>;
+    try {
+      generation = await generateQrocGrade(question, referenceAnswer, studentAnswer);
+    } catch (err) {
+      await refundAiCredit(prisma, userId, reservation);
+      recordAiFailureDiagnostic("grade_qroc", err, { questionId });
+      if (err instanceof GradeQrocError) {
+        if (err.reason === "QUOTA_EXHAUSTED") {
+          throw new ApiError(
+            503,
+            "AI_QUOTA_EXHAUSTED",
+            "The AI provider's free quota is temporarily exhausted. No credit was used — please try again later."
+          );
+        }
+        if (err.reason === "NOT_CONFIGURED") {
+          throw new ApiError(
+            503,
+            "AI_NOT_CONFIGURED",
+            "AI features are not configured on this server. No credit was used."
+          );
+        }
+      }
+      throw new ApiError(502, "AI_GENERATION_FAILED", "QROC AI correction failed. No credit was used.");
+    }
+
+    try {
+      await prisma.aiInteraction.create({
+        data: {
+          userId,
+          feature: "grade_qroc",
+          contextRefType: "question",
+          contextRefId: questionId,
+          inputSummary: `session=${sessionId} verdict=${generation.grade.verdict} score=${generation.grade.scorePercent} model=${generation.model}`,
+          outputSummary: generation.grade.feedback.slice(0, 2000),
+        },
+      });
+    } catch (err) {
+      console.error(`[ai:grade-qroc] ai_interactions log failed for user ${userId}`, err);
+    }
+
+    res.status(200).json({
+      ...generation.grade,
+      ...serializeReservationCredits(reservation),
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.post(
+  "/grade-qroc",
+  requireVerifiedEmail,
+  limitAiCalls,
+  validateBody(gradeQrocBodySchema),
+  requireQcmAccess,
+  limitQcmBurst,
+  gradeQroc
+);
 
 export default router;

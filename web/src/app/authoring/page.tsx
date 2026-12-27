@@ -91,6 +91,7 @@ interface AuthoringQuestionDetail {
   universityId: string | null;
   bodyRichtext: unknown;
   explanationRichtext: unknown;
+  modelAnswer?: string | null;
   reviewComment: string | null;
   options: Array<{ id: string; bodyText: string; isCorrect: boolean; orderIndex: number }>;
   hierarchy: AuthoringHierarchy;
@@ -423,6 +424,7 @@ function QuestionStudio({
   const [period, setPeriod] = useState("");
   const [body, setBody] = useState("");
   const [explanation, setExplanation] = useState("");
+  const [modelAnswer, setModelAnswer] = useState("");
   const [options, setOptions] = useState<OptionRow[]>(() => defaultOptionRows());
   const [showMobilePreview, setShowMobilePreview] = useState(false);
   const [busyAction, setBusyAction] = useState<"draft" | "submit" | "publish" | null>(null);
@@ -451,6 +453,7 @@ function QuestionStudio({
       setPeriod(editingQuestion.period ?? "");
       setBody(extractPlainText(editingQuestion.bodyRichtext));
       setExplanation(extractPlainText(editingQuestion.explanationRichtext));
+      setModelAnswer(editingQuestion.modelAnswer ?? "");
       setOptions(
         editingQuestion.options.length >= MIN_OPTIONS
           ? editingQuestion.options.map((o) => ({ bodyText: o.bodyText, isCorrect: o.isCorrect }))
@@ -504,6 +507,7 @@ function QuestionStudio({
     }
     setBody("");
     setExplanation("");
+    setModelAnswer("");
     setOptions(defaultOptionRows());
     setFormError(null);
   }
@@ -548,6 +552,7 @@ function QuestionStudio({
       period: period.trim() || null,
       bodyRichtext: { text: body.trim() },
       explanationRichtext: { text: explanation.trim() },
+      modelAnswer: type === "QROC" ? (modelAnswer.trim() || null) : null,
       ...(showOptions
         ? {
             options: options.map((row, idx) => ({
@@ -771,6 +776,29 @@ function QuestionStudio({
                   + {t("authoring.addOption")}
                 </Button>
               )}
+            </div>
+          )}
+
+          {/* Model Answer (QROC only) */}
+          {type === "QROC" && (
+            <div className="mt-5">
+              <div className="mb-1.5 flex items-center justify-between">
+                <label htmlFor="studio-question-model-answer" className="text-meta font-semibold text-text-primary">
+                  {t("authoring.modelAnswerLabel")}
+                </label>
+                <span className="text-caption tabular-nums text-text-tertiary">
+                  {modelAnswer.length} / 4000
+                </span>
+              </div>
+              <Textarea
+                id="studio-question-model-answer"
+                rows={4}
+                maxLength={4000}
+                className="text-[16px] sm:text-meta"
+                value={modelAnswer}
+                onChange={(e) => setModelAnswer(e.target.value)}
+                placeholder={t("authoring.modelAnswerPlaceholder")}
+              />
             </div>
           )}
 

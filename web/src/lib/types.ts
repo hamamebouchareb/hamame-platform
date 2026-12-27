@@ -395,10 +395,38 @@ export interface AnswerAttemptResponse {
   // Only present in practice mode (BR-4: exam mode gets no feedback until results).
   isCorrect?: boolean | null;
   explanation?: unknown;
+  modelAnswer?: string | null;
   explanationLocked?: boolean;
   // Correct option ids, practice mode only — revealing these pre-submission in
   // exam mode would leak the answer key.
   correctOptionIds?: string[];
+}
+
+export interface QrocAiGradeResponse {
+  verdict: "correct" | "partial" | "incorrect";
+  scorePercent: number;
+  matchedPoints: string[];
+  missingPoints: string[];
+  feedback: string;
+  creditsRemainingToday?: number;
+  dailyAllowance?: number;
+  purchasedCredits?: number;
+  isUnlimited?: boolean;
+  resetAt?: string;
+}
+
+export interface SelfGradeResponse {
+  attempt: {
+    id: string;
+    sessionQuestionId: string;
+    freeTextAnswer: string | null;
+    isCorrect: boolean;
+    answeredAt: string;
+  };
+  sessionScore: number | null;
+  gradedCount: number;
+  correctCount: number;
+  ungradedQrocCount: number;
 }
 
 /**
@@ -457,7 +485,16 @@ export interface SessionHistoryEntry {
   completedAt: string | null;
   timeLimitSeconds?: number | null;
   score: number | null;
-  stats: { total: number; answered: number; correct: number | null };
+  totalQuestions?: number;
+  gradedCount?: number | null;
+  ungradedQrocCount?: number;
+  stats: {
+    total: number;
+    answered: number;
+    gradedCount?: number | null;
+    ungradedQrocCount?: number;
+    correct: number | null;
+  };
   units: SessionHistoryUnit[];
 }
 
@@ -807,6 +844,7 @@ export interface SessionResultItem {
     source: string;
     difficulty: string | null;
     bodyRichtext: unknown;
+    modelAnswer?: string | null;
   };
   studentAnswer: { selectedOptionIds: string[] | null; freeTextAnswer: string | null } | null;
   isCorrect: boolean | null;
@@ -818,6 +856,7 @@ export interface SessionResultItem {
     expectedAnswerText: string | null;
   }[];
   explanation: unknown;
+  modelAnswer?: string | null;
   explanationLocked?: boolean;
 }
 
