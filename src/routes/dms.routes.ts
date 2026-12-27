@@ -166,32 +166,83 @@ async function listConversations(req: Request, res: Response, next: NextFunction
 router.get("/conversations", validateQuery(paginationQuery), listConversations);
 
 // GET /api/dms/conversations/:id/messages — thread messages ascending.
-// Pagination: `?after=<ISO datetime>` returns everything created strictly
-// after that cursor (the polling path); without `after`, the most recent
-// `limit` messages are returned ascending (the initial-load path). `after`
-// and `page` are mutually exclusive — `after` wins when both are sent.
-const messagesQuerySchema = z.object({
-  limit: z.coerce.number().int().min(1).max(200).optional().default(50),
-  after: z.string().datetime().optional(),
-});
+// Pagination:
+//   - `?after=<ISO datetime>` returns messages created strictly after that
+//     cursor (the incremental polling path).
+//   - `?before=<ISO datetime>` returns up to `limit` messages created strictly
+//     before that cursor (the load-older-messages path), ascending, with
+//     `hasMore` indicating whether even older messages exist.
+//   - Without `after` or `before`, returns the most recent `limit` messages
+//     ascending, with `hasMore`.
+// `after` and `before` are mutually exclusive.
+// Also returns `otherUserLastReadAt`: the latest `createdAt` among messages
+// sent by `me` that the other participant has read (`readAt != null`), so the
+// client can update ✓ -> ✓✓ read receipts during `?after=` polling without
+// re-fetching old messages.
+export const messagesQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(200).optional().default(50),
+    after: z.string().datetime().optional(),
+    before: z.string().datetime().optional(),
+  })
+  .refine((q) => !(q.after && q.before), {
+    message: "Cannot specify both 'after' and 'before'.",
+  });
 
-async function listMessages(req: Request, res: Response, next: NextFunction) {
+export async function listMessages(req: Request, res: Response, next: NextFunction) {
   try {
     const me = req.auth!.userId;
     const { id } = req.params;
-    const { limit, after } = req.query as unknown as z.infer<typeof messagesQuerySchema>;
+    const { limit, after, before } = req.query as unknown as z.infer<typeof messagesQuerySchema>;
 
     await getConversationForMe(me, id);
 
-    const messages = await prisma.directMessage.findMany({
-      where: { conversationId: id, ...(after ? { createdAt: { gt: new Date(after) } } : {}) },
-      orderBy: { createdAt: after ? "asc" : "desc" },
-      take: limit,
-      select: { id: true, senderId: true, body: true, readAt: true, createdAt: true },
-    });
-    if (!after) messages.reverse();
+    let messages: Array<{
+      id: string;
+      senderId: string;
+      body: string;
+      readAt: Date | null;
+      createdAt: Date;
+    }>;
+    let hasMore = false;
 
-    res.status(200).json({ messages });
+    if (after) {
+      messages = await prisma.directMessage.findMany({
+        where: { conversationId: id, createdAt: { gt: new Date(after) } },
+        orderBy: { createdAt: "asc" },
+        take: limit,
+        select: { id: true, senderId: true, body: true, readAt: true, createdAt: true },
+      });
+    } else {
+      const rows = await prisma.directMessage.findMany({
+        where: {
+          conversationId: id,
+          ...(before ? { createdAt: { lt: new Date(before) } } : {}),
+        },
+        orderBy: { createdAt: "desc" },
+        take: limit + 1,
+        select: { id: true, senderId: true, body: true, readAt: true, createdAt: true },
+      });
+      hasMore = rows.length > limit;
+      messages = hasMore ? rows.slice(0, limit) : rows;
+      messages.reverse();
+    }
+
+    // Sequential lightweight query (never Promise.all around Prisma) to surface
+    // live ✓ -> ✓✓ read receipts during incremental polling.
+    const latestRead = await prisma.directMessage.findFirst({
+      where: { conversationId: id, senderId: me, readAt: { not: null } },
+      orderBy: { createdAt: "desc" },
+      select: { createdAt: true },
+    });
+    const otherUserLastReadAt =
+      latestRead?.createdAt instanceof Date
+        ? latestRead.createdAt.toISOString()
+        : typeof latestRead?.createdAt === "string"
+          ? latestRead.createdAt
+          : null;
+
+    res.status(200).json({ messages, hasMore, otherUserLastReadAt });
   } catch (err) {
     next(err);
   }

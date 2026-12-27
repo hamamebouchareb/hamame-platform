@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { cx } from "@/lib/cx";
 import { useLanguage } from "@/context/LanguageContext";
 import { apiFetch, ApiError } from "@/lib/api";
@@ -19,14 +19,20 @@ const COUNTER_THRESHOLD = 1600;
 export function DmComposer({
   conversationId,
   className,
+  initialDraft,
+  onDraftChange,
+  leadingSlot,
   onSent,
 }: {
   conversationId: string;
   className?: string;
+  initialDraft?: string;
+  onDraftChange?: (draft: string) => void;
+  leadingSlot?: ReactNode;
   onSent?: (message: DirectMessageItem) => void;
 }) {
   const { t } = useLanguage();
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialDraft ?? "");
   const [sendError, setSendError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -50,6 +56,7 @@ export function DmComposer({
         { method: "POST", body: JSON.stringify({ body: trimmed }) }
       );
       setText("");
+      onDraftChange?.("");
       onSent?.(data.message);
     } catch (err) {
       setSendError(err instanceof ApiError ? err.message : t("dms.sendFailed"));
@@ -76,11 +83,16 @@ export function DmComposer({
           void send();
         }}
       >
+        {leadingSlot}
         <textarea
           ref={textareaRef}
           rows={1}
           value={text}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value;
+            setText(next);
+            onDraftChange?.(next);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
@@ -96,7 +108,7 @@ export function DmComposer({
           type="submit"
           disabled={!canSend}
           aria-label={t("dms.send")}
-          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-pill bg-accent-primary text-on-accent transition hover:brightness-110 disabled:opacity-40"
+          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-pill bg-accent-primary text-on-accent transition hover:brightness-110 disabled:opacity-40 motion-reduce:transition-none"
         >
           <Icon name="send" size={16} />
         </button>

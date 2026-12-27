@@ -12,7 +12,7 @@ export interface ConversationSummary {
   };
   lastMessage: { body: string; fromMe: boolean; createdAt: string } | null;
   unreadCount: number;
-  lastMessageAt: string;
+  lastMessageAt: string | null;
 }
 
 export interface DirectMessageItem {
@@ -21,6 +21,12 @@ export interface DirectMessageItem {
   body: string;
   readAt?: string | null;
   createdAt: string;
+}
+
+export interface DirectMessagesResponse {
+  messages: DirectMessageItem[];
+  hasMore?: boolean;
+  otherUserLastReadAt?: string | null;
 }
 
 /** One attachment staged in the composer (already converted to a data URL). */
