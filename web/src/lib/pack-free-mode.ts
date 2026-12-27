@@ -5,6 +5,7 @@ import type { PacksCatalogResponse, PackSummary } from "@/lib/types";
  * or `accessMode === "free"`). Never infers free status from a 0 price on a premium pack.
  */
 export function isPackSummaryFree(pack: PackSummary): boolean {
+  if (pack.isPartialFree) return false;
   return Boolean(pack.isFree || pack.access === "free" || pack.accessMode === "free");
 }
 

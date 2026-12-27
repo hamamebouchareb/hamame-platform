@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { NextFunction, Request, Response } from "express";
-import { createPackOrder, quotePack, shouldHideEmptyPack } from "./packs.routes";
+import { createPackOrder, getPackDetail, invalidatePacksCaches, listPacks, quotePack, shouldHideEmptyPack } from "./packs.routes";
+import { bulkUpsertAdminPackConfigs } from "./admin.routes";
 import { prisma } from "../lib/prisma";
 import { ApiError } from "../lib/errors";
 import { invalidatePricingSettingsCache } from "../lib/pack-pricing";
+import { invalidatePackConfigCache, SLUG_TO_SITTING_FACULTY } from "../lib/pack-scope";
 
 const USER_ID = "11111111-1111-4111-8111-111111111111";
 const FACULTY_ID = "22222222-2222-4222-8222-222222222222";
@@ -251,4 +253,368 @@ test("shouldHideEmptyPack hides 0-QCM unowned packs, keeps >=1-QCM packs, and ne
   assert.equal(shouldHideEmptyPack(1, false), false);
   assert.equal(shouldHideEmptyPack(1, true), false);
   assert.equal(shouldHideEmptyPack(4030, false), false);
+});
+
+test("partial-free Externat Year 1 (10/11 Free, Alger Premium 500/1200/2500 DA) syncs across admin bulk update, catalog, detail, quote, and orders", async () => {
+  invalidatePackConfigCache();
+  invalidatePacksCaches();
+  invalidatePricingSettingsCache();
+
+  const allFaculties = Object.entries(SLUG_TO_SITTING_FACULTY).map(([slug, shortName], idx) => ({
+    id: `22222222-2222-4222-8222-${String(idx + 1).padStart(12, "0")}`,
+    slug,
+    name: `Faculté de Médecine de ${shortName}`,
+  }));
+
+  type StoredPackConfig = {
+    configKey: string;
+    accessMode: string;
+    price1MonthDzd: number | null;
+    price3MonthsDzd: number | null;
+    price1YearDzd: number | null;
+  };
+  // Start with all 11 faculties Free for externat-y1 to prove admin bulk update invalidates caches immediately.
+  const store = new Map<string, StoredPackConfig>([
+    [
+      "externat-y1",
+      {
+        configKey: "externat-y1",
+        accessMode: "free",
+        price1MonthDzd: null,
+        price3MonthsDzd: null,
+        price1YearDzd: null,
+      },
+    ],
+  ]);
+
+  let createdOrderPayload: Record<string, unknown> | null = null;
+
+  const packOrderStub = {
+    count: async () => 0,
+    findFirst: async () => null,
+    create: async (args: { data: Record<string, unknown> }) => {
+      createdOrderPayload = args.data;
+      return {
+        id: "55555555-5555-4555-8555-555555555555",
+        status: "pending",
+        createdAt: new Date("2026-12-27T00:00:00Z"),
+        ...args.data,
+      };
+    },
+  };
+
+  const txStub = {
+    $executeRaw: async () => 0,
+    packOrder: packOrderStub,
+    packConfig: {
+      upsert: async (args: {
+        where: { configKey: string };
+        create: StoredPackConfig;
+        update: Partial<StoredPackConfig>;
+      }) => {
+        const existing = store.get(args.where.configKey);
+        const next: StoredPackConfig = existing
+          ? {
+              ...existing,
+              accessMode: args.update.accessMode ?? existing.accessMode,
+              price1MonthDzd:
+                args.update.price1MonthDzd !== undefined
+                  ? args.update.price1MonthDzd
+                  : existing.price1MonthDzd,
+              price3MonthsDzd:
+                args.update.price3MonthsDzd !== undefined
+                  ? args.update.price3MonthsDzd
+                  : existing.price3MonthsDzd,
+              price1YearDzd:
+                args.update.price1YearDzd !== undefined
+                  ? args.update.price1YearDzd
+                  : existing.price1YearDzd,
+            }
+          : {
+              configKey: args.create.configKey,
+              accessMode: args.create.accessMode,
+              price1MonthDzd: args.create.price1MonthDzd ?? null,
+              price3MonthsDzd: args.create.price3MonthsDzd ?? null,
+              price1YearDzd: args.create.price1YearDzd ?? null,
+            };
+        store.set(next.configKey, next);
+        return next;
+      },
+      updateMany: async (args: {
+        where: { configKey: { startsWith: string; notIn?: string[] } };
+        data: { accessMode: string };
+      }) => {
+        let count = 0;
+        const excluded = new Set(args.where.configKey.notIn ?? []);
+        for (const [key, row] of store.entries()) {
+          if (key.startsWith(args.where.configKey.startsWith) && !excluded.has(key)) {
+            row.accessMode = args.data.accessMode;
+            count += 1;
+          }
+        }
+        return { count };
+      },
+    },
+  };
+
+  await withPrismaStubs(
+    {
+      $transaction: (async (fn: (tx: typeof txStub) => Promise<unknown>) => fn(txStub)) as unknown as Record<
+        string,
+        unknown
+      >,
+      $queryRaw: (async (sqlObj: { strings?: readonly string[] }) => {
+        const sqlText = Array.isArray(sqlObj?.strings) ? sqlObj.strings.join(" ") : "";
+        if (sqlText.includes("externat_year")) {
+          return [
+            {
+              bucket: "externat_year",
+              k1: "Year 1",
+              k2: null,
+              k3: null,
+              total: 1200,
+              qcs: 800,
+              qcm: 400,
+              qroc: 0,
+              module_count: 6,
+              min_exam_year: 2018,
+              max_exam_year: 2025,
+              exam_year_count: 8,
+            },
+            ...allFaculties.map((f) => ({
+              bucket: "switcher_ext",
+              k1: SLUG_TO_SITTING_FACULTY[f.slug],
+              k2: null,
+              k3: null,
+              total: 1200,
+              qcs: 0,
+              qcm: 0,
+              qroc: 0,
+              module_count: 0,
+              min_exam_year: null,
+              max_exam_year: null,
+              exam_year_count: 0,
+            })),
+          ];
+        }
+        return [{ kind: "total", k1: null, k2: null, y: null, cnt: 1200 }];
+      }) as unknown as Record<string, unknown>,
+      faculty: {
+        findMany: async () => allFaculties,
+        findFirst: async (args: { where: { slug?: string } }) =>
+          allFaculties.find((f) => f.slug === args.where.slug) ?? null,
+      },
+      year: {
+        findMany: async () => [{ id: YEAR_ID, label: "Year 1" }],
+      },
+      packConfig: {
+        findMany: async () => Array.from(store.values()),
+      },
+      pricingSettings: {
+        findUnique: async () => null,
+      },
+      packOrder: packOrderStub,
+      user: {
+        findUnique: async () => ({ email: "student@example.com", fullName: "Test Student" }),
+        findMany: async () => [],
+      },
+    },
+    () =>
+      withEnv(
+        {
+          WALLET_RIP: "00799999001234567890",
+          SUPABASE_URL: undefined,
+          SUPABASE_SERVICE_ROLE_KEY: undefined,
+          R2_ACCOUNT_ID: undefined,
+          R2_ACCESS_KEY_ID: undefined,
+          R2_SECRET_ACCESS_KEY: undefined,
+          R2_RECEIPTS_BUCKET: undefined,
+        },
+        async () => {
+          // 0. Prime caches while all 11 faculties are Free.
+          {
+            const req = makeReq({
+              auth: undefined,
+              params: { packKey: "externat-y1" },
+              query: { tab: "annales", faculty: "fac-alger" },
+            });
+            const { res, getStatus, getBody } = makeRes();
+            const { next, getError } = makeNext();
+            await getPackDetail(req, res, next);
+            assert.equal(getError(), null);
+            assert.equal(getStatus(), 200);
+            const body = getBody() as { pack: { isFree: boolean; accessMode: string } };
+            assert.equal(body.pack.isFree, true);
+            assert.equal(body.pack.accessMode, "free");
+          }
+
+          // 1. Admin bulk update: externat-y1 Free (10/11 faculties) + Alger Premium (500/1200/2500 DA).
+          {
+            const req = makeReq({
+              auth: { userId: USER_ID, tokenVersion: 1, roles: ["super_admin"] },
+              body: {
+                items: [
+                  {
+                    configKey: "externat-y1",
+                    accessMode: "free",
+                    cascadeToChildren: true,
+                  },
+                  {
+                    configKey: "externat-y1:fac-alger",
+                    accessMode: "premium",
+                    price1MonthDzd: 500,
+                    price3MonthsDzd: 1200,
+                    price1YearDzd: 2500,
+                  },
+                ],
+              },
+            });
+            const { res, getStatus } = makeRes();
+            const { next, getError } = makeNext();
+            await bulkUpsertAdminPackConfigs(req, res, next);
+            assert.equal(getError(), null);
+            assert.equal(getStatus(), 200);
+          }
+
+          // 2. GET /api/packs?faculty=fac-alger -> immediately reflects Alger Premium 500/1200/2500 DA.
+          {
+            const req = makeReq({
+              auth: undefined,
+              query: { faculty: "fac-alger" },
+            });
+            const { res, getStatus, getBody } = makeRes();
+            const { next, getError } = makeNext();
+            await listPacks(req, res, next);
+            assert.equal(getError(), null);
+            assert.equal(getStatus(), 200);
+            const body = getBody() as {
+              packs: Array<{
+                packKey: string;
+                isFree: boolean;
+                isPartialFree: boolean;
+                accessMode: string;
+                pricing: {
+                  durations: Record<"1m" | "3m" | "1y", { originalDzd: number; finalDzd: number }>;
+                };
+              }>;
+            };
+            const y1 = body.packs.find((p) => p.packKey === "externat-y1");
+            assert.ok(y1, "Expected externat-y1 in catalog");
+            assert.equal(y1.isFree, false);
+            assert.equal(y1.isPartialFree, false);
+            assert.equal(y1.accessMode, "premium");
+            assert.equal(y1.pricing.durations["1m"].finalDzd, 500);
+            assert.equal(y1.pricing.durations["3m"].finalDzd, 1200);
+            assert.equal(y1.pricing.durations["1y"].finalDzd, 2500);
+          }
+
+          // 3. GET /api/packs/externat-y1?faculty=fac-alger -> isFree: false & pricing 500/1200/2500 DA.
+          {
+            const req = makeReq({
+              auth: undefined,
+              params: { packKey: "externat-y1" },
+              query: { tab: "annales", faculty: "fac-alger" },
+            });
+            const { res, getStatus, getBody } = makeRes();
+            const { next, getError } = makeNext();
+            await getPackDetail(req, res, next);
+            assert.equal(getError(), null);
+            assert.equal(getStatus(), 200);
+            const body = getBody() as {
+              pack: {
+                isFree: boolean;
+                isPartialFree: boolean;
+                accessMode: string;
+                pricing: {
+                  durations: Record<"1m" | "3m" | "1y", { originalDzd: number; finalDzd: number }>;
+                };
+              };
+            };
+            assert.equal(body.pack.isFree, false);
+            assert.equal(body.pack.isPartialFree, false);
+            assert.equal(body.pack.accessMode, "premium");
+            assert.equal(body.pack.pricing.durations["1m"].finalDzd, 500);
+            assert.equal(body.pack.pricing.durations["3m"].finalDzd, 1200);
+            assert.equal(body.pack.pricing.durations["1y"].finalDzd, 2500);
+          }
+
+          // 4. GET /api/packs/externat-y1 (no faculty) -> isFree: false & isPartialFree: true (10/11).
+          {
+            const req = makeReq({
+              auth: undefined,
+              params: { packKey: "externat-y1" },
+              query: { tab: "annales" },
+            });
+            const { res, getStatus, getBody } = makeRes();
+            const { next, getError } = makeNext();
+            await getPackDetail(req, res, next);
+            assert.equal(getError(), null);
+            assert.equal(getStatus(), 200);
+            const body = getBody() as {
+              pack: {
+                isFree: boolean;
+                isPartialFree: boolean;
+                accessMode: string;
+                freeFacultyCount: number;
+                totalFacultyCount: number;
+              };
+            };
+            assert.equal(body.pack.isFree, false);
+            assert.equal(body.pack.isPartialFree, true);
+            assert.equal(body.pack.accessMode, "premium");
+            assert.equal(body.pack.freeFacultyCount, 10);
+            assert.equal(body.pack.totalFacultyCount, 11);
+          }
+
+          // 5. POST /api/packs/externat-y1/quote with facultySlug="fac-alger" -> isFree: false & 500 DA.
+          {
+            const req = makeReq({
+              params: { packKey: "externat-y1" },
+              body: { duration: "1m", facultySlug: "fac-alger" },
+            });
+            const { res, getStatus, getBody } = makeRes();
+            const { next, getError } = makeNext();
+            await quotePack(req, res, next);
+            assert.equal(getError(), null);
+            assert.equal(getStatus(), 200);
+            const body = getBody() as { quote: { isFree: boolean; finalPriceDzd: number } };
+            assert.equal(body.quote.isFree, false);
+            assert.equal(body.quote.finalPriceDzd, 500);
+          }
+
+          // 6. POST /api/packs/externat-y1/quote with facultySlug="fac-setif" -> isFree: true & 0 DA.
+          {
+            const req = makeReq({
+              params: { packKey: "externat-y1" },
+              body: { duration: "1m", facultySlug: "fac-setif" },
+            });
+            const { res, getStatus, getBody } = makeRes();
+            const { next, getError } = makeNext();
+            await quotePack(req, res, next);
+            assert.equal(getError(), null);
+            assert.equal(getStatus(), 200);
+            const body = getBody() as { quote: { isFree: boolean; finalPriceDzd: number } };
+            assert.equal(body.quote.isFree, true);
+            assert.equal(body.quote.finalPriceDzd, 0);
+          }
+
+          // 7. POST /api/packs/externat-y1/orders with facultySlug="fac-alger" -> succeeds (201, 500 DA).
+          {
+            const req = makeReq({
+              params: { packKey: "externat-y1" },
+              body: { duration: "1m", facultySlug: "fac-alger", paymentMethod: "baridimob" },
+            });
+            const { res, getStatus, getBody } = makeRes();
+            const { next, getError } = makeNext();
+            await createPackOrder(req, res, next);
+            assert.equal(getError(), null);
+            assert.equal(getStatus(), 201);
+            const body = getBody() as { order: { finalPriceDzd: number; packSlug: string } };
+            assert.equal(body.order.finalPriceDzd, 500);
+            assert.equal(body.order.packSlug, "externat-y1");
+            assert.ok(createdOrderPayload, "Expected packOrder.create to be called");
+          }
+        }
+      )
+  );
 });

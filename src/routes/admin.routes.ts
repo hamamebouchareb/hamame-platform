@@ -2841,4 +2841,5 @@ router.get("/orders/:id/receipt", requireAdmin, validateParams(uuidParam("id")),
 router.post("/orders/:id/approve", requireAdmin, validateParams(uuidParam("id")), validateBody(orderDecisionBodySchema), approveAdminOrder);
 router.post("/orders/:id/reject", requireAdmin, validateParams(uuidParam("id")), validateBody(orderDecisionBodySchema), rejectAdminOrder);
 
+export { bulkUpsertAdminPackConfigs, upsertAdminPackConfig };
 export default router;

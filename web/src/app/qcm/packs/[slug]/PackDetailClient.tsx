@@ -266,6 +266,9 @@ export default function PackDetailClient({
   const packQuery = useMemo(() => {
     const params = new URLSearchParams();
     if (isResidanatPack) params.append("tab", resTab);
+    if (packKey.startsWith("externat-") && initialFacultySlug && sittingFaculties.length === 0) {
+      params.append("faculty", initialFacultySlug);
+    }
     for (const type of questionTypes) params.append("types", type);
     for (const fac of sittingFaculties) params.append("sittingFaculties", fac);
     if (
@@ -281,6 +284,8 @@ export default function PackDetailClient({
     params.append("_k", String(quotaKey));
     return params.toString();
   }, [
+    packKey,
+    initialFacultySlug,
     isResidanatPack,
     isFacultyResidanatPack,
     resTab,
@@ -338,7 +343,7 @@ export default function PackDetailClient({
   );
 
   const isPackFree = Boolean(
-    pack && (pack.access === "free" || pack.isFree || pack.accessMode === "free")
+    pack && !pack.isPartialFree && (pack.access === "free" || pack.isFree || pack.accessMode === "free")
   );
   const isPackLocked = Boolean(!isUnrestricted && !isPackFree && pack && pack.access === "locked");
   const lockedCollege = !isUnrestricted ? (pack?.lockedToSittingFaculty ?? null) : null;

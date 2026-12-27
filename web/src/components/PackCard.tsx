@@ -70,10 +70,9 @@ export function PackCard({
 
   const isPartialFree = Boolean(pack.isPartialFree);
   const isFree =
-    pack.access === "free" ||
-    pack.accessMode === "free" ||
-    pack.isFree;
-  const isFullFree = isFree && !isPartialFree;
+    !isPartialFree &&
+    (pack.access === "free" || pack.accessMode === "free" || pack.isFree);
+  const isFullFree = isFree;
   const isUnlocked = isFree || pack.access === "unlocked";
   const pct =
     pack.totalQuestions > 0
@@ -84,7 +83,7 @@ export function PackCard({
 
   const fmt = (n: number) => new Intl.NumberFormat(localeFor(lang)).format(n);
   const startingPriceDzd = pack.pricing?.startingPriceDzd ?? (pack.kind === "residanat" ? 700 : 500);
-  const isTotalDiscount = Boolean(pack.pricing?.isTotalDiscount || isFree);
+  const isTotalDiscount = Boolean(!isPartialFree && (pack.pricing?.isTotalDiscount || isFree));
 
   if (isEmpty) {
     return (

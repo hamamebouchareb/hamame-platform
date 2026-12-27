@@ -346,6 +346,42 @@ export function summarizeParentGroupModes(
   return { state, freeCount, premiumCount, hiddenCount, totalCount };
 }
 
+/**
+ * Single source of truth for deriving effective pack accessMode / isFree / isPartialFree
+ * from an optional parent group summary (when no specific faculty is selected) and a
+ * fallback per-pack / per-faculty accessMode from `resolvePackConfig`.
+ *
+ * A mixed parent group (some faculties free, some paid) is NEVER reported as globally free:
+ * `effectiveAccessMode` is `"premium"`, `isFree` is `false`, and `isPartialFree` is `true`
+ * whenever `freeCount > 0`.
+ */
+export function resolveEffectiveGroupAccess(
+  groupSummary: ParentGroupSummary | null,
+  fallbackMode: PackAccessMode
+): { effectiveAccessMode: PackAccessMode; isFree: boolean; isPartialFree: boolean } {
+  if (!groupSummary) {
+    return {
+      effectiveAccessMode: fallbackMode,
+      isFree: fallbackMode === "free",
+      isPartialFree: false,
+    };
+  }
+  if (groupSummary.state === "hidden") {
+    return { effectiveAccessMode: "hidden", isFree: false, isPartialFree: false };
+  }
+  if (groupSummary.state === "free") {
+    return { effectiveAccessMode: "free", isFree: true, isPartialFree: false };
+  }
+  if (groupSummary.state === "premium") {
+    return { effectiveAccessMode: "premium", isFree: false, isPartialFree: false };
+  }
+  return {
+    effectiveAccessMode: "premium",
+    isFree: false,
+    isPartialFree: groupSummary.freeCount > 0,
+  };
+}
+
 export function isPackKeyFree(
   configsMap: Map<string, PackConfigRow>,
   packKey: string,

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
-import { localeFor, type UiLanguage } from "@/lib/i18n";
+import { localeFor, type I18nKey, type UiLanguage } from "@/lib/i18n";
 import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { trackPurchase } from "@/lib/analytics";
@@ -44,6 +44,15 @@ interface MyOrdersResponse {
 type CheckoutStep = 1 | 2 | 3;
 type PaymentTab = "transfer" | "online" | "code";
 type TransferChannel = "baridimob" | "ccp";
+
+const EXTERNAT_TITLE_KEYS: Record<number, I18nKey> = {
+  1: "packs.externatYear1",
+  2: "packs.externatYear2",
+  3: "packs.externatYear3",
+  4: "packs.externatYear4",
+  5: "packs.externatYear5",
+  6: "packs.externatYear6",
+};
 
 const RECEIPT_MAX_BYTES = 10 * 1024 * 1024;
 const RECEIPT_TYPES = ["image/jpeg", "image/png", "image/webp"];
@@ -136,8 +145,21 @@ export default function PackCheckoutClient({
   const { lang, t } = useLanguage();
   const canFetch = isHydrated && !!user;
 
+  const [step, setStep] = useState<CheckoutStep>(1);
+  const [selectedFacultySlug, setSelectedFacultySlug] = useState<string>(initialFacultySlug ?? "");
+  const [duration, setDuration] = useState<PackDuration>("1m");
+
+  const detailFetchSlug =
+    packSlug.startsWith("residanat-") && selectedFacultySlug
+      ? `residanat-${selectedFacultySlug}`
+      : packSlug;
+  const detailFetchQuery =
+    selectedFacultySlug && !detailFetchSlug.startsWith("residanat-")
+      ? `?faculty=${encodeURIComponent(selectedFacultySlug)}`
+      : "";
+
   const packRes = useApiResource<PackDetailWithCheckoutResponse>(
-    canFetch ? `/packs/${encodeURIComponent(packSlug)}` : null
+    canFetch ? `/packs/${encodeURIComponent(detailFetchSlug)}${detailFetchQuery}` : null
   );
   const catalogRes = useApiResource<PacksCatalogResponse>(canFetch ? "/packs" : null);
   const entitlementsRes = useApiResource<Entitlements>(
@@ -146,10 +168,6 @@ export default function PackCheckoutClient({
   const myOrdersRes = useApiResource<MyOrdersResponse>(
     canFetch ? "/packs/orders/me" : null
   );
-
-  const [step, setStep] = useState<CheckoutStep>(1);
-  const [selectedFacultySlug, setSelectedFacultySlug] = useState<string>(initialFacultySlug ?? "");
-  const [duration, setDuration] = useState<PackDuration>("1m");
 
   // Promo / Referral state
   const [promoInput, setPromoInput] = useState("");
@@ -298,14 +316,17 @@ export default function PackCheckoutClient({
         ? t("checkout.selectFacultyHintAnnales")
         : t("checkout.selectFacultyHint");
 
-  const isPackCurrentlyFree = Boolean(
-    pack && (pack.isFree || pack.accessMode === "free" || pack.access === "free")
+  const isGloballyFreePack = Boolean(
+    pack &&
+      !pack.isPartialFree &&
+      !needsFacultySelection &&
+      (pack.isFree || pack.accessMode === "free" || pack.access === "free")
   );
 
   // Automatically re-fetch live server quote whenever faculty or duration changes so
   // per-faculty prices and Free-mode overrides update immediately.
   useEffect(() => {
-    if (!canFetch || !pack || isPackCurrentlyFree || step === 3) return;
+    if (!canFetch || !pack || isGloballyFreePack || step === 3) return;
     if (needsFacultySelection && !effectiveFacultySlug) return;
     let cancelled = false;
     const payload: Record<string, unknown> = { duration };
@@ -342,7 +363,7 @@ export default function PackCheckoutClient({
     canFetch,
     pack,
     effectivePackSlug,
-    isPackCurrentlyFree,
+    isGloballyFreePack,
     step,
     needsFacultySelection,
     effectiveFacultySlug,
@@ -605,13 +626,29 @@ export default function PackCheckoutClient({
     ? faculties.find((f) => f.slug === effectiveFacultySlug)?.shortName ?? null
     : null;
 
-  const packTitle = pack
-    ? pack.kind === "residanat"
-      ? t("packs.residanatFaculty", {
-          faculty: selectedFacultyShortName ?? pack.shortFacultyName ?? pack.facultyName ?? "",
-        })
-      : `${pack.yearLabel}${effectiveFacultySlug ? ` · ${selectedFacultyShortName ?? effectiveFacultySlug}` : ""}`
-    : packSlug;
+  const packTitle = !pack
+    ? packSlug
+    : pack.kind === "residanat"
+      ? selectedFacultyShortName || pack.shortFacultyName || pack.facultyName
+        ? t("packs.residanatFaculty", {
+            faculty: selectedFacultyShortName ?? pack.shortFacultyName ?? pack.facultyName ?? "",
+          })
+        : t("packs.residanatNational")
+      : pack.kind === "annales"
+        ? selectedFacultyShortName || pack.shortFacultyName || pack.facultyName
+          ? t("packs.annalesFaculty", {
+              faculty: selectedFacultyShortName ?? pack.shortFacultyName ?? pack.facultyName ?? "",
+            })
+          : t("packs.annalesNational")
+        : (() => {
+            const baseExternat =
+              pack.yearNumber && EXTERNAT_TITLE_KEYS[pack.yearNumber]
+                ? t(EXTERNAT_TITLE_KEYS[pack.yearNumber])
+                : pack.yearLabel;
+            return effectiveFacultySlug
+              ? `${baseExternat} · ${selectedFacultyShortName ?? effectiveFacultySlug}`
+              : baseExternat;
+          })();
 
   const detailHref =
     pack?.kind === "externat" && effectiveFacultySlug
@@ -671,7 +708,7 @@ export default function PackCheckoutClient({
     );
   }, [myOrdersRes.data?.orders, effectivePackSlug, packSlug, effectiveFacultySlug]);
 
-  if (isPackCurrentlyFree && step !== 3) {
+  if (isGloballyFreePack && step !== 3) {
     return (
       <PageShell
         user={user}
@@ -831,29 +868,8 @@ export default function PackCheckoutClient({
         <ErrorState message={packRes.error} onRetry={packRes.refetch} className="mt-section-gap" />
       ) : null}
 
-      {pack && (pack.accessMode === "free" || pack.isFree) && step !== 3 ? (
-        <Card className="mt-section-gap border-success/50 bg-success/10" data-checkout-free-pack>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-body text-text-tertiary line-through tabular-nums">
-              {fmtDzd(pricing?.startingPriceDzd ?? 500, lang)}
-            </span>
-            <span className="font-display text-h2 font-bold text-success">0 DA</span>
-            <span className="rounded-pill bg-success/20 px-2.5 py-0.5 text-caption font-semibold text-success">
-              {t("packs.freeOfferTag")}
-            </span>
-          </div>
-          <p className="mt-2 font-display text-body font-semibold text-text-primary">
-            {t("prem.packAlreadyFreeTitle")}
-          </p>
-          <p className="mt-1 text-meta text-text-secondary">{t("prem.packAlreadyFreeDesc")}</p>
-          <div className="mt-4">
-            <ButtonLink href={detailHref}>{t("packs.accessPack")} →</ButtonLink>
-          </div>
-        </Card>
-      ) : null}
-
       {/* STEP 1: DÉTAILS */}
-      {pack && !(pack.accessMode === "free" || pack.isFree) && step === 1 ? (
+      {pack && step === 1 ? (
         <div className="mt-section-gap flex flex-col gap-section-gap overflow-x-clip pb-24" data-checkout-step="1">
           {/* Pack Summary Card */}
           <Card className="flex flex-col gap-3">
