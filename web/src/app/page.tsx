@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
@@ -9,8 +9,12 @@ import { useTheme, type ThemeChoice } from "@/context/ThemeContext";
 import { apiFetch } from "@/lib/api";
 import { cx } from "@/lib/cx";
 import { localeFor, type I18nKey } from "@/lib/i18n";
-import { BrandLockup, ButtonLink, Card, FeatureCard, Footer, LanguageToggle } from "@/components";
-import type { AccentTone } from "@/components/FeatureCard";
+import { BrandLockup, ButtonLink, Card, Footer, LanguageToggle } from "@/components";
+import { HeroMiniSimulator } from "@/components/landing/HeroMiniSimulator";
+import { FacultyExplorer } from "@/components/landing/FacultyExplorer";
+import { BentoShowcase } from "@/components/landing/BentoShowcase";
+import { StudyPaceCalculator } from "@/components/landing/StudyPaceCalculator";
+import { StickyMobileCta } from "@/components/landing/StickyMobileCta";
 
 interface PublicStatsPack {
   id: string;
@@ -33,13 +37,13 @@ interface PublicStats {
 }
 
 const FALLBACK_STATS: PublicStats = {
-  totalQuestions: 113000,
-  externatQuestions: 86000,
-  residanatQuestions: 26000,
-  annalesQuestions: 26000,
+  totalQuestions: 222000,
+  externatQuestions: 195000,
+  residanatQuestions: 26700,
+  annalesQuestions: 26700,
   explainedPercent: 99,
   totalModules: 89,
-  totalFaculties: 10,
+  totalFaculties: 11,
   packs: [
     {
       id: "annales-national",
@@ -76,90 +80,14 @@ const FALLBACK_STATS: PublicStats = {
   ],
 };
 
-type MiniQcmTrack = "externat" | "residanat";
-
-interface MiniQcmQuestion {
-  track: MiniQcmTrack;
-  meta: string;
-  stem: string;
-  options: readonly { id: string; label: string; isCorrect: boolean }[];
-  explanation: string;
-}
-
-const MINI_QCM_SAMPLES: Record<MiniQcmTrack, MiniQcmQuestion> = {
-  externat: {
-    track: "externat",
-    meta: "Cardiologie · 4e année · QCS",
-    stem: "Un patient de 58 ans consulte pour une douleur thoracique rétrosternale constrictive irradiant vers le bras gauche depuis 45 minutes. L'ECG objective un sus-décalage persistant du segment ST en V1–V4. Quel est le diagnostic le plus probable ?",
-    options: [
-      { id: "A", label: "Péricardite aiguë virale", isCorrect: false },
-      { id: "B", label: "Syndrome coronarien aigu avec sus-décalage du ST (SCA ST+) antérieur", isCorrect: true },
-      { id: "C", label: "Embolie pulmonaire massive", isCorrect: false },
-      { id: "D", label: "Angor stable d'effort", isCorrect: false },
-    ],
-    explanation:
-      "Un sus-décalage persistant du ST localisé dans le territoire antérieur (V1–V4) associé à une douleur angineuse prolongée (> 20 min) définit un SCA ST+ antérieur, imposant une reperfusion urgente.",
-  },
-  residanat: {
-    track: "residanat",
-    meta: "Pneumologie · Résidanat National · QCS",
-    stem: "Devant une suspicion d'embolie pulmonaire à probabilité clinique intermédiaire chez un patient hémodynamiquement stable, quel est l'examen de première intention à demander ?",
-    options: [
-      { id: "A", label: "Angioscanner thoracique d'emblée", isCorrect: false },
-      { id: "B", label: "Dosage des D-dimères par méthode ELISA", isCorrect: true },
-      { id: "C", label: "Radiographie thoracique seule pour exclure le diagnostic", isCorrect: false },
-      { id: "D", label: "Échocardiographie transthoracique", isCorrect: false },
-    ],
-    explanation:
-      "En cas de probabilité clinique faible ou intermédiaire, le dosage des D-dimères (haute valeur prédictive négative) est l'examen de première intention : un résultat négatif exclut l'embolie pulmonaire.",
-  },
-};
-
-const ALGERIAN_FACULTIES: readonly string[] = [
-  "Alger",
-  "Oran",
-  "Constantine",
-  "Sétif",
-  "Annaba",
-  "Tlemcen",
-  "Blida",
-  "Batna",
-  "Sidi Bel Abbès",
-  "Tizi Ouzou",
-];
-
-/** Thin stroke icons, inline so the landing page adds no icon dependency. */
-function Icon({ path }: { path: string }) {
-  return (
-    <svg
-      aria-hidden
-      viewBox="0 0 24 24"
-      className="h-5 w-5"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d={path} />
-    </svg>
-  );
-}
-
-const THEME_CYCLE: Record<ThemeChoice, { next: ThemeChoice; glyph: string; labelKey: "theme.light" | "theme.dark" | "theme.system" }> = {
+const THEME_CYCLE: Record<
+  ThemeChoice,
+  { next: ThemeChoice; glyph: string; labelKey: "theme.light" | "theme.dark" | "theme.system" }
+> = {
   light: { next: "dark", glyph: "☀", labelKey: "theme.light" },
   dark: { next: "system", glyph: "☾", labelKey: "theme.dark" },
   system: { next: "light", glyph: "◐", labelKey: "theme.system" },
 };
-
-const FEATURES: { titleKey: I18nKey; bodyKey: I18nKey; tone: AccentTone; path: string }[] = [
-  { titleKey: "landing.f1Title", bodyKey: "landing.f1Body", tone: "qcm", path: "M9 11l3 3L22 4M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11" },
-  { titleKey: "landing.f2Title", bodyKey: "landing.f2Body", tone: "primary", path: "M12 3l1.9 4.5L18.5 9l-4.6 1.5L12 15l-1.9-4.5L5.5 9l4.6-1.5L12 3zm6 12l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9L18 15z" },
-  { titleKey: "landing.f3Title", bodyKey: "landing.f3Body", tone: "revision", path: "M21 12a9 9 0 01-9 9 9 9 0 01-8.5-6M3 12a9 9 0 019-9 9 9 0 018.5 6M3 5v5h5m13 9v-5h-5" },
-  { titleKey: "landing.f4Title", bodyKey: "landing.f4Body", tone: "library", path: "M12 8v4l3 2m6-2a9 9 0 11-18 0 9 9 0 0118 0z" },
-  { titleKey: "landing.f5Title", bodyKey: "landing.f5Body", tone: "suivi", path: "M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z" },
-  { titleKey: "landing.f6Title", bodyKey: "landing.f6Body", tone: "secondary", path: "M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2m8-10a4 4 0 100-8 4 4 0 000 8zm14 10v-2a4 4 0 00-3-3.87m-4-12a4 4 0 010 7.75" },
-];
 
 const STEPS: { titleKey: I18nKey; bodyKey: I18nKey }[] = [
   { titleKey: "landing.how1Title", bodyKey: "landing.how1Body" },
@@ -186,9 +114,7 @@ export default function Home() {
 
   const [stats, setStats] = useState<PublicStats>(FALLBACK_STATS);
   const [isLiveStats, setIsLiveStats] = useState(false);
-
-  const [miniTrack, setMiniTrack] = useState<MiniQcmTrack>("externat");
-  const [selectedOption, setSelectedOption] = useState<string | null>(null);
+  const heroCtaRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (isHydrated && user) router.replace("/dashboard");
@@ -203,17 +129,21 @@ export default function Home() {
         }
         setStats({
           totalQuestions: data.totalQuestions,
-          externatQuestions: data.externatQuestions > 0 ? data.externatQuestions : FALLBACK_STATS.externatQuestions,
-          residanatQuestions: data.residanatQuestions > 0 ? data.residanatQuestions : FALLBACK_STATS.residanatQuestions,
+          externatQuestions:
+            data.externatQuestions > 0 ? data.externatQuestions : FALLBACK_STATS.externatQuestions,
+          residanatQuestions:
+            data.residanatQuestions > 0 ? data.residanatQuestions : FALLBACK_STATS.residanatQuestions,
           annalesQuestions:
             typeof data.annalesQuestions === "number" && data.annalesQuestions > 0
               ? data.annalesQuestions
               : data.residanatQuestions > 0
                 ? data.residanatQuestions
                 : FALLBACK_STATS.annalesQuestions,
-          explainedPercent: data.explainedPercent > 0 ? data.explainedPercent : FALLBACK_STATS.explainedPercent,
+          explainedPercent:
+            data.explainedPercent > 0 ? data.explainedPercent : FALLBACK_STATS.explainedPercent,
           totalModules: data.totalModules > 0 ? data.totalModules : FALLBACK_STATS.totalModules,
-          totalFaculties: data.totalFaculties > 0 ? data.totalFaculties : FALLBACK_STATS.totalFaculties,
+          totalFaculties:
+            data.totalFaculties > 0 ? data.totalFaculties : FALLBACK_STATS.totalFaculties,
           packs: Array.isArray(data.packs) && data.packs.length > 0 ? data.packs : FALLBACK_STATS.packs,
         });
         setIsLiveStats(true);
@@ -243,18 +173,8 @@ export default function Home() {
 
   const previewPacks = stats.packs.slice(0, 4);
 
-  const activeQuestion = MINI_QCM_SAMPLES[miniTrack];
-  const chosenObj = selectedOption
-    ? activeQuestion.options.find((opt) => opt.id === selectedOption) ?? null
-    : null;
-
-  function handleTrackSwitch(nextTrack: MiniQcmTrack) {
-    setMiniTrack(nextTrack);
-    setSelectedOption(null);
-  }
-
   return (
-    <div className="flex min-h-dvh flex-col bg-background">
+    <div className="flex min-h-dvh flex-col overflow-x-clip bg-background pb-16 md:pb-0">
       <a
         href="#landing-main"
         className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-control focus:bg-surface-2 focus:px-4 focus:py-2 focus:text-body focus:text-text-primary"
@@ -298,7 +218,7 @@ export default function Home() {
       </header>
 
       <main id="landing-main" className="mx-auto w-full max-w-6xl flex-1 px-card-padding">
-        {/* Hero — 2-column on desktop, stacked on mobile, with subtle radial accent glow */}
+        {/* Hero — 2-column desktop, stacked mobile, subtle radial + clinical ECG accent */}
         <section className="relative py-8 md:py-14">
           <div
             aria-hidden
@@ -307,7 +227,29 @@ export default function Home() {
               background:
                 "radial-gradient(60% 55% at 22% 18%, color-mix(in srgb, var(--color-accent-primary) 16%, transparent), transparent 70%), radial-gradient(50% 50% at 82% 28%, color-mix(in srgb, var(--color-accent-secondary) 14%, transparent), transparent 70%)",
             }}
-          />
+          >
+            <svg
+              viewBox="0 0 1200 180"
+              preserveAspectRatio="none"
+              className="absolute inset-x-0 top-12 h-36 w-full opacity-[0.11]"
+            >
+              <defs>
+                <linearGradient id="hamame-ecg-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stopColor="var(--color-accent-primary)" />
+                  <stop offset="55%" stopColor="var(--color-accent-library)" />
+                  <stop offset="100%" stopColor="var(--color-accent-secondary)" />
+                </linearGradient>
+              </defs>
+              <path
+                d="M0 105 H190 L215 90 L235 105 H280 L295 124 L318 32 L340 152 L360 88 Q386 72 414 105 H620 L645 90 L665 105 H710 L725 124 L748 32 L770 152 L790 88 Q816 72 844 105 H1030 L1052 94 L1072 105 H1200"
+                fill="none"
+                stroke="url(#hamame-ecg-grad)"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </div>
 
           <div className="grid items-start gap-8 lg:grid-cols-12 lg:items-center">
             {/* Left column */}
@@ -322,7 +264,7 @@ export default function Home() {
                 {t("landing.heroLeadDynamic", { count: totalQuestionsDisplay })}
               </p>
 
-              <div className="mt-1 flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
+              <div ref={heroCtaRef} className="mt-1 flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
                 <ButtonLink href="/register" size="lg" width="full-mobile">
                   {t("landing.ctaPrimary")}
                 </ButtonLink>
@@ -336,133 +278,13 @@ export default function Home() {
               </p>
             </div>
 
-            {/* Right column — Interactive Mini-QCM Preview Card */}
+            {/* Right column — Interactive 3-Question Mini-Simulator + AskHamame AI Preview */}
             <div className="lg:col-span-5">
-              <Card className="relative overflow-hidden border-border-strong border-t-[3px] border-t-accent-primary bg-surface-1/95 p-card-padding shadow-card-lg">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-caption font-semibold uppercase tracking-wide text-accent-soft">
-                    {t("landing.miniQcmLabel")}
-                  </span>
-                  <div
-                    role="tablist"
-                    aria-label={t("landing.miniQcmTrackAria")}
-                    className="inline-flex rounded-pill border border-border bg-surface-2 p-0.5"
-                  >
-                    {(["externat", "residanat"] as const).map((track) => {
-                      const active = miniTrack === track;
-                      return (
-                        <button
-                          key={track}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          onClick={() => handleTrackSwitch(track)}
-                          className={cx(
-                            "rounded-pill px-3 py-1 text-caption font-semibold transition duration-200 ease-standard focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                            active
-                              ? "bg-accent-primary text-on-accent"
-                              : "text-text-secondary hover:text-text-primary"
-                          )}
-                        >
-                          {track === "externat" ? t("landing.trackExternatShort") : t("landing.trackResidanatShort")}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <p className="mt-3 text-caption font-medium text-text-tertiary">
-                  {activeQuestion.meta}
-                </p>
-                <p className="mt-1.5 text-sm font-medium leading-relaxed text-text-primary">
-                  {activeQuestion.stem}
-                </p>
-
-                <div className="mt-3.5 flex flex-col gap-2">
-                  {activeQuestion.options.map((opt) => {
-                    const isPicked = selectedOption === opt.id;
-                    const answered = selectedOption !== null;
-                    const showCorrect = answered && opt.isCorrect;
-                    const showWrong = answered && isPicked && !opt.isCorrect;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setSelectedOption(opt.id)}
-                        aria-pressed={isPicked}
-                        className={cx(
-                          "flex min-h-touch-target w-full items-start gap-2.5 rounded-input border px-3 py-2.5 text-left text-meta transition duration-200 ease-standard focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                          showCorrect
-                            ? "border-success bg-success/15 text-text-primary"
-                            : showWrong
-                              ? "border-danger bg-danger/15 text-text-primary"
-                              : answered
-                                ? "border-border bg-surface-2/40 text-text-secondary"
-                                : "border-border bg-surface-2/70 text-text-primary hover:border-border-strong hover:bg-surface-3"
-                        )}
-                      >
-                        <span
-                          className={cx(
-                            "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full text-caption font-bold",
-                            showCorrect
-                              ? "bg-success text-background"
-                              : showWrong
-                                ? "bg-danger text-background"
-                                : "bg-surface-3 text-text-secondary"
-                          )}
-                        >
-                          {opt.id}
-                        </span>
-                        <span className="flex-1 leading-snug">{opt.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {chosenObj ? (
-                  <div
-                    role="status"
-                    className={cx(
-                      "mt-3.5 rounded-panel border p-3 text-meta",
-                      chosenObj.isCorrect
-                        ? "border-success/40 bg-success/10"
-                        : "border-danger/40 bg-danger/10"
-                    )}
-                  >
-                    <p
-                      className={cx(
-                        "font-semibold",
-                        chosenObj.isCorrect ? "text-success" : "text-danger"
-                      )}
-                    >
-                      {chosenObj.isCorrect ? t("landing.miniQcmCorrect") : t("landing.miniQcmWrong")}
-                    </p>
-                    <p className="mt-1 text-caption leading-relaxed text-text-secondary">
-                      {activeQuestion.explanation}
-                    </p>
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                      <ButtonLink href="/register" size="sm">
-                        {t("landing.miniQcmCta")}
-                      </ButtonLink>
-                      <button
-                        type="button"
-                        onClick={() => handleTrackSwitch(miniTrack === "externat" ? "residanat" : "externat")}
-                        className="text-caption font-semibold text-accent-soft transition hover:underline"
-                      >
-                        {t("landing.miniQcmTryOther")} →
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="mt-3 text-caption text-text-tertiary">
-                    {t("landing.miniQcmHint")}
-                  </p>
-                )}
-              </Card>
+              <HeroMiniSimulator />
             </div>
           </div>
 
-          {/* Live Proof Strip (4 cards) */}
+          {/* Live Proof Strip (4 crisp cards) */}
           <div className="mt-8 grid w-full grid-cols-2 gap-3 text-left lg:grid-cols-4">
             <Card className="flex flex-col gap-0.5 p-4">
               <p className="font-display text-body font-bold tabular-nums text-text-primary sm:text-h3">
@@ -472,29 +294,27 @@ export default function Home() {
             </Card>
             <Card className="flex flex-col gap-0.5 p-4">
               <p className="font-display text-body font-bold tabular-nums text-text-primary sm:text-h3">
+                {t("landing.proofFacultiesValue", { count: stats.totalFaculties })}
+              </p>
+              <p className="text-caption text-text-secondary">{t("landing.proofFacultiesLabel")}</p>
+            </Card>
+            <Card className="flex flex-col gap-0.5 p-4">
+              <p className="font-display text-body font-bold tabular-nums text-text-primary sm:text-h3">
+                {t("landing.proofImagesValue")}
+              </p>
+              <p className="text-caption text-text-secondary">{t("landing.proofImagesLabel")}</p>
+            </Card>
+            <Card className="flex flex-col gap-0.5 p-4">
+              <p className="font-display text-body font-bold tabular-nums text-text-primary sm:text-h3">
                 {explainedDisplay}
               </p>
-              <p className="text-caption text-text-secondary">{t("landing.stat2Label")}</p>
-            </Card>
-            <Card className="flex flex-col gap-0.5 p-4">
-              <p className="font-display text-body font-bold text-text-primary sm:text-h3">
-                {t("landing.stat3Value")}
-              </p>
-              <p className="text-caption text-text-secondary">
-                {t("landing.stat3LabelDynamic", {
-                  modules: fmt.format(stats.totalModules),
-                  faculties: fmt.format(stats.totalFaculties),
-                })}
-              </p>
-            </Card>
-            <Card className="flex flex-col gap-0.5 p-4">
-              <p className="font-display text-body font-bold text-text-primary sm:text-h3">
-                {t("landing.stat4Value")}
-              </p>
-              <p className="text-caption text-text-secondary">{t("landing.stat4Label")}</p>
+              <p className="text-caption text-text-secondary">{t("landing.proofExplainedLabel")}</p>
             </Card>
           </div>
         </section>
+
+        {/* Interactive 11-Faculty Explorer */}
+        <FacultyExplorer />
 
         {/* Externat vs. Résidanat Track Cards */}
         <section className="py-8 md:py-10" aria-labelledby="landing-tracks-heading">
@@ -548,7 +368,7 @@ export default function Home() {
               </div>
             </Card>
 
-            {/* Résidanat National Card */}
+            {/* Résidanat Card */}
             <Card className="flex flex-col justify-between gap-5 rounded-card-lg border-t-[3px] border-t-accent-secondary p-card-padding">
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -592,27 +412,11 @@ export default function Home() {
           </div>
         </section>
 
-        {/* Algerian Faculties Strip */}
-        <section className="py-6 md:py-8" aria-labelledby="landing-faculties-heading">
-          <div className="rounded-card-lg border border-border bg-surface-1 p-card-padding">
-            <h2 id="landing-faculties-heading" className="font-display text-h4 font-bold text-text-primary">
-              {t("landing.facultiesTitle")}
-            </h2>
-            <p className="mt-1 text-meta text-text-secondary">
-              {t("landing.facultiesLead")}
-            </p>
-            <ul className="mt-4 flex flex-wrap gap-2">
-              {ALGERIAN_FACULTIES.map((fac) => (
-                <li
-                  key={fac}
-                  className="rounded-pill border border-border bg-surface-2 px-3.5 py-1.5 text-caption font-semibold text-text-primary"
-                >
-                  {fac}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
+        {/* Interactive Bento Product Showcase */}
+        <BentoShowcase />
+
+        {/* Interactive Study Pace Simulator */}
+        <StudyPaceCalculator />
 
         {/* Live Pack Preview Section */}
         {previewPacks.length > 0 ? (
@@ -681,26 +485,12 @@ export default function Home() {
                 );
               })}
             </div>
+
+            <p className="mt-4 text-center text-caption font-medium text-text-tertiary">
+              {t("landing.packsTrustBar")}
+            </p>
           </section>
         ) : null}
-
-        {/* Feature Grid */}
-        <section className="py-8 md:py-12">
-          <h2 className="font-display text-h2 font-bold text-text-primary">{t("landing.featuresTitle")}</h2>
-          <p className="mt-2 max-w-2xl text-body text-text-secondary">{t("landing.featuresLead")}</p>
-
-          <div className="mt-section-gap grid gap-card-gap sm:grid-cols-2 lg:grid-cols-3">
-            {FEATURES.map((feature) => (
-              <FeatureCard
-                key={feature.titleKey}
-                icon={<Icon path={feature.path} />}
-                title={t(feature.titleKey)}
-                description={t(feature.bodyKey)}
-                tone={feature.tone}
-              />
-            ))}
-          </div>
-        </section>
 
         {/* How It Works */}
         <section className="py-8 md:py-10">
@@ -754,6 +544,7 @@ export default function Home() {
       </main>
 
       <Footer />
+      <StickyMobileCta sentinelRef={heroCtaRef} />
     </div>
   );
 }
