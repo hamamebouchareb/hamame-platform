@@ -293,9 +293,19 @@ test("generateQrocGrade validates structured JSON output with mocked Gemini", as
 test("gradeQroc rejects empty reference answer with 422 without consuming AI quota", async () => {
   let creditReserved = false;
 
-  await withEnv({ GEMINI_API_KEY: "test-key" }, async () => {
+  await withEnv({ GEMINI_API_KEY: "test-key", DATABASE_URL: undefined, JWT_SECRET: "test-jwt-secret" }, async () => {
     await withPrismaStubs(
       {
+        plan: {
+          findFirst: async () => null,
+          findMany: async () => [],
+        },
+        adQcmReward: {
+          aggregate: async () => ({ _sum: { bonusQuestions: 0 } }),
+        },
+        dailyQuestionUsage: {
+          findUnique: async () => null,
+        },
         user: {
           findUnique: async () => ({
             universityId: null,
@@ -374,9 +384,19 @@ test("gradeQroc rejects empty reference answer with 422 without consuming AI quo
 
 test("gradeQroc enforces daily AI quota and returns 429 AI_CREDITS_EXHAUSTED when exhausted", async () => {
   invalidatePackConfigCache();
-  await withEnv({ GEMINI_API_KEY: "test-key" }, async () => {
+  await withEnv({ GEMINI_API_KEY: "test-key", DATABASE_URL: undefined, JWT_SECRET: "test-jwt-secret" }, async () => {
     await withPrismaStubs(
       {
+        plan: {
+          findFirst: async () => null,
+          findMany: async () => [],
+        },
+        adQcmReward: {
+          aggregate: async () => ({ _sum: { bonusQuestions: 0 } }),
+        },
+        dailyQuestionUsage: {
+          findUnique: async () => null,
+        },
         user: {
           findUnique: async () => ({
             universityId: null,
