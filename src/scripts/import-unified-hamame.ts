@@ -45,6 +45,7 @@ interface UnifiedRecord {
   choices: UnifiedChoice[];
   correct: string[];
   hasAnswer: boolean;
+  modelAnswer?: string | null;
   explanation: { main?: string; choices?: Record<string, string> };
   hasExplanation: boolean;
   isParaphrased?: boolean;
@@ -241,6 +242,21 @@ function formatExplanation(rec: UnifiedRecord): string {
   return "En attente de correction.";
 }
 
+function hasRealExplanationText(rec: UnifiedRecord): boolean {
+  const main = (rec.explanation?.main || "").trim();
+  if (main && !/^en attente de correction\.?$/i.test(main)) return true;
+  const choiceExpl = rec.explanation?.choices || {};
+  return Object.values(choiceExpl).some((v) => String(v || "").trim().length > 0);
+}
+
+function resolveImportStatus(rec: UnifiedRecord, qType: string): "approved" | "pending_review" {
+  if (qType === "QROC") {
+    const cleanModelAnswer = (rec.modelAnswer || "").trim();
+    return cleanModelAnswer || hasRealExplanationText(rec) ? "approved" : "pending_review";
+  }
+  return rec.hasAnswer ? "approved" : "pending_review";
+}
+
 function mapQuestionType(rec: UnifiedRecord): string {
   const t = String(rec.type || "").toUpperCase();
   if (t === "QROC" || rec.choices.length === 0) return "QROC";
@@ -349,7 +365,7 @@ async function main() {
 
     // Compute net-new records
     const toInsert = records.filter((r) => !existingExternalIds.has(r.id));
-    const newApproved = toInsert.filter((r) => r.hasAnswer).length;
+    const newApproved = toInsert.filter((r) => resolveImportStatus(r, mapQuestionType(r)) === "approved").length;
     const newPending = toInsert.length - newApproved;
     const totalOptionsToInsert = toInsert.reduce(
       (acc, r) => acc + (mapQuestionType(r) === "QROC" ? 0 : r.choices.length),
@@ -604,6 +620,7 @@ async function main() {
         status: string;
         bodyRichtext: { text: string };
         explanationRichtext: { text: string };
+        modelAnswer: string | null;
         universityId: null;
       }[] = [];
 
@@ -621,6 +638,11 @@ async function main() {
         const qId = crypto.randomUUID();
         const qType = mapQuestionType(r);
         const bodyText = r.clinicalCase?.story ? `${r.clinicalCase.story}\n\n${r.stem}` : r.stem;
+        const cleanModelAnswer =
+          qType === "QROC" && typeof r.modelAnswer === "string" && r.modelAnswer.trim()
+            ? r.modelAnswer.trim()
+            : null;
+        const status = resolveImportStatus(r, qType);
 
         qRows.push({
           id: qId,
@@ -635,9 +657,10 @@ async function main() {
           category: s.category,
           subcategory: s.subcategory,
           period: s.period,
-          status: r.hasAnswer ? "approved" : "pending_review",
+          status,
           bodyRichtext: { text: bodyText },
           explanationRichtext: { text: formatExplanation(r) },
+          modelAnswer: cleanModelAnswer,
           universityId: null,
         });
 
