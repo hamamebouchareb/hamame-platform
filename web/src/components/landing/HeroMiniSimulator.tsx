@@ -444,14 +444,15 @@ export function HeroMiniSimulator() {
         ) : null}
       </div>
 
-      {/* 4-tab switcher pills (horizontally scrollable on narrow 360px screens) */}
+      {/* 4-tab switcher pills (4-column grid, all 4 tabs visible on 360px mobile) */}
       <div
         role="tablist"
         aria-label={t("landing.miniQcmTrackAria")}
-        className="mt-2.5 flex items-center gap-1 overflow-x-auto rounded-pill border border-border bg-surface-2 p-1"
+        className="mt-2.5 grid grid-cols-4 gap-1 rounded-pill border border-border bg-surface-2 p-1"
       >
         {TRACK_ORDER.map((track, idx) => {
           const active = tabIndex === idx;
+          const isQroc = track === "qroc";
           return (
             <button
               key={track}
@@ -460,10 +461,12 @@ export function HeroMiniSimulator() {
               aria-selected={active}
               onClick={() => goToIndex(idx)}
               className={cx(
-                "min-h-[40px] flex-1 shrink-0 whitespace-nowrap rounded-pill px-2.5 py-1.5 text-caption font-semibold transition duration-200 ease-standard motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                "min-h-[40px] min-w-0 truncate whitespace-nowrap rounded-pill px-1.5 py-1.5 text-xs font-semibold transition duration-200 ease-standard motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:px-3 sm:text-sm",
                 active
                   ? "bg-accent-primary text-on-accent shadow-card"
-                  : "text-text-secondary hover:text-text-primary"
+                  : isQroc
+                    ? "border border-accent-primary/30 bg-accent-primary/10 text-accent-soft hover:bg-accent-primary/15"
+                    : "text-text-secondary hover:text-text-primary"
               )}
             >
               {trackLabel(track)}
