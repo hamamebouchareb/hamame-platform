@@ -8,7 +8,10 @@ import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type UiLanguage } from "@/lib/i18n";
 import { ApiError } from "@/lib/api";
 import { getOrCreateDeviceId, REVOKED_DEVICE_SESSION_KEY } from "@/lib/device-id";
+import { sanitizeNextPath } from "@/lib/safe-next";
 import { BrandLockup, GoogleSignInButton, LanguageToggle } from "@/components";
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 interface DeviceConflictState {
   mode: "password" | "google";
@@ -51,6 +54,11 @@ export default function LoginPage() {
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [emailFieldError, setEmailFieldError] = useState<string | null>(null);
+  const [passwordFieldError, setPasswordFieldError] = useState<string | null>(null);
+  const [nextPath, setNextPath] = useState<string>("/dashboard");
+  const [hasExplicitNext, setHasExplicitNext] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -61,9 +69,9 @@ export default function LoginPage() {
   // Redirect already-authenticated visitors away from /login.
   useEffect(() => {
     if (isHydrated && user && !forwardingOAuth) {
-      router.replace("/dashboard");
+      router.replace(nextPath);
     }
-  }, [isHydrated, user, forwardingOAuth, router]);
+  }, [isHydrated, user, forwardingOAuth, nextPath, router]);
 
   // Legacy/error query handoff:
   // - #google_token=<jwt> (back-compat fallback): immediately forward to /auth/callback
@@ -74,10 +82,16 @@ export default function LoginPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const safeNext = sanitizeNextPath(params.get("next"), "");
+    const cleanLoginUrl = safeNext ? `/login?next=${encodeURIComponent(safeNext)}` : "/login";
+    if (safeNext) {
+      setNextPath(safeNext);
+      setHasExplicitNext(true);
+    }
     const suspended = params.get("suspended");
     if (suspended) {
       setError(suspensionText(t, lang, params.get("until")));
-      window.history.replaceState(null, "", "/login");
+      window.history.replaceState(null, "", cleanLoginUrl);
       return;
     }
     if (params.get("reason") === "session_replaced") {
@@ -93,12 +107,12 @@ export default function LoginPage() {
           ? t("auth.sessionReplacedBy", { device: replacedDevice })
           : t("auth.sessionReplaced")
       );
-      window.history.replaceState(null, "", "/login");
+      window.history.replaceState(null, "", cleanLoginUrl);
       return;
     }
     if (params.get("reason") === "expired" || params.get("session") === "expired") {
       setInfo(t("auth.sessionExpired"));
-      window.history.replaceState(null, "", "/login");
+      window.history.replaceState(null, "", cleanLoginUrl);
       return;
     }
     const googleTakeover = params.get("googleTakeover");
@@ -116,7 +130,7 @@ export default function LoginPage() {
         maxSwitchesPerDay: 5,
         takeoverToken: googleTakeover,
       });
-      window.history.replaceState(null, "", "/login");
+      window.history.replaceState(null, "", cleanLoginUrl);
       return;
     }
     try {
@@ -136,7 +150,7 @@ export default function LoginPage() {
     }
     const googleError = params.get("google_error");
     if (googleError) {
-      window.history.replaceState(null, "", "/login");
+      window.history.replaceState(null, "", cleanLoginUrl);
       if (googleError === "account_suspended") {
         setError(t("auth.suspended"));
       } else if (googleError === "unverified_email") {
@@ -152,10 +166,28 @@ export default function LoginPage() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
+    setEmailFieldError(null);
+    setPasswordFieldError(null);
+
+    const trimmedEmail = email.trim();
+    let hasClientError = false;
+    if (!trimmedEmail) {
+      setEmailFieldError(t("auth.errEmailRequired"));
+      hasClientError = true;
+    } else if (!EMAIL_RE.test(trimmedEmail)) {
+      setEmailFieldError(t("auth.errEmailInvalid"));
+      hasClientError = true;
+    }
+    if (!password) {
+      setPasswordFieldError(t("auth.errPasswordRequired"));
+      hasClientError = true;
+    }
+    if (hasClientError) return;
+
     setIsSubmitting(true);
     try {
-      await login({ email, password, deviceId: getOrCreateDeviceId() });
-      router.push("/dashboard");
+      await login({ email: trimmedEmail, password, deviceId: getOrCreateDeviceId() });
+      router.push(nextPath);
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.code === "ACTIVE_SESSION_EXISTS") {
@@ -226,7 +258,7 @@ export default function LoginPage() {
         });
       }
       setConflict(null);
-      router.push("/dashboard");
+      router.push(nextPath);
     } catch (err) {
       setConflict(null);
       if (err instanceof ApiError) {
@@ -286,7 +318,7 @@ export default function LoginPage() {
           {t("auth.loginTitle")}
         </h1>
 
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <label htmlFor="email" className="text-sm font-medium text-text-secondary">
               {t("settings.email")}
@@ -297,27 +329,67 @@ export default function LoginPage() {
               type="email"
               required
               autoComplete="email"
+              aria-invalid={Boolean(emailFieldError)}
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (emailFieldError) setEmailFieldError(null);
+              }}
               className="w-full rounded-input border border-border bg-surface-2 px-4 py-3 text-body text-text-primary placeholder:text-text-tertiary focus:border-border-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
               placeholder={t("auth.emailPlaceholder")}
             />
+            {emailFieldError ? (
+              <p role="alert" className="text-caption text-danger">
+                {emailFieldError}
+              </p>
+            ) : null}
           </div>
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="password" className="text-sm font-medium text-text-secondary">
               {t("auth.password")}
             </label>
-            <input
-              id="password"
-              name="password"
-              type="password"
-              required
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-input border border-border bg-surface-2 px-4 py-3 text-body text-text-primary placeholder:text-text-tertiary focus:border-border-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-            />
+            <div className="relative">
+              <input
+                id="password"
+                name="password"
+                type={showPassword ? "text" : "password"}
+                required
+                autoComplete="current-password"
+                aria-invalid={Boolean(passwordFieldError)}
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (passwordFieldError) setPasswordFieldError(null);
+                }}
+                className="w-full rounded-input border border-border bg-surface-2 py-3 pl-4 pr-12 text-body text-text-primary placeholder:text-text-tertiary focus:border-border-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? t("settings.hidePassword") : t("settings.showPassword")}
+                aria-pressed={showPassword}
+                className="absolute inset-y-0 right-1 inline-flex min-w-touch-target items-center justify-center rounded-input text-text-secondary transition hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+              >
+                {showPassword ? (
+                  <svg viewBox="0 0 24 24" width={18} height={18} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                    <line x1="1" y1="1" x2="23" y2="23" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 24 24" width={18} height={18} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                )}
+              </button>
+            </div>
+            {passwordFieldError ? (
+              <p role="alert" className="text-caption text-danger">
+                {passwordFieldError}
+              </p>
+            ) : null}
           </div>
 
           <div className="text-right">
@@ -354,14 +426,12 @@ export default function LoginPage() {
           </button>
         </form>
 
-        <div className="mt-4">
-          <GoogleSignInButton onError={setError} />
-        </div>
+        <GoogleSignInButton wrapperClassName="mt-4" onError={setError} />
 
         <p className="mt-6 text-center text-sm text-text-secondary">
           {t("auth.noAccount")}{" "}
           <Link
-            href="/register"
+            href={hasExplicitNext ? `/register?next=${encodeURIComponent(nextPath)}` : "/register"}
             className="font-medium text-accent-soft underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
           >
             {t("auth.signupLink")}

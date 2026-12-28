@@ -9,7 +9,7 @@ import { useTheme, type ThemeChoice } from "@/context/ThemeContext";
 import { apiFetch } from "@/lib/api";
 import { cx } from "@/lib/cx";
 import { localeFor, type I18nKey } from "@/lib/i18n";
-import { BrandLockup, ButtonLink, Card, Footer, LanguageToggle } from "@/components";
+import { BrandLockup, ButtonLink, Card, Footer, LanguageToggle, LoadingSkeleton } from "@/components";
 import { HeroMiniSimulator } from "@/components/landing/HeroMiniSimulator";
 import { FacultyExplorer } from "@/components/landing/FacultyExplorer";
 import { BentoShowcase } from "@/components/landing/BentoShowcase";
@@ -52,74 +52,15 @@ interface LandingSummary {
   freeModeActive: boolean;
 }
 
-const FALLBACK_SUMMARY: LandingSummary = {
-  stats: {
-    totalQuestions: 254000,
-    totalQroc: 7000,
-    externatQuestions: 220000,
-    residanatQuestions: 34000,
-    annalesQuestions: 34000,
-    explainedPercent: 99,
-    totalModules: 89,
-    totalFaculties: 11,
-  },
-  packs: [
-    {
-      id: "annales-national",
-      slug: "annales-national",
-      name: "Pack Annales Officielles",
-      category: "annales",
-      priceDzd: 0,
-      originalPriceDzd: null,
-      isFree: true,
-      durationDays: 30,
-      durationLabel: "30 j",
-      description: "Sujets officiels corrigés de Résidanat & Externat, accessibles gratuitement.",
-    },
-    {
-      id: "externat-y1",
-      slug: "externat-y1",
-      name: "Externat — 1re année",
-      category: "externat",
-      priceDzd: 500,
-      originalPriceDzd: null,
-      isFree: false,
-      durationDays: 30,
-      durationLabel: "30 j",
-      description: "Modules précliniques 1re année avec QCM, QCS, QROC et explications IA.",
-    },
-    {
-      id: "externat-y4",
-      slug: "externat-y4",
-      name: "Externat — 4e année",
-      category: "externat",
-      priceDzd: 500,
-      originalPriceDzd: null,
-      isFree: false,
-      durationDays: 30,
-      durationLabel: "30 j",
-      description: "Modules cliniques 4e année par faculté avec double notation /20 et SM-2.",
-    },
-    {
-      id: "residanat-fac-alger",
-      slug: "residanat-fac-alger",
-      name: "Résidanat — Alger",
-      category: "residanat",
-      priceDzd: 700,
-      originalPriceDzd: null,
-      isFree: false,
-      durationDays: 30,
-      durationLabel: "30 j",
-      description: "Préparation complète au concours de Résidanat avec simulations et QROCs.",
-    },
-  ],
-  limits: {
-    freeDailyAiCredits: 5,
-    paidDailyAiCredits: 30,
-    freeDailyQcmLimit: 20,
-    paidDailyQcmLimit: null,
-  },
-  freeModeActive: false,
+const FALLBACK_STATS: LandingSummary["stats"] = {
+  totalQuestions: 254000,
+  totalQroc: 7000,
+  externatQuestions: 220000,
+  residanatQuestions: 34000,
+  annalesQuestions: 34000,
+  explainedPercent: 99,
+  totalModules: 89,
+  totalFaculties: 11,
 };
 
 function roundFloorThousands(value: number): number {
@@ -159,7 +100,8 @@ export default function Home() {
   const { theme, setTheme } = useTheme();
   const currentTheme = THEME_CYCLE[theme];
 
-  const [summary, setSummary] = useState<LandingSummary>(FALLBACK_SUMMARY);
+  const [summary, setSummary] = useState<LandingSummary | null>(null);
+  const [isLoadingSummary, setIsLoadingSummary] = useState(true);
   const heroCtaRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -176,39 +118,42 @@ export default function Home() {
         setSummary({
           stats: {
             totalQuestions: data.stats.totalQuestions,
-            totalQroc: data.stats.totalQroc > 0 ? data.stats.totalQroc : FALLBACK_SUMMARY.stats.totalQroc,
+            totalQroc: data.stats.totalQroc > 0 ? data.stats.totalQroc : FALLBACK_STATS.totalQroc,
             externatQuestions:
               data.stats.externatQuestions > 0
                 ? data.stats.externatQuestions
-                : FALLBACK_SUMMARY.stats.externatQuestions,
+                : FALLBACK_STATS.externatQuestions,
             residanatQuestions:
               data.stats.residanatQuestions > 0
                 ? data.stats.residanatQuestions
-                : FALLBACK_SUMMARY.stats.residanatQuestions,
+                : FALLBACK_STATS.residanatQuestions,
             annalesQuestions:
               data.stats.annalesQuestions > 0
                 ? data.stats.annalesQuestions
                 : data.stats.residanatQuestions > 0
                   ? data.stats.residanatQuestions
-                  : FALLBACK_SUMMARY.stats.annalesQuestions,
+                  : FALLBACK_STATS.annalesQuestions,
             explainedPercent:
               data.stats.explainedPercent > 0
                 ? data.stats.explainedPercent
-                : FALLBACK_SUMMARY.stats.explainedPercent,
+                : FALLBACK_STATS.explainedPercent,
             totalModules:
-              data.stats.totalModules > 0 ? data.stats.totalModules : FALLBACK_SUMMARY.stats.totalModules,
+              data.stats.totalModules > 0 ? data.stats.totalModules : FALLBACK_STATS.totalModules,
             totalFaculties:
               data.stats.totalFaculties > 0
                 ? data.stats.totalFaculties
-                : FALLBACK_SUMMARY.stats.totalFaculties,
+                : FALLBACK_STATS.totalFaculties,
           },
-          packs: Array.isArray(data.packs) && data.packs.length > 0 ? data.packs : FALLBACK_SUMMARY.packs,
-          limits: data.limits ?? FALLBACK_SUMMARY.limits,
+          packs: Array.isArray(data.packs) ? data.packs : [],
+          limits: data.limits,
           freeModeActive: Boolean(data.freeModeActive),
         });
       })
       .catch(() => {
-        // Silent fallback when API is cold or unreachable — never flash 0 or show an error on `/`
+        // Silent fallback when API is cold or unreachable — never flash stale prices or AI numbers
+      })
+      .finally(() => {
+        if (active) setIsLoadingSummary(false);
       });
     return () => {
       active = false;
@@ -217,22 +162,35 @@ export default function Home() {
 
   const fmt = useMemo(() => new Intl.NumberFormat(localeFor(lang)), [lang]);
 
-  const stats = summary.stats;
+  const stats = summary?.stats ?? FALLBACK_STATS;
   const totalQuestionsDisplay = `${fmt.format(roundFloorThousands(stats.totalQuestions))}+`;
   const totalQrocDisplay = `${fmt.format(roundFloorThousands(stats.totalQroc))}+`;
   const externatDisplay = `${fmt.format(roundFloorThousands(stats.externatQuestions))}+`;
   const residanatDisplay = `${fmt.format(roundFloorThousands(stats.annalesQuestions || stats.residanatQuestions))}+`;
+  const facultiesDisplay = fmt.format(stats.totalFaculties);
   const explainedDisplay =
-    lang === "fr" ? `${stats.explainedPercent} %` : `${stats.explainedPercent}%`;
+    lang === "fr"
+      ? `${fmt.format(stats.explainedPercent)} %`
+      : `${fmt.format(stats.explainedPercent)}%`;
 
-  const previewPacks = summary.packs.slice(0, 4);
-  const allPacksFree =
-    summary.freeModeActive ||
-    (summary.packs.length > 0 && summary.packs.every((p) => p.isFree || p.priceDzd === 0));
+  const previewPacks = useMemo(() => (summary?.packs ?? []).slice(0, 4), [summary]);
+  const paidCategoryPacks = useMemo(
+    () => (summary?.packs ?? []).filter((p) => p.category !== "annales"),
+    [summary]
+  );
+  const allPacksFree = Boolean(
+    summary &&
+      (summary.freeModeActive ||
+        (paidCategoryPacks.length > 0 &&
+          paidCategoryPacks.every((p) => p.isFree || p.priceDzd === 0)))
+  );
   const minPaidPriceDzd = useMemo(() => {
-    const paid = summary.packs.filter((p) => !p.isFree && p.priceDzd > 0).map((p) => p.priceDzd);
+    const paid = paidCategoryPacks
+      .filter((p) => !p.isFree && p.priceDzd > 0)
+      .map((p) => p.priceDzd);
     return paid.length > 0 ? Math.min(...paid) : null;
-  }, [summary.packs]);
+  }, [paidCategoryPacks]);
+  const showPricingSection = isLoadingSummary || previewPacks.length > 0 || summary !== null;
 
   return (
     <div className="flex min-h-dvh flex-col overflow-x-clip bg-background pb-16 md:pb-0">
@@ -361,7 +319,7 @@ export default function Home() {
             </Card>
             <Card className="flex flex-col gap-0.5 p-4">
               <p className="font-display text-body font-bold tabular-nums text-text-primary sm:text-h3">
-                {t("landing.proofFacultiesValue", { count: stats.totalFaculties })}
+                {t("landing.proofFacultiesValue", { count: facultiesDisplay })}
               </p>
               <p className="text-caption text-text-secondary">{t("landing.proofFacultiesLabel")}</p>
             </Card>
@@ -480,7 +438,7 @@ export default function Home() {
         <StudyPaceCalculator />
 
         {/* Live Pricing / Gratuit vs. Premium + Pack Preview Section */}
-        {previewPacks.length > 0 ? (
+        {showPricingSection ? (
           <section className="py-8 md:py-10" aria-labelledby="landing-packs-heading">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
@@ -488,7 +446,12 @@ export default function Home() {
                   <h2 id="landing-packs-heading" className="font-display text-h2 font-bold text-text-primary">
                     {t("landing.packsTitle")}
                   </h2>
-                  {allPacksFree ? (
+                  {isLoadingSummary ? (
+                    <LoadingSkeleton
+                      className="h-6 w-32 rounded-pill"
+                      ariaLabel={t("common.loading")}
+                    />
+                  ) : allPacksFree ? (
                     <span className="inline-flex rounded-pill border border-success/40 bg-success/15 px-3 py-1 text-caption font-bold text-success">
                       {t("landing.freeModeBadge")}
                     </span>
@@ -517,16 +480,27 @@ export default function Home() {
                     <li className="flex items-start gap-2">
                       <span aria-hidden className="text-success">✓</span>
                       <span className="font-medium text-text-primary">
-                        {summary.limits.freeDailyQcmLimit === null
-                          ? t("landing.tierQcmUnlimited")
-                          : t("landing.tierQcmLimit", { count: summary.limits.freeDailyQcmLimit })}
+                        {summary?.limits.freeDailyQcmLimit != null && summary.limits.freeDailyQcmLimit > 0
+                          ? t("landing.tierQcmLimit", {
+                              count: fmt.format(summary.limits.freeDailyQcmLimit),
+                            })
+                          : t("landing.tierQcmUnlimited")}
                       </span>
                     </li>
                     <li className="flex items-start gap-2">
                       <span aria-hidden className="text-success">✓</span>
-                      <span className="font-medium text-text-primary">
-                        {t("landing.tierAiLimit", { count: summary.limits.freeDailyAiCredits })}
-                      </span>
+                      {isLoadingSummary ? (
+                        <LoadingSkeleton
+                          className="mt-0.5 h-4 w-52"
+                          ariaLabel={t("common.loading")}
+                        />
+                      ) : summary ? (
+                        <span className="font-medium text-text-primary">
+                          {t("landing.tierAiLimit", {
+                            count: fmt.format(summary.limits.freeDailyAiCredits),
+                          })}
+                        </span>
+                      ) : null}
                     </li>
                     <li className="flex items-start gap-2">
                       <span aria-hidden className="text-success">✓</span>
@@ -549,7 +523,12 @@ export default function Home() {
                     <h3 className="font-display text-h3 font-bold text-text-primary">
                       {t("landing.tierPremiumTitle")}
                     </h3>
-                    {allPacksFree ? (
+                    {isLoadingSummary ? (
+                      <LoadingSkeleton
+                        className="h-7 w-28 rounded-pill"
+                        ariaLabel={t("common.loading")}
+                      />
+                    ) : allPacksFree ? (
                       <span className="inline-flex rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-bold text-success">
                         {t("landing.freeModeBadge")}
                       </span>
@@ -563,16 +542,27 @@ export default function Home() {
                     <li className="flex items-start gap-2">
                       <span aria-hidden className="text-accent-primary">✓</span>
                       <span className="font-medium text-text-primary">
-                        {summary.limits.paidDailyQcmLimit === null
-                          ? t("landing.tierQcmUnlimited")
-                          : t("landing.tierQcmLimit", { count: summary.limits.paidDailyQcmLimit })}
+                        {summary?.limits.paidDailyQcmLimit != null && summary.limits.paidDailyQcmLimit > 0
+                          ? t("landing.tierQcmLimit", {
+                              count: fmt.format(summary.limits.paidDailyQcmLimit),
+                            })
+                          : t("landing.tierQcmUnlimited")}
                       </span>
                     </li>
                     <li className="flex items-start gap-2">
                       <span aria-hidden className="text-accent-primary">✓</span>
-                      <span className="font-medium text-text-primary">
-                        {t("landing.tierAiLimit", { count: summary.limits.paidDailyAiCredits })}
-                      </span>
+                      {isLoadingSummary ? (
+                        <LoadingSkeleton
+                          className="mt-0.5 h-4 w-52"
+                          ariaLabel={t("common.loading")}
+                        />
+                      ) : summary ? (
+                        <span className="font-medium text-text-primary">
+                          {t("landing.tierAiLimit", {
+                            count: fmt.format(summary.limits.paidDailyAiCredits),
+                          })}
+                        </span>
+                      ) : null}
                     </li>
                     <li className="flex items-start gap-2">
                       <span aria-hidden className="text-accent-primary">✓</span>
@@ -591,63 +581,91 @@ export default function Home() {
             </div>
 
             {/* Live Pack Cards synced from /admin/packs */}
-            <div className="mt-section-gap grid gap-card-gap sm:grid-cols-2 lg:grid-cols-4">
-              {previewPacks.map((pack) => {
-                const isFree = allPacksFree || pack.isFree || pack.priceDzd === 0;
-                return (
+            {isLoadingSummary ? (
+              <div
+                className="mt-section-gap grid gap-card-gap sm:grid-cols-2 lg:grid-cols-4"
+                aria-busy="true"
+              >
+                {[0, 1, 2, 3].map((idx) => (
                   <Card
-                    key={pack.id}
-                    className={cx(
-                      "flex flex-col justify-between gap-4 rounded-card-lg border-t-[3px] p-card-padding",
-                      isFree ? "border-t-success" : "border-t-accent-primary"
-                    )}
+                    key={idx}
+                    className="flex flex-col justify-between gap-4 rounded-card-lg border-t-[3px] border-t-border p-card-padding"
                   >
-                    <div>
-                      <span
-                        className={cx(
-                          "inline-flex rounded-pill border px-2.5 py-0.5 text-caption font-semibold",
-                          isFree
-                            ? "border-success/40 bg-success/15 text-success"
-                            : "border-accent-secondary/40 bg-accent-secondary/15 text-accent-soft"
-                        )}
-                      >
-                        {isFree ? t("offers.free") : t("offers.premium")}
-                      </span>
-                      <h3 className="mt-3 font-display text-h4 font-bold text-text-primary">
-                        {pack.name}
-                      </h3>
-                      <p className="mt-2 font-display text-h3 font-bold tabular-nums text-text-primary">
-                        {isFree ? (
-                          <span className="text-success">0 DA</span>
-                        ) : (
-                          <>
-                            {pack.originalPriceDzd ? (
-                              <span className="mr-2 text-meta font-normal text-text-tertiary line-through">
-                                {fmt.format(pack.originalPriceDzd)} DA
-                              </span>
-                            ) : null}
-                            {fmt.format(pack.priceDzd)} DA{" "}
-                            <span className="font-sans text-caption font-normal text-text-secondary">
-                              / {t("landing.packDurationDays", { days: pack.durationDays })}
-                            </span>
-                          </>
-                        )}
-                      </p>
+                    <div className="flex flex-col gap-3">
+                      <LoadingSkeleton className="h-5 w-24 rounded-pill" ariaLabel={t("common.loading")} />
+                      <LoadingSkeleton className="h-6 w-3/4" ariaLabel={t("common.loading")} />
+                      <LoadingSkeleton className="h-7 w-1/2" ariaLabel={t("common.loading")} />
                     </div>
-                    <ButtonLink
-                      href={isFree ? "/register" : "/offres"}
-                      variant={isFree ? "primary" : "outline"}
-                      size="sm"
-                      width="full"
-                    >
-                      {isFree ? t("landing.packCtaFree") : t("landing.packCtaPremium")}
-                    </ButtonLink>
+                    <LoadingSkeleton className="h-10 w-full rounded-pill" ariaLabel={t("common.loading")} />
                   </Card>
-                );
-              })}
-            </div>
+                ))}
+              </div>
+            ) : previewPacks.length > 0 ? (
+              <div className="mt-section-gap grid gap-card-gap sm:grid-cols-2 lg:grid-cols-4">
+                {previewPacks.map((pack) => {
+                  const isAlwaysFree = pack.category === "annales";
+                  const isFree = isAlwaysFree || allPacksFree || pack.isFree || pack.priceDzd === 0;
+                  return (
+                    <Card
+                      key={pack.id}
+                      className={cx(
+                        "flex flex-col justify-between gap-4 rounded-card-lg border-t-[3px] p-card-padding",
+                        isFree ? "border-t-success" : "border-t-accent-primary"
+                      )}
+                    >
+                      <div>
+                        <span
+                          className={cx(
+                            "inline-flex rounded-pill border px-2.5 py-0.5 text-caption font-semibold",
+                            isFree
+                              ? "border-success/40 bg-success/15 text-success"
+                              : "border-accent-secondary/40 bg-accent-secondary/15 text-accent-soft"
+                          )}
+                        >
+                          {isAlwaysFree
+                            ? t("packs.alwaysFreeBadge")
+                            : isFree
+                              ? t("offers.free")
+                              : t("offers.premium")}
+                        </span>
+                        <h3 className="mt-3 font-display text-h4 font-bold text-text-primary">
+                          {pack.name}
+                        </h3>
+                        <p className="mt-2 font-display text-h3 font-bold tabular-nums text-text-primary">
+                          {isAlwaysFree ? (
+                            <span className="text-success">{t("offers.free")}</span>
+                          ) : isFree ? (
+                            <span className="text-success">0 DA</span>
+                          ) : (
+                            <>
+                              {pack.originalPriceDzd ? (
+                                <span className="mr-2 text-meta font-normal text-text-tertiary line-through">
+                                  {fmt.format(pack.originalPriceDzd)} DA
+                                </span>
+                              ) : null}
+                              {fmt.format(pack.priceDzd)} DA{" "}
+                              <span className="font-sans text-caption font-normal text-text-secondary">
+                                / {t("landing.packDurationDays", { days: fmt.format(pack.durationDays) })}
+                              </span>
+                            </>
+                          )}
+                        </p>
+                      </div>
+                      <ButtonLink
+                        href={isFree ? "/register" : "/offres"}
+                        variant={isFree ? "primary" : "outline"}
+                        size="sm"
+                        width="full"
+                      >
+                        {isFree ? t("landing.packCtaFree") : t("landing.packCtaPremium")}
+                      </ButtonLink>
+                    </Card>
+                  );
+                })}
+              </div>
+            ) : null}
 
-            {!allPacksFree ? (
+            {!isLoadingSummary && !allPacksFree && previewPacks.length > 0 ? (
               <p className="mt-4 text-center text-caption font-medium text-text-tertiary">
                 {t("landing.packsTrustBar")}
               </p>

@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type I18nKey } from "@/lib/i18n";
+import { buildLoginRedirectUrl } from "@/lib/safe-next";
 import { accentVar, type AccentTone } from "@/components/FeatureCard";
 import { Icon } from "@/components/Icon";
 import { cx } from "@/lib/cx";
@@ -44,7 +46,9 @@ export function PackCard({
   onResetToNational,
   showProgress = true,
 }: PackCardProps) {
+  const { user, isHydrated } = useAuth();
   const { lang, t } = useLanguage();
+  const isAuthed = isHydrated && Boolean(user);
   const tone: AccentTone = pack.kind === "residanat" ? "secondary" : "qcm";
   const title =
     pack.kind === "annales"
@@ -67,11 +71,15 @@ export function PackCard({
       : ""
   }`;
   const buyHref = `/qcm/packs/${encodeURIComponent(pack.packKey)}/acheter${facultyQuery}`;
+  const effectiveStudyHref = isAuthed ? studyHref : buildLoginRedirectUrl(studyHref);
+  const effectiveBuyHref = isAuthed ? buyHref : buildLoginRedirectUrl(buyHref);
 
-  const isPartialFree = Boolean(pack.isPartialFree);
+  const isAlwaysFree = pack.kind === "annales";
+  const isPartialFree = !isAlwaysFree && Boolean(pack.isPartialFree);
   const isFree =
-    !isPartialFree &&
-    (pack.access === "free" || pack.accessMode === "free" || pack.isFree);
+    isAlwaysFree ||
+    (!isPartialFree &&
+      (pack.access === "free" || pack.accessMode === "free" || pack.isFree));
   const isFullFree = isFree;
   const isUnlocked = isFree || pack.access === "unlocked";
   const pct =
@@ -83,7 +91,7 @@ export function PackCard({
 
   const fmt = (n: number) => new Intl.NumberFormat(localeFor(lang)).format(n);
   const startingPriceDzd = pack.pricing?.startingPriceDzd ?? (pack.kind === "residanat" ? 700 : 500);
-  const isTotalDiscount = Boolean(!isPartialFree && (pack.pricing?.isTotalDiscount || isFree));
+  const isTotalDiscount = Boolean(!isAlwaysFree && !isPartialFree && (pack.pricing?.isTotalDiscount || isFree));
 
   if (isEmpty) {
     return (
@@ -129,10 +137,17 @@ export function PackCard({
         {/* Top badges */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="rounded-pill bg-surface-2 px-2.5 py-0.5 text-caption font-semibold tabular-nums text-text-primary">
-            {t("packs.totalQcm", { count: pack.totalQuestions.toLocaleString() })}
+            {t("packs.totalQcm", { count: fmt(pack.totalQuestions) })}
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
-            {isPartialFree ? (
+            {isAlwaysFree ? (
+              <span
+                data-always-free-badge
+                className="shrink-0 rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success"
+              >
+                {t("packs.alwaysFreeBadge")}
+              </span>
+            ) : isPartialFree ? (
               <span
                 data-partial-free-badge
                 className="shrink-0 rounded-pill border border-warning/40 bg-warning/15 px-2.5 py-0.5 text-caption font-semibold text-warning"
@@ -212,7 +227,14 @@ export function PackCard({
             data-pack-price-block
             className="mt-3 rounded-control border border-border bg-surface-2/70 px-3 py-2"
           >
-            {isTotalDiscount ? (
+            {isAlwaysFree ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-display text-h3 font-bold text-success">{t("offers.free")}</span>
+                <span className="rounded-pill bg-success/15 px-2 py-0.5 text-caption font-semibold text-success">
+                  {t("packs.alwaysFreeBadge")}
+                </span>
+              </div>
+            ) : isTotalDiscount ? (
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-meta text-text-tertiary line-through tabular-nums">
                   {fmt(startingPriceDzd)} DA
@@ -237,8 +259,8 @@ export function PackCard({
             <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-text-secondary tabular-nums">
               <span>
                 {t("packs.progressSolved", {
-                  resolved: pack.progress.resolved.toLocaleString(),
-                  total: pack.totalQuestions.toLocaleString(),
+                  resolved: fmt(pack.progress.resolved),
+                  total: fmt(pack.totalQuestions),
                 })}
               </span>
               <span>
@@ -269,7 +291,7 @@ export function PackCard({
         <div className="mt-3.5">
           {isUnlocked ? (
             <Link
-              href={studyHref}
+              href={effectiveStudyHref}
               data-pack-access-btn
               className={cx(
                 "inline-flex min-h-touch-target w-full items-center justify-center gap-1 rounded-pill px-4 text-meta font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
@@ -281,7 +303,7 @@ export function PackCard({
           ) : (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <Link
-                href={buyHref}
+                href={effectiveBuyHref}
                 data-pack-buy-btn
                 onClick={() =>
                   trackBeginCheckout({
@@ -296,7 +318,7 @@ export function PackCard({
                 <span className="truncate">{t("packs.buyPack")}</span>
               </Link>
               <Link
-                href={studyHref}
+                href={effectiveStudyHref}
                 data-pack-preview-btn
                 className="inline-flex min-h-touch-target min-w-0 items-center justify-center gap-1.5 rounded-pill border border-border bg-surface-2 px-3.5 text-center text-meta font-semibold text-text-primary transition hover:border-border-strong hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
               >

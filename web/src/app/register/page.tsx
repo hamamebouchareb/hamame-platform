@@ -7,8 +7,11 @@ import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { ApiError } from "@/lib/api";
 import { trackSignUp } from "@/lib/analytics";
+import { sanitizeNextPath } from "@/lib/safe-next";
 import { BrandLockup, GoogleSignInButton, LanguageToggle } from "@/components";
 import { EmailVerificationModal } from "@/components/auth/EmailVerificationModal";
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -19,37 +22,84 @@ export default function RegisterPage() {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState("");
   const [acceptedLegal, setAcceptedLegal] = useState(false);
+  const [explicitNext, setExplicitNext] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [fullNameFieldError, setFullNameFieldError] = useState<string | null>(null);
   const [emailFieldError, setEmailFieldError] = useState<string | null>(null);
+  const [passwordFieldError, setPasswordFieldError] = useState<string | null>(null);
+  const [legalFieldError, setLegalFieldError] = useState<string | null>(null);
   const [emailTypoSuggestion, setEmailTypoSuggestion] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [pendingVerifyEmail, setPendingVerifyEmail] = useState<string | null>(null);
 
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const safeNext = sanitizeNextPath(params.get("next"), "");
+    if (safeNext) {
+      setExplicitNext(safeNext);
+    }
+  }, []);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
   useEffect(() => {
     if (isHydrated && user && !didRegisterRef.current) {
-      router.replace("/dashboard");
+      router.replace(explicitNext ?? "/dashboard");
     }
-  }, [isHydrated, user, router]);
+  }, [isHydrated, user, explicitNext, router]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
+    setFullNameFieldError(null);
     setEmailFieldError(null);
+    setPasswordFieldError(null);
+    setLegalFieldError(null);
     setEmailTypoSuggestion(null);
+
+    const trimmedName = fullName.trim();
+    const trimmedEmail = email.trim();
+    let hasClientError = false;
+
+    if (!trimmedName) {
+      setFullNameFieldError(t("auth.errFullNameRequired"));
+      hasClientError = true;
+    }
+    if (!trimmedEmail) {
+      setEmailFieldError(t("auth.errEmailRequired"));
+      hasClientError = true;
+    } else if (!EMAIL_RE.test(trimmedEmail)) {
+      setEmailFieldError(t("auth.errEmailInvalid"));
+      hasClientError = true;
+    }
+    if (!password) {
+      setPasswordFieldError(t("auth.errPasswordRequired"));
+      hasClientError = true;
+    } else if (password.length < 8) {
+      setPasswordFieldError(t("auth.errPasswordMinLength"));
+      hasClientError = true;
+    }
+    if (!acceptedLegal) {
+      setLegalFieldError(t("auth.errLegalRequired"));
+      hasClientError = true;
+    }
+    if (hasClientError) return;
+
     setIsSubmitting(true);
     didRegisterRef.current = true;
     try {
       const trimmedPhone = phone.trim();
       await register({
-        email,
+        email: trimmedEmail,
         ...(trimmedPhone ? { phone: trimmedPhone } : {}),
         password,
-        fullName,
+        fullName: trimmedName,
       });
       trackSignUp("email");
-      setPendingVerifyEmail(email.trim().toLowerCase());
+      setPendingVerifyEmail(trimmedEmail.toLowerCase());
     } catch (err) {
       didRegisterRef.current = false;
       if (err instanceof ApiError) {
@@ -97,7 +147,7 @@ export default function RegisterPage() {
           {t("auth.registerTitle")}
         </h1>
 
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <label htmlFor="fullName" className="text-sm font-medium text-text-secondary">
               {t("settings.fullName")}
@@ -108,11 +158,20 @@ export default function RegisterPage() {
               type="text"
               required
               autoComplete="name"
+              aria-invalid={Boolean(fullNameFieldError)}
               value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
+              onChange={(e) => {
+                setFullName(e.target.value);
+                if (fullNameFieldError) setFullNameFieldError(null);
+              }}
               className="w-full rounded-input border border-border bg-surface-2 px-4 py-3 text-body text-text-primary placeholder:text-text-tertiary focus:border-border-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
               placeholder="Mohamed Ahmed"
             />
+            {fullNameFieldError ? (
+              <p role="alert" className="text-caption text-danger">
+                {fullNameFieldError}
+              </p>
+            ) : null}
           </div>
 
           <div className="flex flex-col gap-1.5">
@@ -125,6 +184,7 @@ export default function RegisterPage() {
               type="email"
               required
               autoComplete="email"
+              aria-invalid={Boolean(emailFieldError)}
               value={email}
               onChange={(e) => {
                 setEmail(e.target.value);
@@ -181,47 +241,90 @@ export default function RegisterPage() {
             <label htmlFor="password" className="text-sm font-medium text-text-secondary">
               {t("auth.password")}
             </label>
-            <input
-              id="password"
-              name="password"
-              type="password"
-              required
-              minLength={8}
-              autoComplete="new-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-input border border-border bg-surface-2 px-4 py-3 text-body text-text-primary placeholder:text-text-tertiary focus:border-border-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-            />
-            <p className="text-caption text-text-tertiary">{t("settings.minLength")}</p>
+            <div className="relative">
+              <input
+                id="password"
+                name="password"
+                type={showPassword ? "text" : "password"}
+                required
+                minLength={8}
+                autoComplete="new-password"
+                aria-invalid={Boolean(passwordFieldError)}
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (passwordFieldError) setPasswordFieldError(null);
+                }}
+                className="w-full rounded-input border border-border bg-surface-2 py-3 pl-4 pr-12 text-body text-text-primary placeholder:text-text-tertiary focus:border-border-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? t("settings.hidePassword") : t("settings.showPassword")}
+                aria-pressed={showPassword}
+                className="absolute inset-y-0 right-1 inline-flex min-w-touch-target items-center justify-center rounded-input text-text-secondary transition hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+              >
+                {showPassword ? (
+                  <svg viewBox="0 0 24 24" width={18} height={18} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                    <line x1="1" y1="1" x2="23" y2="23" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 24 24" width={18} height={18} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                )}
+              </button>
+            </div>
+            {passwordFieldError ? (
+              <p role="alert" className="text-caption text-danger">
+                {passwordFieldError}
+              </p>
+            ) : (
+              <p className="text-caption text-text-tertiary">{t("settings.minLength")}</p>
+            )}
           </div>
 
-          <label htmlFor="acceptLegal" className="flex min-h-touch-target cursor-pointer items-start gap-3 text-sm text-text-secondary">
-            <input
-              id="acceptLegal"
-              name="acceptLegal"
-              type="checkbox"
-              required
-              checked={acceptedLegal}
-              onChange={(e) => setAcceptedLegal(e.target.checked)}
-              className="mt-1 h-5 w-5 shrink-0 accent-accent-primary"
-            />
-            <span>
-              {t("auth.acceptLegalStart")}{" "}
-              <Link
-                href="/terms"
-                className="font-medium text-accent-soft underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-              >
-                {t("nav.terms")}
-              </Link>{" "}
-              {t("auth.acceptLegalAnd")}{" "}
-              <Link
-                href="/privacy"
-                className="font-medium text-accent-soft underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-              >
-                {t("nav.privacy")}
-              </Link>
-            </span>
-          </label>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="acceptLegal" className="flex min-h-touch-target cursor-pointer items-start gap-3 text-sm text-text-secondary">
+              <input
+                id="acceptLegal"
+                name="acceptLegal"
+                type="checkbox"
+                required
+                aria-invalid={Boolean(legalFieldError)}
+                checked={acceptedLegal}
+                onChange={(e) => {
+                  setAcceptedLegal(e.target.checked);
+                  if (legalFieldError) setLegalFieldError(null);
+                }}
+                className="mt-1 h-5 w-5 shrink-0 accent-accent-primary"
+              />
+              <span>
+                {t("auth.acceptLegalStart")}{" "}
+                <Link
+                  href="/terms"
+                  className="font-medium text-accent-soft underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                >
+                  {t("nav.terms")}
+                </Link>{" "}
+                {t("auth.acceptLegalAnd")}{" "}
+                <Link
+                  href="/privacy"
+                  className="font-medium text-accent-soft underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                >
+                  {t("nav.privacy")}
+                </Link>
+              </span>
+            </label>
+            {legalFieldError ? (
+              <p role="alert" className="text-caption text-danger">
+                {legalFieldError}
+              </p>
+            ) : null}
+          </div>
 
           {error && (
             <p role="alert" className="rounded-control border border-danger/40 bg-surface-2 px-3 py-2 text-sm text-danger">
@@ -241,19 +344,23 @@ export default function RegisterPage() {
           </p>
         </form>
 
-        <div className="mt-4">
-          <GoogleSignInButton disabled={!acceptedLegal} onError={setError} />
-          {!acceptedLegal ? (
-            <p className="mt-1.5 text-center text-caption text-text-tertiary">
-              {t("auth.googleNeedsLegal")}
-            </p>
-          ) : null}
-        </div>
+        <GoogleSignInButton
+          wrapperClassName="mt-4"
+          disabled={!acceptedLegal}
+          onError={setError}
+          helperText={
+            !acceptedLegal ? (
+              <p className="mt-1.5 text-center text-caption text-text-tertiary">
+                {t("auth.googleNeedsLegal")}
+              </p>
+            ) : null
+          }
+        />
 
         <p className="mt-6 text-center text-sm text-text-secondary">
           {t("auth.hasAccount")}{" "}
           <Link
-            href="/login"
+            href={explicitNext ? `/login?next=${encodeURIComponent(explicitNext)}` : "/login"}
             className="font-medium text-accent-soft underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
           >
             {t("auth.loginCta")}
@@ -267,11 +374,11 @@ export default function RegisterPage() {
         initialCooldownSeconds={60}
         onVerified={() => {
           setPendingVerifyEmail(null);
-          router.replace("/bienvenue");
+          router.replace(explicitNext ?? "/bienvenue");
         }}
         onLater={() => {
           setPendingVerifyEmail(null);
-          router.replace("/bienvenue");
+          router.replace(explicitNext ?? "/bienvenue");
         }}
       />
     </main>

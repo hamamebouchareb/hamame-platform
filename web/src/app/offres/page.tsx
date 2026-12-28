@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
@@ -25,6 +25,7 @@ import { PackCard } from "@/components/PackCard";
 import { LegalBackRow } from "@/components/LegalBackRow";
 import type {
   Entitlements,
+  Faculty,
   PackOrderSummary,
   PacksCatalogResponse,
   PricingSettings,
@@ -45,6 +46,8 @@ interface MyOrdersResponse {
 
 type OffersTab = "catalog" | "mine";
 type StudyTrack = "medecine" | "dentaire" | "pharmacie";
+
+const DEFAULT_FACULTY_SLUG = "fac-alger";
 
 const STUDY_TRACKS: readonly { id: StudyTrack; labelKey: I18nKey; soon: boolean }[] = [
   { id: "medecine", labelKey: "onboard.trackMed", soon: false },
@@ -96,21 +99,12 @@ function OffersPageContent() {
     setTabOverride({ urlTabParam, tab: nextTab });
   }
 
+  const urlFacultyParam = searchParams.get("faculty");
   const [selectedTrack, setSelectedTrack] = useState<StudyTrack>("medecine");
-  const [selectedFaculty, setSelectedFaculty] = useState<string>("");
+  const [userPickedFaculty, setUserPickedFaculty] = useState<string | null>(null);
   const [annalesScope, setAnnalesScope] = useState<"national" | "faculty">("national");
   const [copiedRef, setCopiedRef] = useState(false);
-  const facultyAutoApplied = useRef(false);
 
-  const packsEndpoint =
-    selectedFaculty
-      ? `/packs?faculty=${encodeURIComponent(selectedFaculty)}`
-      : "/packs";
-
-  const packsRes = useApiResource<PacksCatalogResponse>(packsEndpoint);
-  const nationalCatalogRes = useApiResource<PacksCatalogResponse>(
-    selectedFaculty && annalesScope === "national" ? "/packs" : null
-  );
   const plans = useApiResource<{ plans: PlanRow[] }>("/plans");
   const entitlementsRes = useApiResource<Entitlements>(
     isAuthed ? "/subscriptions/me/entitlements" : null
@@ -127,30 +121,49 @@ function OffersPageContent() {
   const premium = entitlementsRes.data?.premium ?? null;
   const activePackAccess = premium?.packAccess ?? null;
 
-  // Auto-select a concrete faculty so Externat packs are always scoped to a single faculty:
-  // active Premium faculty -> user profile faculty -> first available faculty.
+  // Resolve user's profile faculty slug deterministically before fetching /packs
+  // so the very first /packs request is already scoped to the right faculty.
+  const needsProfileFacultySlug = Boolean(
+    isAuthed && userFacultyId && !activePackAccess?.facultySlug && !urlFacultyParam
+  );
+  const facultiesLookupRes = useApiResource<{ faculties: Faculty[] }>(
+    needsProfileFacultySlug ? "/faculties" : null
+  );
+  const profileFacultySlug = useMemo(() => {
+    if (!userFacultyId || !facultiesLookupRes.data?.faculties) return null;
+    return facultiesLookupRes.data.faculties.find((f) => f.id === userFacultyId)?.slug ?? null;
+  }, [userFacultyId, facultiesLookupRes.data]);
+
+  const waitingForInitialFaculty =
+    !isHydrated ||
+    (isAuthed && entitlementsRes.isLoading && !entitlementsRes.data) ||
+    (needsProfileFacultySlug && facultiesLookupRes.isLoading && !facultiesLookupRes.data);
+
+  const resolvedInitialFaculty = waitingForInitialFaculty
+    ? null
+    : (urlFacultyParam?.trim() ||
+        (isAuthed ? (activePackAccess?.facultySlug ?? profileFacultySlug) : null) ||
+        DEFAULT_FACULTY_SLUG);
+
+  const selectedFaculty = userPickedFaculty ?? resolvedInitialFaculty ?? "";
+
+  const packsEndpoint = selectedFaculty
+    ? `/packs?faculty=${encodeURIComponent(selectedFaculty)}`
+    : null;
+
+  const packsRes = useApiResource<PacksCatalogResponse>(packsEndpoint);
+  const nationalCatalogRes = useApiResource<PacksCatalogResponse>(
+    selectedFaculty && annalesScope === "national" ? "/packs" : null
+  );
+
+  // If the resolved/default faculty slug isn't present in the live catalog, fall back to faculties[0].
   useEffect(() => {
-    if (facultyAutoApplied.current || !packsRes.data?.faculties || packsRes.data.faculties.length === 0) return;
-    if (isAuthed && entitlementsRes.isLoading && !entitlementsRes.data) return;
-    const preferredSlug = isAuthed ? (activePackAccess?.facultySlug ?? null) : null;
-    const preferredId = isAuthed ? (activePackAccess?.facultyId ?? userFacultyId) : null;
-    facultyAutoApplied.current = true;
-    const match =
-      (preferredSlug ? packsRes.data.faculties.find((f) => f.slug === preferredSlug) : null) ??
-      (preferredId ? packsRes.data.faculties.find((f) => f.facultyId === preferredId) : null) ??
-      packsRes.data.faculties[0];
-    if (match) {
-      queueMicrotask(() => setSelectedFaculty(match.slug));
+    const list = packsRes.data?.faculties;
+    if (!list || list.length === 0 || !selectedFaculty) return;
+    if (!list.some((f) => f.slug === selectedFaculty)) {
+      queueMicrotask(() => setUserPickedFaculty(list[0].slug));
     }
-  }, [
-    isAuthed,
-    activePackAccess?.facultySlug,
-    activePackAccess?.facultyId,
-    userFacultyId,
-    packsRes.data,
-    entitlementsRes.isLoading,
-    entitlementsRes.data,
-  ]);
+  }, [packsRes.data?.faculties, selectedFaculty]);
 
   const ownedPackAccesses = useMemo(() => {
     const list = entitlementsRes.data?.premium?.packAccesses;
@@ -172,30 +185,47 @@ function OffersPageContent() {
   }, [userYearId, profileYearsRes.data]);
   const userYearNumber = useMemo(() => extractYearNumber(userYearLabel), [userYearLabel]);
 
-  const allPacksFree = isAllPacksFree(packsRes.data);
-
   const faculties = useMemo(() => packsRes.data?.faculties ?? [], [packsRes.data]);
   const activeFacultyObj = faculties.find((f) => f.slug === selectedFaculty) ?? faculties[0] ?? null;
+  const activeFacultySlug = activeFacultyObj?.slug ?? (selectedFaculty || null);
+  const packsMatchActiveFaculty =
+    Boolean(activeFacultySlug) && packsRes.data?.selectedFaculty === activeFacultySlug;
+  const allPacksFree = packsMatchActiveFaculty && isAllPacksFree(packsRes.data);
   const userFacultySlug = useMemo(
     () => (userFacultyId ? (faculties.find((f) => f.facultyId === userFacultyId)?.slug ?? null) : null),
     [userFacultyId, faculties]
   );
 
   const annalesPacks = useMemo(() => {
-    const source =
-      annalesScope === "national" && selectedFaculty
-        ? (nationalCatalogRes.data?.packs ?? packsRes.data?.packs ?? [])
+    if (annalesScope === "national") {
+      const source = selectedFaculty
+        ? (nationalCatalogRes.data?.packs ?? [])
         : (packsRes.data?.packs ?? []);
-    return source.filter((p) => p.kind === "annales" && p.accessMode !== "hidden");
-  }, [annalesScope, selectedFaculty, nationalCatalogRes.data, packsRes.data]);
-  const externatPacks = useMemo(
-    () => (packsRes.data?.packs ?? []).filter((p) => p.kind === "externat" && p.accessMode !== "hidden"),
-    [packsRes.data]
-  );
-  const residanatPacks = useMemo(
-    () => (packsRes.data?.packs ?? []).filter((p) => p.kind === "residanat" && p.accessMode !== "hidden"),
-    [packsRes.data]
-  );
+      return source.filter((p) => p.kind === "annales" && p.accessMode !== "hidden");
+    }
+    if (!packsMatchActiveFaculty) return [];
+    return (packsRes.data?.packs ?? []).filter(
+      (p) => p.kind === "annales" && p.accessMode !== "hidden"
+    );
+  }, [annalesScope, selectedFaculty, nationalCatalogRes.data, packsRes.data, packsMatchActiveFaculty]);
+  const externatPacks = useMemo(() => {
+    if (!packsMatchActiveFaculty) return [];
+    return (packsRes.data?.packs ?? []).filter(
+      (p) => p.kind === "externat" && p.accessMode !== "hidden"
+    );
+  }, [packsRes.data, packsMatchActiveFaculty]);
+  const residanatPacks = useMemo(() => {
+    if (!packsMatchActiveFaculty) return [];
+    const all = (packsRes.data?.packs ?? []).filter(
+      (p) => p.kind === "residanat" && p.accessMode !== "hidden"
+    );
+    if (!activeFacultySlug) return all;
+    return all.filter(
+      (p) =>
+        p.facultySlug === activeFacultySlug ||
+        p.packKey === `residanat-${activeFacultySlug}`
+    );
+  }, [packsRes.data, packsMatchActiveFaculty, activeFacultySlug]);
   const annalesAreFree = annalesPacks.length > 0 && annalesPacks.every((p) => p.accessMode === "free");
   const externatAreFree = externatPacks.length > 0 && externatPacks.every((p) => p.accessMode === "free");
   const residanatAreFree = residanatPacks.length > 0 && residanatPacks.every((p) => p.accessMode === "free");
@@ -203,8 +233,9 @@ function OffersPageContent() {
   const settings = packsRes.data?.pricingSettings ?? ordersRes.data?.pricingSettings;
   const freePlan = plans.data?.plans.find((plan) => plan.name === "free");
   const premPlan = plans.data?.plans.find((plan) => plan.name === "premium");
-  const freeAi = freePlan?.features.aiCredits?.dailyAllowance ?? 5;
-  const premiumAi = premPlan?.features.aiCredits?.dailyAllowance ?? 30;
+  const freeAi = freePlan?.features.aiCredits?.dailyAllowance ?? null;
+  const premiumAi = premPlan?.features.aiCredits?.dailyAllowance ?? null;
+  const plansLoading = plans.isLoading && !plans.data;
 
   const selectedTrackLabel =
     selectedTrack === "dentaire"
@@ -256,7 +287,7 @@ function OffersPageContent() {
   }
 
   const catalogError = packsRes.error ?? plans.error;
-  const catalogLoading = packsRes.isLoading && !packsRes.data;
+  const catalogLoading = waitingForInitialFaculty || (packsRes.isLoading && !packsRes.data);
 
   const content = (
     <div className="mt-section-gap flex flex-col gap-section-gap overflow-x-clip" data-offers>
@@ -485,7 +516,9 @@ function OffersPageContent() {
                               key={fac.slug}
                               type="button"
                               aria-pressed={active}
-                              onClick={() => setSelectedFaculty(fac.slug)}
+                              onClick={() => {
+                                setUserPickedFaculty(fac.slug);
+                              }}
                               className={cx(
                                 "inline-flex min-h-touch-target shrink-0 items-center gap-2 rounded-pill border px-3.5 text-meta font-semibold transition",
                                 active
@@ -500,7 +533,7 @@ function OffersPageContent() {
                                   active ? "bg-white/20 text-white" : "bg-surface-3 text-text-secondary"
                                 )}
                               >
-                                {totalFacCount.toLocaleString()}
+                                {formatNumber(totalFacCount, lang)}
                               </span>
                             </button>
                           );
@@ -560,7 +593,7 @@ function OffersPageContent() {
                           </h2>
                           {annalesAreFree ? (
                             <span className="rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-semibold text-success">
-                              {t("packs.freeBadge")}
+                              {t("packs.alwaysFreeBadge")}
                             </span>
                           ) : null}
                         </div>
@@ -609,6 +642,22 @@ function OffersPageContent() {
                         ))}
                       </div>
                     </section>
+                  ) : null}
+
+                  {/* Loading placeholder while faculty-scoped packs are syncing */}
+                  {!packsMatchActiveFaculty ? (
+                    <div
+                      className="grid grid-cols-1 gap-card-gap sm:grid-cols-2 lg:grid-cols-3"
+                      aria-busy="true"
+                    >
+                      {[0, 1, 2].map((i) => (
+                        <LoadingSkeleton
+                          key={i}
+                          className="h-48 w-full rounded-card-lg"
+                          ariaLabel={t("common.loading")}
+                        />
+                      ))}
+                    </div>
                   ) : null}
 
                   {/* Pack Cards — Externat */}
@@ -731,7 +780,11 @@ function OffersPageContent() {
                             </li>
                             <li className="flex items-start gap-2">
                               <Icon name="check" size={16} className="mt-0.5 shrink-0 text-success" />
-                              <span>{t("offers.aiPerDay", { n: freeAi })}</span>
+                              {plansLoading ? (
+                                <LoadingSkeleton className="mt-0.5 h-4 w-40" ariaLabel={t("common.loading")} />
+                              ) : freeAi !== null ? (
+                                <span>{t("offers.aiPerDay", { n: formatNumber(freeAi, lang) })}</span>
+                              ) : null}
                             </li>
                           </ul>
                         </Card>
@@ -746,7 +799,13 @@ function OffersPageContent() {
                             </li>
                             <li className="flex items-start gap-2">
                               <Icon name="check" size={16} className="mt-0.5 shrink-0 text-accent-primary" />
-                              <span className="font-medium">{t("offers.aiPerDayPremium", { n: premiumAi })}</span>
+                              {plansLoading ? (
+                                <LoadingSkeleton className="mt-0.5 h-4 w-40" ariaLabel={t("common.loading")} />
+                              ) : premiumAi !== null ? (
+                                <span className="font-medium">
+                                  {t("offers.aiPerDayPremium", { n: formatNumber(premiumAi, lang) })}
+                                </span>
+                              ) : null}
                             </li>
                           </ul>
                         </Card>

@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
+import { buildLoginRedirectUrl } from "@/lib/safe-next";
 
 const SKIP_KEY = "hamame_onboarding_skip";
 
@@ -33,7 +34,11 @@ export function useRequireAuth() {
   useEffect(() => {
     if (!isHydrated) return;
     if (!user) {
-      router.replace("/login");
+      const currentUrl =
+        typeof window !== "undefined"
+          ? `${window.location.pathname}${window.location.search}`
+          : pathname;
+      router.replace(buildLoginRedirectUrl(currentUrl));
       return;
     }
     const incomplete = !user.facultyId || !user.yearId;

@@ -184,4 +184,51 @@ describe("GET /api/public/landing-summary", () => {
       }
     );
   });
+
+  it("treats freeDailyQcmLimit as unlimited (null) when dailyQuestionLimit is not explicitly set", async () => {
+    invalidatePublicStatsCache();
+    invalidatePackConfigCache();
+
+    await withPrismaStubs(
+      {
+        $queryRaw: async () => [
+          {
+            total_questions: 254533,
+            total_qroc: 7053,
+            externat_questions: 220100,
+            residanat_questions: 34433,
+            annales_questions: 34433,
+            explained_questions: 251987,
+            total_modules: 89,
+          },
+        ],
+        faculty: { count: async () => 11 },
+        packConfig: {
+          findMany: async () => [
+            { configKey: "annales-national", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
+            { configKey: "externat-y1", accessMode: "premium", price1MonthDzd: 600, price3MonthsDzd: 1500, price1YearDzd: 3000 },
+          ],
+        },
+        plan: {
+          findMany: async () => [
+            { name: "free", priceDzd: 0, features: { aiCredits: { dailyAllowance: 7, monthlyAllowance: 210 } } },
+            { name: "premium", priceDzd: 600, features: { aiCredits: { dailyAllowance: 40, monthlyAllowance: 1200 } } },
+          ],
+        },
+      },
+      async () => {
+        const resObj = makeRes();
+        await getLandingSummaryHandler({} as Request, resObj.res, (err) => {
+          if (err) throw err;
+        });
+        assert.equal(resObj.getStatus(), 200);
+        const data = resObj.getBody() as LandingSummaryResponse;
+        assert.equal(data.limits.freeDailyQcmLimit, null);
+        assert.equal(data.limits.freeDailyAiCredits, 7);
+        assert.equal(data.limits.paidDailyAiCredits, 40);
+        assert.equal(data.freeModeActive, false);
+        assert.ok(data.packs.some((p) => p.slug === "annales-national" && p.isFree && p.priceDzd === 0));
+      }
+    );
+  });
 });

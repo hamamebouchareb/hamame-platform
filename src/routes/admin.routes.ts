@@ -2276,7 +2276,7 @@ async function listAdminPacks(_req: Request, res: Response, next: NextFunction) 
       buildRow({
         configKey: "residanat-national",
         group: "residanat",
-        label: "Résidanat — National",
+        label: "Résidanat — Défaut (par faculté)",
         parentKey: null,
         groupSummary: summarizeParentGroupModes(resChildModes),
       })
@@ -2517,6 +2517,7 @@ async function updateAdminPricingSettings(req: Request, res: Response, next: Nex
       },
     });
     invalidatePricingSettingsCache();
+    invalidatePublicStatsCache();
     invalidatePacksCaches();
     res.status(200).json({ settings: row });
   } catch (err) {

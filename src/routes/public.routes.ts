@@ -7,7 +7,7 @@ import {
   parseAiCreditAllowances,
   pickHighestAiAllowances,
 } from "../lib/ai/credits";
-import { FALLBACK_DAILY_QUESTION_LIMIT, parsePlanFeatures } from "../lib/entitlements";
+import { parsePlanFeatures } from "../lib/entitlements";
 
 export interface PublicStatsPack {
   id: string;
@@ -71,6 +71,7 @@ export interface LandingSummaryResponse {
 const CACHE_TTL_MS = 30 * 60_000;
 const LANDING_CACHE_TTL_MS = 5 * 60_000;
 
+let cacheGeneration = 0;
 let cachedStats: { expiresAt: number; data: PublicStatsResponse } | null = null;
 let inFlightStats: Promise<PublicStatsResponse> | null = null;
 
@@ -136,8 +137,11 @@ const FEATURED_PUBLIC_PACKS: readonly {
 ];
 
 export function invalidatePublicStatsCache(): void {
+  cacheGeneration += 1;
   cachedStats = null;
   cachedLandingSummary = null;
+  inFlightStats = null;
+  inFlightLandingSummary = null;
 }
 
 /**
@@ -223,13 +227,15 @@ async function loadPublicStats(): Promise<PublicStatsResponse> {
   for (const def of FEATURED_PUBLIC_PACKS) {
     const cfg = resolvePackConfig(configsMap, def.slug);
     if (cfg.accessMode === "hidden") continue;
+    const isAlwaysFree = def.category === "annales";
     const pricing = buildPackPricing(def.slug, cfg);
+    const isFree = isAlwaysFree || cfg.accessMode === "free";
     packs.push({
       id: def.slug,
       slug: def.slug,
       title: def.title,
-      accessMode: cfg.accessMode,
-      priceDzd: cfg.accessMode === "free" ? 0 : pricing.durations["1m"].finalDzd,
+      accessMode: isAlwaysFree ? "free" : cfg.accessMode,
+      priceDzd: isFree ? 0 : pricing.durations["1m"].finalDzd,
       durationDays: DURATION_META["1m"].days,
     });
     if (packs.length >= 6) break;
@@ -267,9 +273,10 @@ async function loadLandingSummary(): Promise<LandingSummaryResponse> {
   for (const def of FEATURED_PUBLIC_PACKS) {
     const cfg = resolvePackConfig(configsMap, def.slug);
     if (cfg.accessMode === "hidden") continue;
+    const isAlwaysFree = def.category === "annales";
     const pricing = buildPackPricing(def.slug, cfg);
     const tier1m = pricing.durations["1m"];
-    const isFree = cfg.accessMode === "free" || tier1m.finalDzd === 0;
+    const isFree = isAlwaysFree || cfg.accessMode === "free" || tier1m.finalDzd === 0;
     const originalPriceDzd =
       !isFree && tier1m.originalDzd > tier1m.finalDzd ? tier1m.originalDzd : null;
     packs.push({
@@ -306,11 +313,11 @@ async function loadLandingSummary(): Promise<LandingSummaryResponse> {
   const freeDailyQcmLimit =
     typeof rawFreeQcmLimit === "number" && Number.isInteger(rawFreeQcmLimit) && rawFreeQcmLimit > 0
       ? rawFreeQcmLimit
-      : rawFreeQcmLimit === 0
-        ? null
-        : FALLBACK_DAILY_QUESTION_LIMIT;
+      : null;
 
-  const freeModeActive = packs.length > 0 && packs.every((p) => p.isFree || p.priceDzd === 0);
+  const paidCategoryPacks = packs.filter((p) => p.category !== "annales");
+  const freeModeActive =
+    paidCategoryPacks.length > 0 && paidCategoryPacks.every((p) => p.isFree || p.priceDzd === 0);
 
   return {
     stats: {
@@ -340,14 +347,20 @@ async function getLandingSummaryCached(): Promise<LandingSummaryResponse> {
     return cachedLandingSummary.data;
   }
   if (!inFlightLandingSummary) {
-    inFlightLandingSummary = loadLandingSummary()
+    const gen = cacheGeneration;
+    const pending = loadLandingSummary()
       .then((data) => {
-        cachedLandingSummary = { expiresAt: Date.now() + LANDING_CACHE_TTL_MS, data };
+        if (gen === cacheGeneration) {
+          cachedLandingSummary = { expiresAt: Date.now() + LANDING_CACHE_TTL_MS, data };
+        }
         return data;
       })
       .finally(() => {
-        inFlightLandingSummary = null;
+        if (inFlightLandingSummary === pending) {
+          inFlightLandingSummary = null;
+        }
       });
+    inFlightLandingSummary = pending;
   }
   if (cachedLandingSummary) {
     inFlightLandingSummary.catch(() => {});
@@ -362,14 +375,20 @@ async function getPublicStatsCached(): Promise<PublicStatsResponse> {
     return cachedStats.data;
   }
   if (!inFlightStats) {
-    inFlightStats = loadPublicStats()
+    const gen = cacheGeneration;
+    const pending = loadPublicStats()
       .then((data) => {
-        cachedStats = { expiresAt: Date.now() + CACHE_TTL_MS, data };
+        if (gen === cacheGeneration) {
+          cachedStats = { expiresAt: Date.now() + CACHE_TTL_MS, data };
+        }
         return data;
       })
       .finally(() => {
-        inFlightStats = null;
+        if (inFlightStats === pending) {
+          inFlightStats = null;
+        }
       });
+    inFlightStats = pending;
   }
   if (cachedStats) {
     // Serve slightly stale stats immediately while refreshing in the background.
@@ -399,7 +418,7 @@ export async function getLandingSummaryHandler(
 ): Promise<void> {
   try {
     const data = await getLandingSummaryCached();
-    res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
+    res.setHeader("Cache-Control", "no-cache");
     res.status(200).json(data);
   } catch (err) {
     next(err);

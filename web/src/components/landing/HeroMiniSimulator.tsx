@@ -461,7 +461,7 @@ export function HeroMiniSimulator() {
               aria-selected={active}
               onClick={() => goToIndex(idx)}
               className={cx(
-                "min-h-[40px] min-w-0 truncate whitespace-nowrap rounded-pill px-1.5 py-1.5 text-xs font-semibold transition duration-200 ease-standard motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:px-3 sm:text-sm",
+                "min-h-[40px] min-w-0 truncate whitespace-nowrap rounded-pill px-1 py-1.5 text-xs font-semibold transition duration-200 ease-standard motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:px-2.5 sm:text-sm",
                 active
                   ? "bg-accent-primary text-on-accent shadow-card"
                   : isQroc
@@ -507,7 +507,7 @@ export function HeroMiniSimulator() {
           {/* Free-text QROC input (text-[16px] prevents iOS Safari auto-zoom) */}
           <div className="mt-3">
             <textarea
-              rows={3}
+              rows={4}
               value={qrocText}
               disabled={qrocTyping || qrocGrading}
               onChange={(e) => {
@@ -516,7 +516,7 @@ export function HeroMiniSimulator() {
               }}
               placeholder={t("landing.qrocDemoPlaceholder")}
               aria-label={t("landing.qrocDemoInputAria")}
-              className="w-full resize-none rounded-input border border-border bg-surface-2/80 px-3 py-2 text-[16px] leading-snug text-text-primary placeholder:text-text-tertiary focus:border-accent-primary focus:outline-none disabled:opacity-75"
+              className="min-h-[112px] w-full resize-none rounded-input border border-border bg-surface-2/80 px-3 py-2.5 text-[16px] leading-snug text-text-primary placeholder:text-text-tertiary focus:border-accent-primary focus:outline-none disabled:opacity-75"
             />
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
               <button

@@ -1,21 +1,25 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useLanguage } from "@/context/LanguageContext";
 import { apiFetch } from "@/lib/api";
 
 /**
  * "Continue with Google" button. Renders nothing unless the backend reports
  * Google as configured (GET /api/auth/providers) — unconfigured servers show
- * no dead button. Clicking fetches a fresh authorization URL (with CSRF
- * state) and hands off to Google with a full redirect.
+ * no dead button or empty vertical gap. Clicking fetches a fresh authorization
+ * URL (with CSRF state) and hands off to Google with a full redirect.
  */
 export function GoogleSignInButton({
   className,
+  wrapperClassName,
+  helperText,
   disabled = false,
   onError,
 }: {
   className?: string;
+  wrapperClassName?: string;
+  helperText?: ReactNode;
   disabled?: boolean;
   onError?: (message: string) => void;
 }) {
@@ -54,10 +58,7 @@ export function GoogleSignInButton({
     };
   }, []);
 
-  if (status === "loading") {
-    return <div className={"min-h-[48px] w-full " + (className ?? "")} aria-hidden="true" />;
-  }
-  if (status === "disabled") return null;
+  if (status !== "enabled") return null;
 
   async function start() {
     if (disabled || starting) return;
@@ -78,7 +79,7 @@ export function GoogleSignInButton({
   }
 
   return (
-    <div className="w-full">
+    <div className={"w-full " + (wrapperClassName ?? "")}>
       <button
         type="button"
         onClick={() => void start()}
@@ -108,6 +109,7 @@ export function GoogleSignInButton({
         </svg>
         {starting ? t("settings.pushLoading") : t("auth.googleCta")}
       </button>
+      {helperText}
       {localError ? (
         <p role="alert" className="mt-2 rounded-control border border-danger/40 bg-surface-2 px-3 py-2 text-sm text-danger">
           {localError}
