@@ -807,6 +807,7 @@ export async function updatePlan(req: Request, res: Response, next: NextFunction
       },
     });
     invalidateActivePlansCache();
+    invalidatePublicStatsCache();
 
     res.status(200).json({ plan: serializePlan(updated) });
   } catch (err) {

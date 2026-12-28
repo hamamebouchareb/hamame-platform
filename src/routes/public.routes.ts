@@ -2,6 +2,12 @@ import { NextFunction, Request, Response, Router } from "express";
 import { prisma } from "../lib/prisma";
 import { loadPackConfigsMap, resolvePackConfig, type PackAccessMode } from "../lib/pack-scope";
 import { buildPackPricing, DURATION_META } from "../lib/pack-pricing";
+import {
+  FALLBACK_AI_CREDITS,
+  parseAiCreditAllowances,
+  pickHighestAiAllowances,
+} from "../lib/ai/credits";
+import { FALLBACK_DAILY_QUESTION_LIMIT, parsePlanFeatures } from "../lib/entitlements";
 
 export interface PublicStatsPack {
   id: string;
@@ -14,6 +20,7 @@ export interface PublicStatsPack {
 
 export interface PublicStatsResponse {
   totalQuestions: number;
+  totalQroc?: number;
   externatQuestions: number;
   residanatQuestions: number;
   annalesQuestions: number;
@@ -23,26 +30,114 @@ export interface PublicStatsResponse {
   packs: PublicStatsPack[];
 }
 
+export interface LandingSummaryPack {
+  id: string;
+  slug: string;
+  name: string;
+  category: "annales" | "externat" | "residanat";
+  priceDzd: number;
+  originalPriceDzd: number | null;
+  isFree: boolean;
+  durationDays: number;
+  durationLabel: string;
+  description: string;
+}
+
+export interface LandingSummaryLimits {
+  freeDailyAiCredits: number;
+  paidDailyAiCredits: number;
+  /** Numeric daily QCM cap for free tier, or null when unlimited ("Illimité"). */
+  freeDailyQcmLimit: number | null;
+  /** Numeric daily QCM cap for paid tier, or null when unlimited ("Illimité"). */
+  paidDailyQcmLimit: number | null;
+}
+
+export interface LandingSummaryResponse {
+  stats: {
+    totalQuestions: number;
+    totalQroc: number;
+    externatQuestions: number;
+    residanatQuestions: number;
+    annalesQuestions: number;
+    explainedPercent: number;
+    totalModules: number;
+    totalFaculties: number;
+  };
+  packs: LandingSummaryPack[];
+  limits: LandingSummaryLimits;
+  freeModeActive: boolean;
+}
+
 const CACHE_TTL_MS = 30 * 60_000;
+const LANDING_CACHE_TTL_MS = 5 * 60_000;
 
 let cachedStats: { expiresAt: number; data: PublicStatsResponse } | null = null;
 let inFlightStats: Promise<PublicStatsResponse> | null = null;
 
+let cachedLandingSummary: { expiresAt: number; data: LandingSummaryResponse } | null = null;
+let inFlightLandingSummary: Promise<LandingSummaryResponse> | null = null;
+
 // Featured catalog order for the public landing page preview.
 // Mirrors the canonical packs served by GET /api/packs and respects PackConfig overrides.
-const FEATURED_PUBLIC_PACKS: readonly { slug: string; title: string }[] = [
-  { slug: "annales-national", title: "Pack Annales Officielles" },
-  { slug: "externat-y1", title: "Externat — 1re année" },
-  { slug: "externat-y4", title: "Externat — 4e année" },
-  { slug: "residanat-fac-alger", title: "Résidanat — Alger" },
-  { slug: "externat-y2", title: "Externat — 2e année" },
-  { slug: "externat-y3", title: "Externat — 3e année" },
-  { slug: "externat-y5", title: "Externat — 5e année" },
-  { slug: "externat-y6", title: "Externat — 6e année" },
+const FEATURED_PUBLIC_PACKS: readonly {
+  slug: string;
+  title: string;
+  category: "annales" | "externat" | "residanat";
+  description: string;
+}[] = [
+  {
+    slug: "annales-national",
+    title: "Pack Annales Officielles",
+    category: "annales",
+    description: "Sujets officiels corrigés de Résidanat & Externat, accessibles gratuitement.",
+  },
+  {
+    slug: "externat-y1",
+    title: "Externat — 1re année",
+    category: "externat",
+    description: "Modules précliniques 1re année avec QCM, QCS, QROC et explications IA.",
+  },
+  {
+    slug: "externat-y4",
+    title: "Externat — 4e année",
+    category: "externat",
+    description: "Modules cliniques 4e année par faculté avec double notation /20 et SM-2.",
+  },
+  {
+    slug: "residanat-fac-alger",
+    title: "Résidanat — Alger",
+    category: "residanat",
+    description: "Préparation complète au concours de Résidanat avec simulations et QROCs.",
+  },
+  {
+    slug: "externat-y2",
+    title: "Externat — 2e année",
+    category: "externat",
+    description: "Unités intégrées 2e année avec fiches et suivi par module.",
+  },
+  {
+    slug: "externat-y3",
+    title: "Externat — 3e année",
+    category: "externat",
+    description: "Unités intégrées & paraclinique 3e année avec révision espacée.",
+  },
+  {
+    slug: "externat-y5",
+    title: "Externat — 5e année",
+    category: "externat",
+    description: "Modules cliniques 5e année avec images HD (ECG, radios, scanners).",
+  },
+  {
+    slug: "externat-y6",
+    title: "Externat — 6e année",
+    category: "externat",
+    description: "Modules cliniques 6e année et préparation aux examens finaux.",
+  },
 ];
 
 export function invalidatePublicStatsCache(): void {
   cachedStats = null;
+  cachedLandingSummary = null;
 }
 
 /**
@@ -72,6 +167,7 @@ async function loadPublicStats(): Promise<PublicStatsResponse> {
   const [countsRow] = await prisma.$queryRaw<
     {
       total_questions: number;
+      total_qroc: number;
       externat_questions: number;
       residanat_questions: number;
       annales_questions: number;
@@ -81,6 +177,7 @@ async function loadPublicStats(): Promise<PublicStatsResponse> {
   >`
     SELECT
       COUNT(*)::int AS total_questions,
+      COUNT(*) FILTER (WHERE q.type = 'QROC')::int AS total_qroc,
       COUNT(*) FILTER (WHERE y.label <> 'Résidanat')::int AS externat_questions,
       COUNT(*) FILTER (WHERE y.label = 'Résidanat')::int AS residanat_questions,
       COUNT(*) FILTER (WHERE y.label = 'Résidanat' AND q.exam_year IS NOT NULL)::int AS annales_questions,
@@ -139,6 +236,7 @@ async function loadPublicStats(): Promise<PublicStatsResponse> {
   }
 
   const totalQuestions = countsRow?.total_questions ?? 0;
+  const totalQroc = countsRow?.total_qroc ?? 0;
   const externatQuestions = countsRow?.externat_questions ?? 0;
   const residanatQuestions = countsRow?.residanat_questions ?? 0;
   const annalesQuestions = countsRow?.annales_questions ?? 0;
@@ -149,6 +247,7 @@ async function loadPublicStats(): Promise<PublicStatsResponse> {
 
   return {
     totalQuestions,
+    totalQroc,
     externatQuestions,
     residanatQuestions,
     annalesQuestions,
@@ -157,6 +256,104 @@ async function loadPublicStats(): Promise<PublicStatsResponse> {
     totalFaculties,
     packs,
   };
+}
+
+async function loadLandingSummary(): Promise<LandingSummaryResponse> {
+  // Sequential awaits only (session-pooler safe, never Promise.all around Prisma).
+  const statsData = await loadPublicStats();
+  const configsMap = await loadPackConfigsMap(prisma);
+
+  const packs: LandingSummaryPack[] = [];
+  for (const def of FEATURED_PUBLIC_PACKS) {
+    const cfg = resolvePackConfig(configsMap, def.slug);
+    if (cfg.accessMode === "hidden") continue;
+    const pricing = buildPackPricing(def.slug, cfg);
+    const tier1m = pricing.durations["1m"];
+    const isFree = cfg.accessMode === "free" || tier1m.finalDzd === 0;
+    const originalPriceDzd =
+      !isFree && tier1m.originalDzd > tier1m.finalDzd ? tier1m.originalDzd : null;
+    packs.push({
+      id: def.slug,
+      slug: def.slug,
+      name: def.title,
+      category: def.category,
+      priceDzd: isFree ? 0 : tier1m.finalDzd,
+      originalPriceDzd,
+      isFree,
+      durationDays: DURATION_META["1m"].days,
+      durationLabel: `${DURATION_META["1m"].days} j`,
+      description: def.description,
+    });
+    if (packs.length >= 6) break;
+  }
+
+  const activePlans = await prisma.plan.findMany({
+    where: { isActive: true },
+    select: { name: true, priceDzd: true, features: true },
+  });
+
+  const freePlan = activePlans.find((p) => p.name === "free" || Number(p.priceDzd ?? 0) === 0);
+  const paidPlans = activePlans.filter((p) => Number(p.priceDzd ?? 0) > 0 && p.name !== "free");
+
+  const freeAi = parseAiCreditAllowances(freePlan?.features) ?? { ...FALLBACK_AI_CREDITS };
+  const paidAi = pickHighestAiAllowances(paidPlans.map((p) => p.features)) ?? {
+    dailyAllowance: Math.max(freeAi.dailyAllowance, 30),
+    monthlyAllowance: Math.max(freeAi.monthlyAllowance, 900),
+  };
+
+  const freeFeatures = parsePlanFeatures(freePlan?.features);
+  const rawFreeQcmLimit = freeFeatures?.dailyQuestionLimit;
+  const freeDailyQcmLimit =
+    typeof rawFreeQcmLimit === "number" && Number.isInteger(rawFreeQcmLimit) && rawFreeQcmLimit > 0
+      ? rawFreeQcmLimit
+      : rawFreeQcmLimit === 0
+        ? null
+        : FALLBACK_DAILY_QUESTION_LIMIT;
+
+  const freeModeActive = packs.length > 0 && packs.every((p) => p.isFree || p.priceDzd === 0);
+
+  return {
+    stats: {
+      totalQuestions: statsData.totalQuestions,
+      totalQroc: statsData.totalQroc ?? 0,
+      externatQuestions: statsData.externatQuestions,
+      residanatQuestions: statsData.residanatQuestions,
+      annalesQuestions: statsData.annalesQuestions,
+      explainedPercent: statsData.explainedPercent,
+      totalModules: statsData.totalModules,
+      totalFaculties: statsData.totalFaculties,
+    },
+    packs,
+    limits: {
+      freeDailyAiCredits: freeAi.dailyAllowance,
+      paidDailyAiCredits: paidAi.dailyAllowance,
+      freeDailyQcmLimit,
+      paidDailyQcmLimit: null,
+    },
+    freeModeActive,
+  };
+}
+
+async function getLandingSummaryCached(): Promise<LandingSummaryResponse> {
+  const now = Date.now();
+  if (cachedLandingSummary && now < cachedLandingSummary.expiresAt) {
+    return cachedLandingSummary.data;
+  }
+  if (!inFlightLandingSummary) {
+    inFlightLandingSummary = loadLandingSummary()
+      .then((data) => {
+        cachedLandingSummary = { expiresAt: Date.now() + LANDING_CACHE_TTL_MS, data };
+        return data;
+      })
+      .finally(() => {
+        inFlightLandingSummary = null;
+      });
+  }
+  if (cachedLandingSummary) {
+    inFlightLandingSummary.catch(() => {});
+    return cachedLandingSummary.data;
+  }
+  return inFlightLandingSummary;
 }
 
 async function getPublicStatsCached(): Promise<PublicStatsResponse> {
@@ -194,5 +391,22 @@ router.get("/stats", async (_req: Request, res: Response, next: NextFunction) =>
     next(err);
   }
 });
+
+export async function getLandingSummaryHandler(
+  _req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const data = await getLandingSummaryCached();
+    res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
+    res.status(200).json(data);
+  } catch (err) {
+    next(err);
+  }
+}
+
+// GET /api/public/landing-summary — lightweight 5-minute cached live stats, packs, limits & free-mode for `/`
+router.get("/landing-summary", getLandingSummaryHandler);
 
 export default router;

@@ -1,0 +1,187 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import type { NextFunction, Request, Response } from "express";
+import { prisma } from "../lib/prisma";
+import { invalidatePackConfigCache } from "../lib/pack-scope";
+import {
+  getLandingSummaryHandler,
+  invalidatePublicStatsCache,
+  type LandingSummaryResponse,
+} from "./public.routes";
+
+function makeRes() {
+  let statusCode = 0;
+  let body: unknown = undefined;
+  const headers: Record<string, string> = {};
+  const res = {
+    setHeader(name: string, value: string) {
+      headers[name.toLowerCase()] = value;
+      return res;
+    },
+    status(code: number) {
+      statusCode = code;
+      return res;
+    },
+    json(payload: unknown) {
+      body = payload;
+      return res;
+    },
+  } as unknown as Response;
+  return {
+    res,
+    getStatus: () => statusCode,
+    getBody: () => body,
+    getHeaders: () => headers,
+  };
+}
+
+async function withPrismaStubs(
+  stubs: Record<string, unknown>,
+  fn: () => Promise<void>
+): Promise<void> {
+  const target = prisma as unknown as Record<string, unknown>;
+  const prevDescriptors = new Map<string, PropertyDescriptor | undefined>();
+  for (const [model, stub] of Object.entries(stubs)) {
+    prevDescriptors.set(model, Object.getOwnPropertyDescriptor(target, model));
+    Object.defineProperty(target, model, {
+      value: stub,
+      configurable: true,
+      writable: true,
+    });
+  }
+  try {
+    await fn();
+  } finally {
+    for (const [model, desc] of prevDescriptors.entries()) {
+      if (desc) Object.defineProperty(target, model, desc);
+      else delete target[model];
+    }
+  }
+}
+
+describe("GET /api/public/landing-summary", () => {
+  it("returns live stats, packs, DB limits, and caches for 5 minutes", async () => {
+    invalidatePublicStatsCache();
+    invalidatePackConfigCache();
+
+    let queryRawCalls = 0;
+    await withPrismaStubs(
+      {
+        $queryRaw: async () => {
+          queryRawCalls += 1;
+          return [
+            {
+              total_questions: 254533,
+              total_qroc: 7053,
+              externat_questions: 220100,
+              residanat_questions: 34433,
+              annales_questions: 34433,
+              explained_questions: 251987,
+              total_modules: 89,
+            },
+          ];
+        },
+        faculty: {
+          count: async () => 11,
+        },
+        packConfig: {
+          findMany: async () => [
+            { configKey: "annales-national", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
+            { configKey: "externat-y1", accessMode: "premium", price1MonthDzd: 500, price3MonthsDzd: 1200, price1YearDzd: 2500 },
+            { configKey: "residanat-fac-alger", accessMode: "premium", price1MonthDzd: 700, price3MonthsDzd: 1800, price1YearDzd: 4000 },
+          ],
+        },
+        plan: {
+          findMany: async () => [
+            {
+              name: "free",
+              priceDzd: 0,
+              features: { dailyQuestionLimit: 25, aiCredits: { dailyAllowance: 5, monthlyAllowance: 150 } },
+            },
+            {
+              name: "premium_monthly",
+              priceDzd: 500,
+              features: { aiCredits: { dailyAllowance: 35, monthlyAllowance: 1050 } },
+            },
+          ],
+        },
+      },
+      async () => {
+        const first = makeRes();
+        const next: NextFunction = (err?: unknown) => {
+          if (err) throw err;
+        };
+        await getLandingSummaryHandler({} as Request, first.res, next);
+
+        assert.equal(first.getStatus(), 200);
+        const data = first.getBody() as LandingSummaryResponse;
+        assert.equal(data.stats.totalQuestions, 254533);
+        assert.equal(data.stats.totalQroc, 7053);
+        assert.equal(data.stats.totalFaculties, 11);
+        assert.equal(data.limits.freeDailyAiCredits, 5);
+        assert.equal(data.limits.paidDailyAiCredits, 35);
+        assert.equal(data.limits.freeDailyQcmLimit, 25);
+        assert.equal(data.limits.paidDailyQcmLimit, null);
+        assert.equal(data.freeModeActive, false);
+        assert.ok(data.packs.some((p) => p.slug === "externat-y1" && p.priceDzd === 500 && !p.isFree));
+        assert.ok(data.packs.some((p) => p.slug === "annales-national" && p.priceDzd === 0 && p.isFree));
+
+        // Second call hits 5-minute in-memory cache (no additional DB query)
+        const second = makeRes();
+        await getLandingSummaryHandler({} as Request, second.res, next);
+        assert.equal(second.getStatus(), 200);
+        assert.equal(queryRawCalls, 1);
+      }
+    );
+  });
+
+  it("sets freeModeActive = true when all public packs are free", async () => {
+    invalidatePublicStatsCache();
+    invalidatePackConfigCache();
+
+    await withPrismaStubs(
+      {
+        $queryRaw: async () => [
+          {
+            total_questions: 254533,
+            total_qroc: 7053,
+            externat_questions: 220100,
+            residanat_questions: 34433,
+            annales_questions: 34433,
+            explained_questions: 251987,
+            total_modules: 89,
+          },
+        ],
+        faculty: { count: async () => 11 },
+        packConfig: {
+          findMany: async () => [
+            { configKey: "annales-national", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
+            { configKey: "externat-y1", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
+            { configKey: "externat-y2", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
+            { configKey: "externat-y3", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
+            { configKey: "externat-y4", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
+            { configKey: "externat-y5", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
+            { configKey: "externat-y6", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
+            { configKey: "residanat-fac-alger", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
+          ],
+        },
+        plan: {
+          findMany: async () => [
+            { name: "free", priceDzd: 0, features: { dailyQuestionLimit: 0, aiCredits: { dailyAllowance: 10, monthlyAllowance: 300 } } },
+          ],
+        },
+      },
+      async () => {
+        const resObj = makeRes();
+        await getLandingSummaryHandler({} as Request, resObj.res, (err) => {
+          if (err) throw err;
+        });
+        assert.equal(resObj.getStatus(), 200);
+        const data = resObj.getBody() as LandingSummaryResponse;
+        assert.equal(data.freeModeActive, true);
+        assert.equal(data.limits.freeDailyQcmLimit, null);
+        assert.equal(data.limits.freeDailyAiCredits, 10);
+      }
+    );
+  });
+});

@@ -35,7 +35,7 @@ export function BentoShowcase() {
                   onClick={() => setZenSizeIdx((i) => Math.max(0, i - 1))}
                   disabled={zenSizeIdx === 0}
                   aria-label={t("landing.bentoZenDecrease")}
-                  className="inline-flex h-7 w-8 items-center justify-center rounded-pill text-caption font-bold text-text-primary transition hover:bg-surface-3 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-pill text-caption font-bold text-text-primary transition hover:bg-surface-3 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                 >
                   A-
                 </button>
@@ -44,7 +44,7 @@ export function BentoShowcase() {
                   onClick={() => setZenSizeIdx((i) => Math.min(ZEN_SIZES.length - 1, i + 1))}
                   disabled={zenSizeIdx === ZEN_SIZES.length - 1}
                   aria-label={t("landing.bentoZenIncrease")}
-                  className="inline-flex h-7 w-8 items-center justify-center rounded-pill text-caption font-bold text-text-primary transition hover:bg-surface-3 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-pill text-caption font-bold text-text-primary transition hover:bg-surface-3 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                 >
                   A+
                 </button>

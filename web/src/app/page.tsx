@@ -16,69 +16,116 @@ import { BentoShowcase } from "@/components/landing/BentoShowcase";
 import { StudyPaceCalculator } from "@/components/landing/StudyPaceCalculator";
 import { StickyMobileCta } from "@/components/landing/StickyMobileCta";
 
-interface PublicStatsPack {
+interface LandingSummaryPack {
   id: string;
   slug: string;
-  title: string;
-  accessMode: "free" | "premium";
+  name: string;
+  category: "annales" | "externat" | "residanat";
   priceDzd: number;
+  originalPriceDzd: number | null;
+  isFree: boolean;
   durationDays: number;
+  durationLabel: string;
+  description: string;
 }
 
-interface PublicStats {
-  totalQuestions: number;
-  externatQuestions: number;
-  residanatQuestions: number;
-  annalesQuestions?: number;
-  explainedPercent: number;
-  totalModules: number;
-  totalFaculties: number;
-  packs: PublicStatsPack[];
+interface LandingSummaryLimits {
+  freeDailyAiCredits: number;
+  paidDailyAiCredits: number;
+  freeDailyQcmLimit: number | null;
+  paidDailyQcmLimit: number | null;
 }
 
-const FALLBACK_STATS: PublicStats = {
-  totalQuestions: 222000,
-  externatQuestions: 195000,
-  residanatQuestions: 26700,
-  annalesQuestions: 26700,
-  explainedPercent: 99,
-  totalModules: 89,
-  totalFaculties: 11,
+interface LandingSummary {
+  stats: {
+    totalQuestions: number;
+    totalQroc: number;
+    externatQuestions: number;
+    residanatQuestions: number;
+    annalesQuestions: number;
+    explainedPercent: number;
+    totalModules: number;
+    totalFaculties: number;
+  };
+  packs: LandingSummaryPack[];
+  limits: LandingSummaryLimits;
+  freeModeActive: boolean;
+}
+
+const FALLBACK_SUMMARY: LandingSummary = {
+  stats: {
+    totalQuestions: 254000,
+    totalQroc: 7000,
+    externatQuestions: 220000,
+    residanatQuestions: 34000,
+    annalesQuestions: 34000,
+    explainedPercent: 99,
+    totalModules: 89,
+    totalFaculties: 11,
+  },
   packs: [
     {
       id: "annales-national",
       slug: "annales-national",
-      title: "Pack Annales Officielles",
-      accessMode: "free",
+      name: "Pack Annales Officielles",
+      category: "annales",
       priceDzd: 0,
+      originalPriceDzd: null,
+      isFree: true,
       durationDays: 30,
+      durationLabel: "30 j",
+      description: "Sujets officiels corrigés de Résidanat & Externat, accessibles gratuitement.",
     },
     {
       id: "externat-y1",
       slug: "externat-y1",
-      title: "Externat — 1re année",
-      accessMode: "premium",
+      name: "Externat — 1re année",
+      category: "externat",
       priceDzd: 500,
+      originalPriceDzd: null,
+      isFree: false,
       durationDays: 30,
+      durationLabel: "30 j",
+      description: "Modules précliniques 1re année avec QCM, QCS, QROC et explications IA.",
     },
     {
       id: "externat-y4",
       slug: "externat-y4",
-      title: "Externat — 4e année",
-      accessMode: "premium",
+      name: "Externat — 4e année",
+      category: "externat",
       priceDzd: 500,
+      originalPriceDzd: null,
+      isFree: false,
       durationDays: 30,
+      durationLabel: "30 j",
+      description: "Modules cliniques 4e année par faculté avec double notation /20 et SM-2.",
     },
     {
       id: "residanat-fac-alger",
       slug: "residanat-fac-alger",
-      title: "Résidanat — Alger",
-      accessMode: "premium",
+      name: "Résidanat — Alger",
+      category: "residanat",
       priceDzd: 700,
+      originalPriceDzd: null,
+      isFree: false,
       durationDays: 30,
+      durationLabel: "30 j",
+      description: "Préparation complète au concours de Résidanat avec simulations et QROCs.",
     },
   ],
+  limits: {
+    freeDailyAiCredits: 5,
+    paidDailyAiCredits: 30,
+    freeDailyQcmLimit: 20,
+    paidDailyQcmLimit: null,
+  },
+  freeModeActive: false,
 };
+
+function roundFloorThousands(value: number): number {
+  if (value >= 1000) return Math.floor(value / 1000) * 1000;
+  return value;
+}
 
 const THEME_CYCLE: Record<
   ThemeChoice,
@@ -112,8 +159,7 @@ export default function Home() {
   const { theme, setTheme } = useTheme();
   const currentTheme = THEME_CYCLE[theme];
 
-  const [stats, setStats] = useState<PublicStats>(FALLBACK_STATS);
-  const [isLiveStats, setIsLiveStats] = useState(false);
+  const [summary, setSummary] = useState<LandingSummary>(FALLBACK_SUMMARY);
   const heroCtaRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -122,31 +168,44 @@ export default function Home() {
 
   useEffect(() => {
     let active = true;
-    apiFetch<PublicStats>("/public/stats")
+    apiFetch<LandingSummary>("/public/landing-summary")
       .then((data) => {
-        if (!active || !data || typeof data.totalQuestions !== "number" || data.totalQuestions <= 0) {
+        if (!active || !data || !data.stats || data.stats.totalQuestions <= 0) {
           return;
         }
-        setStats({
-          totalQuestions: data.totalQuestions,
-          externatQuestions:
-            data.externatQuestions > 0 ? data.externatQuestions : FALLBACK_STATS.externatQuestions,
-          residanatQuestions:
-            data.residanatQuestions > 0 ? data.residanatQuestions : FALLBACK_STATS.residanatQuestions,
-          annalesQuestions:
-            typeof data.annalesQuestions === "number" && data.annalesQuestions > 0
-              ? data.annalesQuestions
-              : data.residanatQuestions > 0
-                ? data.residanatQuestions
-                : FALLBACK_STATS.annalesQuestions,
-          explainedPercent:
-            data.explainedPercent > 0 ? data.explainedPercent : FALLBACK_STATS.explainedPercent,
-          totalModules: data.totalModules > 0 ? data.totalModules : FALLBACK_STATS.totalModules,
-          totalFaculties:
-            data.totalFaculties > 0 ? data.totalFaculties : FALLBACK_STATS.totalFaculties,
-          packs: Array.isArray(data.packs) && data.packs.length > 0 ? data.packs : FALLBACK_STATS.packs,
+        setSummary({
+          stats: {
+            totalQuestions: data.stats.totalQuestions,
+            totalQroc: data.stats.totalQroc > 0 ? data.stats.totalQroc : FALLBACK_SUMMARY.stats.totalQroc,
+            externatQuestions:
+              data.stats.externatQuestions > 0
+                ? data.stats.externatQuestions
+                : FALLBACK_SUMMARY.stats.externatQuestions,
+            residanatQuestions:
+              data.stats.residanatQuestions > 0
+                ? data.stats.residanatQuestions
+                : FALLBACK_SUMMARY.stats.residanatQuestions,
+            annalesQuestions:
+              data.stats.annalesQuestions > 0
+                ? data.stats.annalesQuestions
+                : data.stats.residanatQuestions > 0
+                  ? data.stats.residanatQuestions
+                  : FALLBACK_SUMMARY.stats.annalesQuestions,
+            explainedPercent:
+              data.stats.explainedPercent > 0
+                ? data.stats.explainedPercent
+                : FALLBACK_SUMMARY.stats.explainedPercent,
+            totalModules:
+              data.stats.totalModules > 0 ? data.stats.totalModules : FALLBACK_SUMMARY.stats.totalModules,
+            totalFaculties:
+              data.stats.totalFaculties > 0
+                ? data.stats.totalFaculties
+                : FALLBACK_SUMMARY.stats.totalFaculties,
+          },
+          packs: Array.isArray(data.packs) && data.packs.length > 0 ? data.packs : FALLBACK_SUMMARY.packs,
+          limits: data.limits ?? FALLBACK_SUMMARY.limits,
+          freeModeActive: Boolean(data.freeModeActive),
         });
-        setIsLiveStats(true);
       })
       .catch(() => {
         // Silent fallback when API is cold or unreachable — never flash 0 or show an error on `/`
@@ -158,20 +217,22 @@ export default function Home() {
 
   const fmt = useMemo(() => new Intl.NumberFormat(localeFor(lang)), [lang]);
 
-  const totalQuestionsDisplay = isLiveStats
-    ? fmt.format(stats.totalQuestions)
-    : `${fmt.format(FALLBACK_STATS.totalQuestions)}+`;
-  const externatDisplay = isLiveStats
-    ? fmt.format(stats.externatQuestions)
-    : `${fmt.format(FALLBACK_STATS.externatQuestions)}+`;
-  const residanatAnnalesCount = stats.annalesQuestions ?? stats.residanatQuestions;
-  const residanatDisplay = isLiveStats
-    ? fmt.format(residanatAnnalesCount)
-    : `${fmt.format(FALLBACK_STATS.annalesQuestions ?? FALLBACK_STATS.residanatQuestions)}+`;
+  const stats = summary.stats;
+  const totalQuestionsDisplay = `${fmt.format(roundFloorThousands(stats.totalQuestions))}+`;
+  const totalQrocDisplay = `${fmt.format(roundFloorThousands(stats.totalQroc))}+`;
+  const externatDisplay = `${fmt.format(roundFloorThousands(stats.externatQuestions))}+`;
+  const residanatDisplay = `${fmt.format(roundFloorThousands(stats.annalesQuestions || stats.residanatQuestions))}+`;
   const explainedDisplay =
     lang === "fr" ? `${stats.explainedPercent} %` : `${stats.explainedPercent}%`;
 
-  const previewPacks = stats.packs.slice(0, 4);
+  const previewPacks = summary.packs.slice(0, 4);
+  const allPacksFree =
+    summary.freeModeActive ||
+    (summary.packs.length > 0 && summary.packs.every((p) => p.isFree || p.priceDzd === 0));
+  const minPaidPriceDzd = useMemo(() => {
+    const paid = summary.packs.filter((p) => !p.isFree && p.priceDzd > 0).map((p) => p.priceDzd);
+    return paid.length > 0 ? Math.min(...paid) : null;
+  }, [summary.packs]);
 
   return (
     <div className="flex min-h-dvh flex-col overflow-x-clip bg-background pb-16 md:pb-0">
@@ -294,15 +355,15 @@ export default function Home() {
             </Card>
             <Card className="flex flex-col gap-0.5 p-4">
               <p className="font-display text-body font-bold tabular-nums text-text-primary sm:text-h3">
-                {t("landing.proofFacultiesValue", { count: stats.totalFaculties })}
+                {t("landing.proofQrocValue", { count: totalQrocDisplay })}
               </p>
-              <p className="text-caption text-text-secondary">{t("landing.proofFacultiesLabel")}</p>
+              <p className="text-caption text-text-secondary">{t("landing.proofQrocLabel")}</p>
             </Card>
             <Card className="flex flex-col gap-0.5 p-4">
               <p className="font-display text-body font-bold tabular-nums text-text-primary sm:text-h3">
-                {t("landing.proofImagesValue")}
+                {t("landing.proofFacultiesValue", { count: stats.totalFaculties })}
               </p>
-              <p className="text-caption text-text-secondary">{t("landing.proofImagesLabel")}</p>
+              <p className="text-caption text-text-secondary">{t("landing.proofFacultiesLabel")}</p>
             </Card>
             <Card className="flex flex-col gap-0.5 p-4">
               <p className="font-display text-body font-bold tabular-nums text-text-primary sm:text-h3">
@@ -418,16 +479,23 @@ export default function Home() {
         {/* Interactive Study Pace Simulator */}
         <StudyPaceCalculator />
 
-        {/* Live Pack Preview Section */}
+        {/* Live Pricing / Gratuit vs. Premium + Pack Preview Section */}
         {previewPacks.length > 0 ? (
           <section className="py-8 md:py-10" aria-labelledby="landing-packs-heading">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
-                <h2 id="landing-packs-heading" className="font-display text-h2 font-bold text-text-primary">
-                  {t("landing.packsTitle")}
-                </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 id="landing-packs-heading" className="font-display text-h2 font-bold text-text-primary">
+                    {t("landing.packsTitle")}
+                  </h2>
+                  {allPacksFree ? (
+                    <span className="inline-flex rounded-pill border border-success/40 bg-success/15 px-3 py-1 text-caption font-bold text-success">
+                      {t("landing.freeModeBadge")}
+                    </span>
+                  ) : null}
+                </div>
                 <p className="mt-1.5 max-w-2xl text-body text-text-secondary">
-                  {t("landing.packsLead")}
+                  {allPacksFree ? t("landing.freeModeLead") : t("landing.packsLead")}
                 </p>
               </div>
               <ButtonLink href="/offres" variant="outline" size="sm">
@@ -435,9 +503,97 @@ export default function Home() {
               </ButtonLink>
             </div>
 
+            {/* Live Gratuit vs. Premium comparison synced from /admin/limits */}
+            <div className="mt-6 grid gap-card-gap md:grid-cols-2">
+              <Card className="flex flex-col justify-between gap-4 rounded-card-lg border-t-[3px] border-t-success p-card-padding">
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-display text-h3 font-bold text-text-primary">
+                      {t("landing.tierFreeTitle")}
+                    </h3>
+                    <span className="font-display text-h3 font-bold tabular-nums text-success">0 DA</span>
+                  </div>
+                  <ul className="mt-4 flex flex-col gap-2 text-meta text-text-secondary">
+                    <li className="flex items-start gap-2">
+                      <span aria-hidden className="text-success">✓</span>
+                      <span className="font-medium text-text-primary">
+                        {summary.limits.freeDailyQcmLimit === null
+                          ? t("landing.tierQcmUnlimited")
+                          : t("landing.tierQcmLimit", { count: summary.limits.freeDailyQcmLimit })}
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span aria-hidden className="text-success">✓</span>
+                      <span className="font-medium text-text-primary">
+                        {t("landing.tierAiLimit", { count: summary.limits.freeDailyAiCredits })}
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span aria-hidden className="text-success">✓</span>
+                      <span>{t("landing.tierFreeFeature1")}</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span aria-hidden className="text-success">✓</span>
+                      <span>{t("landing.tierFreeFeature2")}</span>
+                    </li>
+                  </ul>
+                </div>
+                <ButtonLink href="/register" variant="outline" size="sm" width="full">
+                  {t("landing.packCtaFree")}
+                </ButtonLink>
+              </Card>
+
+              <Card className="flex flex-col justify-between gap-4 rounded-card-lg border-t-[3px] border-t-accent-primary p-card-padding">
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-display text-h3 font-bold text-text-primary">
+                      {t("landing.tierPremiumTitle")}
+                    </h3>
+                    {allPacksFree ? (
+                      <span className="inline-flex rounded-pill border border-success/40 bg-success/15 px-2.5 py-0.5 text-caption font-bold text-success">
+                        {t("landing.freeModeBadge")}
+                      </span>
+                    ) : minPaidPriceDzd !== null ? (
+                      <span className="font-display text-h3 font-bold tabular-nums text-accent-primary">
+                        {t("landing.tierFromPrice", { price: fmt.format(minPaidPriceDzd) })}
+                      </span>
+                    ) : null}
+                  </div>
+                  <ul className="mt-4 flex flex-col gap-2 text-meta text-text-secondary">
+                    <li className="flex items-start gap-2">
+                      <span aria-hidden className="text-accent-primary">✓</span>
+                      <span className="font-medium text-text-primary">
+                        {summary.limits.paidDailyQcmLimit === null
+                          ? t("landing.tierQcmUnlimited")
+                          : t("landing.tierQcmLimit", { count: summary.limits.paidDailyQcmLimit })}
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span aria-hidden className="text-accent-primary">✓</span>
+                      <span className="font-medium text-text-primary">
+                        {t("landing.tierAiLimit", { count: summary.limits.paidDailyAiCredits })}
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span aria-hidden className="text-accent-primary">✓</span>
+                      <span>{t("landing.tierPremiumFeature1")}</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span aria-hidden className="text-accent-primary">✓</span>
+                      <span>{t("landing.tierPremiumFeature2")}</span>
+                    </li>
+                  </ul>
+                </div>
+                <ButtonLink href={allPacksFree ? "/register" : "/offres"} size="sm" width="full">
+                  {allPacksFree ? t("landing.packCtaFree") : t("landing.packsViewAll")}
+                </ButtonLink>
+              </Card>
+            </div>
+
+            {/* Live Pack Cards synced from /admin/packs */}
             <div className="mt-section-gap grid gap-card-gap sm:grid-cols-2 lg:grid-cols-4">
               {previewPacks.map((pack) => {
-                const isFree = pack.accessMode === "free" || pack.priceDzd === 0;
+                const isFree = allPacksFree || pack.isFree || pack.priceDzd === 0;
                 return (
                   <Card
                     key={pack.id}
@@ -458,13 +614,18 @@ export default function Home() {
                         {isFree ? t("offers.free") : t("offers.premium")}
                       </span>
                       <h3 className="mt-3 font-display text-h4 font-bold text-text-primary">
-                        {pack.title}
+                        {pack.name}
                       </h3>
                       <p className="mt-2 font-display text-h3 font-bold tabular-nums text-text-primary">
                         {isFree ? (
                           <span className="text-success">0 DA</span>
                         ) : (
                           <>
+                            {pack.originalPriceDzd ? (
+                              <span className="mr-2 text-meta font-normal text-text-tertiary line-through">
+                                {fmt.format(pack.originalPriceDzd)} DA
+                              </span>
+                            ) : null}
                             {fmt.format(pack.priceDzd)} DA{" "}
                             <span className="font-sans text-caption font-normal text-text-secondary">
                               / {t("landing.packDurationDays", { days: pack.durationDays })}
@@ -486,9 +647,11 @@ export default function Home() {
               })}
             </div>
 
-            <p className="mt-4 text-center text-caption font-medium text-text-tertiary">
-              {t("landing.packsTrustBar")}
-            </p>
+            {!allPacksFree ? (
+              <p className="mt-4 text-center text-caption font-medium text-text-tertiary">
+                {t("landing.packsTrustBar")}
+              </p>
+            ) : null}
           </section>
         ) : null}
 
