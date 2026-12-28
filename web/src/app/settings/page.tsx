@@ -484,6 +484,40 @@ export default function SettingsPage() {
   const faculties = useApiResource<{ faculties: { id: string; name: string; slug: string }[] }>(
     canFetch ? "/faculties?selectable=true" : null
   );
+  const selectableFaculties = useMemo(
+    () => (faculties.data?.faculties ?? []).filter((f) => f.slug.startsWith("fac-")),
+    [faculties.data]
+  );
+  const resolvedSavedFaculty = useMemo(() => {
+    if (!user || selectableFaculties.length === 0) return null;
+    if (user.facultyId) {
+      const byId = selectableFaculties.find((f) => f.id === user.facultyId);
+      if (byId) return byId;
+    }
+    if (user.university?.trim()) {
+      const normalize = (value: string) =>
+        value
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLowerCase()
+          .trim();
+      const normUni = normalize(user.university);
+      const exact = selectableFaculties.find((f) => normalize(f.name) === normUni);
+      if (exact) return exact;
+      const partial = selectableFaculties.find(
+        (f) => normalize(f.name).includes(normUni) || normUni.includes(normalize(f.name))
+      );
+      if (partial) return partial;
+    }
+    return null;
+  }, [user, selectableFaculties]);
+  const effectiveSavedFacultyId = useMemo(() => {
+    if (!user) return "";
+    if (faculties.data) {
+      return resolvedSavedFaculty?.id ?? "";
+    }
+    return user.facultyId ?? "";
+  }, [user, faculties.data, resolvedSavedFaculty]);
   const [facultyId, setFacultyId] = useState(user?.facultyId ?? "");
 
   const years = useApiResource<{ years: { id: string; label: string }[] }>(
@@ -491,12 +525,12 @@ export default function SettingsPage() {
   );
   const [yearId, setYearId] = useState(user?.yearId ?? "");
 
-  // Adjust state during render when hydrated `user` changes (React documented pattern).
+  // Adjust state during render when hydrated `user` or resolved faculty baseline changes (React documented pattern).
   const identityNow = [
     user?.id ?? "",
     user?.fullName ?? "",
     user?.phone ?? "",
-    user?.facultyId ?? "",
+    effectiveSavedFacultyId,
     user?.yearId ?? "",
     user?.wilaya ?? "",
   ].join("|");
@@ -505,7 +539,7 @@ export default function SettingsPage() {
     setIdentityLast(identityNow);
     setFullName(user.fullName ?? "");
     setPhone(user.phone ?? "");
-    setFacultyId(user.facultyId ?? "");
+    setFacultyId(effectiveSavedFacultyId);
     setYearId(user.yearId ?? "");
     setWilaya(user.wilaya ?? "");
   }
@@ -514,18 +548,18 @@ export default function SettingsPage() {
     if (!user) return false;
     return (
       fullName.trim() !== (user.fullName ?? "").trim() ||
-      phone.trim() !== (user.phone ?? "") ||
-      facultyId !== (user.facultyId ?? "") ||
+      phone.trim() !== (user.phone ?? "").trim() ||
+      facultyId !== effectiveSavedFacultyId ||
       yearId !== (user.yearId ?? "") ||
       wilaya !== (user.wilaya ?? "")
     );
-  }, [user, fullName, phone, facultyId, yearId, wilaya]);
+  }, [user, fullName, phone, facultyId, effectiveSavedFacultyId, yearId, wilaya]);
 
   function resetProfileDraft() {
     if (!user) return;
     setFullName(user.fullName ?? "");
     setPhone(user.phone ?? "");
-    setFacultyId(user.facultyId ?? "");
+    setFacultyId(effectiveSavedFacultyId);
     setYearId(user.yearId ?? "");
     setWilaya(user.wilaya ?? "");
     setProfileErrors({});
@@ -546,8 +580,8 @@ export default function SettingsPage() {
     try {
       const body: Record<string, unknown> = {};
       if (fullName.trim() !== (user?.fullName ?? "").trim()) body.fullName = fullName.trim();
-      if (phoneClean !== (user?.phone ?? "")) body.phone = phoneClean || null;
-      if (facultyId !== (user?.facultyId ?? "")) body.facultyId = facultyId || null;
+      if (phoneClean !== (user?.phone ?? "").trim()) body.phone = phoneClean || null;
+      if (facultyId !== effectiveSavedFacultyId) body.facultyId = facultyId || null;
       if (yearId !== (user?.yearId ?? "")) body.yearId = yearId || null;
       if (wilaya !== (user?.wilaya ?? "")) body.wilaya = wilaya || null;
 
@@ -631,11 +665,7 @@ export default function SettingsPage() {
 
   const masterEnabled = preferences?.masterEnabled ?? true;
 
-  const currentFacultyName = useMemo(() => {
-    const targetId = user?.facultyId;
-    if (!targetId) return null;
-    return faculties.data?.faculties.find((f) => f.id === targetId)?.name ?? null;
-  }, [faculties.data, user?.facultyId]);
+  const currentFacultyName = resolvedSavedFaculty?.name ?? null;
 
   const currentYearLabel = useMemo(() => {
     const targetId = user?.yearId;
@@ -862,8 +892,10 @@ export default function SettingsPage() {
 
                   <Input
                     id="phone"
+                    name="phone"
                     label={t("settings.phone")}
                     type="tel"
+                    autoComplete="tel"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     error={profileErrors.phone}
@@ -882,13 +914,11 @@ export default function SettingsPage() {
                     className="text-[16px] sm:text-body"
                   >
                     <option value="">{t("settings.none")}</option>
-                    {faculties.data?.faculties
-                      .filter((f) => f.slug.startsWith("fac-"))
-                      .map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.name}
-                        </option>
-                      ))}
+                    {selectableFaculties.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    ))}
                   </Select>
 
                   <Select
