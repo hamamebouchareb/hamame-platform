@@ -7,6 +7,11 @@ import { prisma } from "./prisma";
 // backfilling, would drift from the session rows, and would need its own midnight
 // rollover. Recomputing is cheap (one indexed query over a single day).
 
+export const MIN_DAILY_GOAL_QUESTIONS = 5;
+export const MAX_DAILY_GOAL_QUESTIONS = 500;
+export const DEFAULT_DAILY_GOAL_QUESTIONS = 20;
+export const DAILY_GOAL_QUESTION_PRESETS = [10, 20, 30, 50, 100, 150, 200] as const;
+
 export const MIN_DAILY_GOAL_MINUTES = 5;
 export const MAX_DAILY_GOAL_MINUTES = 600;
 // Shared with the SQL duration clamp in GET /api/progress/qcm-stats
@@ -78,7 +83,32 @@ export function computeLiveStreakDays(
   return streak.currentStreakDays;
 }
 
+export interface DailyQuestionGoalProgress {
+  dailyGoalQuestions: number;
+  todayQuestionsCount: number;
+  progressPercent: number;
+  goalMet: boolean;
+}
+
+export function computeDailyQuestionGoalProgress(
+  dailyGoalQuestions: number,
+  todayQuestionsCount: number
+): DailyQuestionGoalProgress {
+  const safeGoal = Math.max(1, Math.floor(dailyGoalQuestions));
+  const safeCount = Math.max(0, Math.floor(todayQuestionsCount));
+  const progressPercent = Math.min(100, Math.round((safeCount / safeGoal) * 100));
+  return {
+    dailyGoalQuestions: safeGoal,
+    todayQuestionsCount: safeCount,
+    progressPercent,
+    goalMet: safeCount >= safeGoal,
+  };
+}
+
 export interface DailyGoalProgress {
+  dailyGoalQuestions: number;
+  todayQuestionsCount: number;
+  progressPercent: number;
   dailyGoalMinutes: number;
   minutesStudiedToday: number;
   goalMet: boolean;
@@ -98,7 +128,9 @@ export interface DailyGoalSessionInput {
 export function computeDailyGoalProgress(
   dailyGoalMinutes: number,
   sessions: DailyGoalSessionInput[],
-  inProgressAttemptsToday = 0
+  inProgressAttemptsToday = 0,
+  dailyGoalQuestions?: number,
+  todayQuestionsCount?: number
 ): DailyGoalProgress {
   let totalSeconds = 0;
   let sessionsWithoutTimeLimit = 0;
@@ -137,64 +169,59 @@ export function computeDailyGoalProgress(
   // the same rounded number that gets rendered — otherwise the UI could show "20/20"
   // while goalMet stayed false on a hidden fraction of a minute.
   const minutesStudiedToday = Math.round(totalSeconds / 60);
+  const useQuestionGoal = dailyGoalQuestions !== undefined && todayQuestionsCount !== undefined;
+  const qProgress = computeDailyQuestionGoalProgress(
+    dailyGoalQuestions ?? dailyGoalMinutes,
+    todayQuestionsCount ?? safeInProgressAttempts
+  );
 
   return {
+    dailyGoalQuestions: qProgress.dailyGoalQuestions,
+    todayQuestionsCount: qProgress.todayQuestionsCount,
+    progressPercent: useQuestionGoal
+      ? qProgress.progressPercent
+      : Math.min(100, Math.round((minutesStudiedToday / Math.max(1, dailyGoalMinutes)) * 100)),
     dailyGoalMinutes,
     minutesStudiedToday,
-    goalMet: minutesStudiedToday >= dailyGoalMinutes,
+    goalMet: useQuestionGoal ? qProgress.goalMet : minutesStudiedToday >= dailyGoalMinutes,
     sessionsCountedToday: sessions.length,
     sessionsWithoutTimeLimit,
   };
 }
 
-// Sums today's completed sessions (clamping timed sessions to their declared time limit
-// and capping untimed sessions to prevent idle-tab inflation), plus a conservative
-// estimate for in-progress attempts answered today in uncompleted sessions.
+// Measures actual questions answered today (attempts answered today) against
+// Streak.dailyGoalQuestions (default 20), while still returning legacy minute fields
+// for backward compatibility.
 export async function getDailyGoalProgress(
   userId: string,
-  existingStreak?: { dailyGoalMinutes: number } | null
+  existingStreak?: { dailyGoalQuestions?: number; dailyGoalMinutes: number } | null
 ): Promise<DailyGoalProgress> {
   const streak = existingStreak !== undefined ? existingStreak : await prisma.streak.findUnique({ where: { userId } });
+  const dailyGoalQuestions = streak?.dailyGoalQuestions ?? DEFAULT_DAILY_GOAL_QUESTIONS;
   const dailyGoalMinutes = streak?.dailyGoalMinutes ?? DEFAULT_DAILY_GOAL_MINUTES;
 
   const dayStart = startOfUtcDay(new Date());
   const dayEnd = addUtcDays(dayStart, 1);
 
-  // Attributed by completedAt, not startedAt: a session counts toward the day it was
-  // finished, which is the same day that extends the streak. Sequential awaits —
-  // session-pooler concurrency discipline (see progress.routes.ts).
-  const sessions = await prisma.studySession.findMany({
-    where: { userId, completedAt: { gte: dayStart, lt: dayEnd } },
-    select: {
-      startedAt: true,
-      completedAt: true,
-      timeLimitSeconds: true,
-      _count: {
-        select: {
-          sessionQuestions: {
-            where: { attempts: { some: {} } },
-          },
-        },
-      },
-    },
-  });
-  const inProgressAttemptsToday = await prisma.attempt.count({
+  const todayQuestionsCount = await prisma.attempt.count({
     where: {
       answeredAt: { gte: dayStart, lt: dayEnd },
       sessionQuestion: {
-        session: { userId, completedAt: null },
+        session: { userId },
       },
     },
   });
 
-  return computeDailyGoalProgress(
+  const qProgress = computeDailyQuestionGoalProgress(dailyGoalQuestions, todayQuestionsCount);
+
+  return {
+    dailyGoalQuestions: qProgress.dailyGoalQuestions,
+    todayQuestionsCount: qProgress.todayQuestionsCount,
+    progressPercent: qProgress.progressPercent,
     dailyGoalMinutes,
-    sessions.map((s) => ({
-      startedAt: s.startedAt,
-      completedAt: s.completedAt,
-      timeLimitSeconds: s.timeLimitSeconds,
-      answeredCount: s._count.sessionQuestions,
-    })),
-    inProgressAttemptsToday
-  );
+    minutesStudiedToday: qProgress.todayQuestionsCount,
+    goalMet: qProgress.goalMet,
+    sessionsCountedToday: 0,
+    sessionsWithoutTimeLimit: 0,
+  };
 }

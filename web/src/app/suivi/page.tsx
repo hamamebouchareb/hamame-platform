@@ -273,9 +273,12 @@ export default function SuiviPage() {
   const readinessData = readiness.data && !readiness.data.insufficientData ? readiness.data : null;
   const recommendedNext = readiness.data?.recommendedNextSession ?? null;
   const dailyGoal = progress.data?.dailyGoal;
+  const dailyGoalTarget = dailyGoal?.dailyGoalQuestions ?? 20;
+  const dailyGoalTodayCount = dailyGoal?.todayQuestionsCount ?? 0;
   const dailyGoalPct =
-    dailyGoal && dailyGoal.dailyGoalMinutes > 0
-      ? Math.min(100, Math.round((dailyGoal.minutesStudiedToday / dailyGoal.dailyGoalMinutes) * 100))
+    dailyGoal
+      ? dailyGoal.progressPercent ??
+        (dailyGoalTarget > 0 ? Math.min(100, Math.round((dailyGoalTodayCount / dailyGoalTarget) * 100)) : 0)
       : 0;
 
   const qcmTotalAnswered = qcmStats.data?.totalQuestionsAnswered ?? 0;
@@ -374,7 +377,7 @@ export default function SuiviPage() {
                       </span>
                     ) : null}
                     <span className="ml-auto text-meta font-semibold tabular-nums text-text-secondary">
-                      {dailyGoal.minutesStudiedToday} / {dailyGoal.dailyGoalMinutes} min
+                      {t("dashboard.dailyGoalToday", { count: dailyGoalTodayCount, goal: dailyGoalTarget })}
                     </span>
                   </div>
                   <ProgressBar

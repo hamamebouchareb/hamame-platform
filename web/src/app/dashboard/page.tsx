@@ -108,7 +108,7 @@ const STUDY_ACTIONS: readonly QuickAction[] = [
 // Interrupted-session marker written by /sessions/[id] (see that page's persistence
 // effect). localStorage is deliberate — the backend has no active-session endpoint.
 const ACTIVE_SESSION_KEY = "hamame_active_session";
-const DAILY_GOAL_PRESETS = [15, 20, 30, 45, 60, 90] as const;
+const DAILY_GOAL_PRESETS = [10, 20, 30, 50, 100, 150, 200] as const;
 
 interface ActiveSession {
   id: string;
@@ -273,18 +273,21 @@ export default function DashboardPage() {
     router.push("/login");
   }
 
-  async function handleSaveDailyGoal(minutes: number) {
+  const [showCustomGoal, setShowCustomGoal] = useState(false);
+
+  async function handleSaveDailyGoal(questions: number) {
     if (savingGoal) return;
     setSavingGoal(true);
     setCustomGoalError(null);
     try {
       await apiFetch("/streaks/goal", {
         method: "PUT",
-        body: JSON.stringify({ dailyGoalMinutes: minutes }),
+        body: JSON.stringify({ dailyGoalQuestions: questions }),
       });
       setEditingGoal(false);
+      setShowCustomGoal(false);
       progress.refetch();
-      toast.success({ title: t("dashboard.dailyGoalSaved", { minutes }) });
+      toast.success({ title: t("dashboard.dailyGoalSaved", { count: questions }) });
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : t("dashboard.dailyGoalSaveError");
       toast.error({ title: msg });
@@ -296,7 +299,7 @@ export default function DashboardPage() {
   function handleCustomGoalSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const parsed = Number.parseInt(customGoalInput.trim(), 10);
-    if (!Number.isInteger(parsed) || parsed < 5 || parsed > 600) {
+    if (!Number.isInteger(parsed) || parsed < 5 || parsed > 500) {
       setCustomGoalError(t("dashboard.dailyGoalCustomInvalid"));
       return;
     }
@@ -350,9 +353,12 @@ export default function DashboardPage() {
   const dueReviewCount = dueReviews.data?.totalDue ?? dueReviews.data?.items?.length ?? 0;
 
   const dailyGoal = progress.data?.dailyGoal;
+  const dailyGoalTarget = dailyGoal?.dailyGoalQuestions ?? 20;
+  const dailyGoalTodayCount = dailyGoal?.todayQuestionsCount ?? 0;
   const dailyGoalPct =
-    dailyGoal && dailyGoal.dailyGoalMinutes > 0
-      ? Math.min(100, Math.round((dailyGoal.minutesStudiedToday / dailyGoal.dailyGoalMinutes) * 100))
+    dailyGoal
+      ? dailyGoal.progressPercent ??
+        (dailyGoalTarget > 0 ? Math.min(100, Math.round((dailyGoalTodayCount / dailyGoalTarget) * 100)) : 0)
       : 0;
 
   const isUnlimitedCredits = Boolean(credits.data?.isUnlimited);
@@ -559,9 +565,9 @@ export default function DashboardPage() {
                           dailyGoal?.goalMet ? "text-success" : "text-text-primary"
                         )}
                       >
-                        {dailyGoal ? `${dailyGoal.minutesStudiedToday}` : "0"}
+                        {dailyGoalTodayCount}
                         <span className="ml-1 text-meta font-medium text-text-tertiary">
-                          / {dailyGoal?.dailyGoalMinutes ?? 20} min
+                          / {dailyGoalTarget} {t("dashboard.dailyGoalUnit")}
                         </span>
                       </p>
                       <div className="flex shrink-0 items-center gap-1.5">
@@ -578,7 +584,10 @@ export default function DashboardPage() {
                             setEditingGoal((prev) => {
                               const next = !prev;
                               if (next) {
-                                setCustomGoalInput(String(dailyGoal?.dailyGoalMinutes ?? 20));
+                                setCustomGoalInput(String(dailyGoalTarget));
+                                setShowCustomGoal(
+                                  !(DAILY_GOAL_PRESETS as readonly number[]).includes(dailyGoalTarget)
+                                );
                                 setCustomGoalError(null);
                               }
                               return next;
@@ -586,7 +595,7 @@ export default function DashboardPage() {
                           }}
                           title={t("dashboard.dailyGoalEdit")}
                           className={cx(
-                            "inline-flex h-9 w-9 items-center justify-center rounded-control border transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                            "inline-flex h-10 w-10 items-center justify-center rounded-control border transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
                             editingGoal
                               ? "border-accent-primary/50 bg-accent-primary/15 text-accent-soft"
                               : "border-transparent bg-surface-2 text-text-secondary hover:border-border hover:text-text-primary"
@@ -608,57 +617,75 @@ export default function DashboardPage() {
                         <Icon name="target" size={12} />
                       </span>
                       <p className="text-meta font-medium text-text-secondary">
-                        {t("dashboard.dailyGoalLabel")}
+                        {t("dashboard.dailyGoalToday", { count: dailyGoalTodayCount, goal: dailyGoalTarget })}
                       </p>
                     </div>
                     {editingGoal ? (
                       <div className="mt-2.5 flex flex-col gap-2">
                         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t("dashboard.dailyGoalEdit")}>
-                          {DAILY_GOAL_PRESETS.map((minutes) => {
-                            const isCurrent = (dailyGoal?.dailyGoalMinutes ?? 20) === minutes;
+                          {DAILY_GOAL_PRESETS.map((qCount) => {
+                            const isCurrent = !showCustomGoal && dailyGoalTarget === qCount;
                             return (
                               <button
-                                key={minutes}
+                                key={qCount}
                                 type="button"
                                 disabled={savingGoal}
-                                onClick={() => void handleSaveDailyGoal(minutes)}
+                                onClick={() => void handleSaveDailyGoal(qCount)}
                                 className={cx(
-                                  "inline-flex h-8 items-center justify-center rounded-pill border px-2.5 text-caption font-semibold tabular-nums transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60",
+                                  "inline-flex min-h-[40px] items-center justify-center rounded-pill border px-3 text-caption font-semibold tabular-nums transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60",
                                   isCurrent
                                     ? "border-accent-primary bg-accent-primary text-on-accent"
                                     : "border-border bg-surface-2 text-text-secondary hover:border-border-strong hover:text-text-primary"
                                 )}
                               >
-                                {minutes} min
+                                {qCount} {t("dashboard.dailyGoalUnit")}
                               </button>
                             );
                           })}
-                        </div>
-                        <form onSubmit={handleCustomGoalSubmit} className="flex items-center gap-1.5">
-                          <input
-                            type="number"
-                            inputMode="numeric"
-                            min={5}
-                            max={600}
-                            step={1}
-                            value={customGoalInput}
-                            onChange={(e) => {
-                              setCustomGoalInput(e.target.value);
-                              if (customGoalError) setCustomGoalError(null);
-                            }}
-                            placeholder={t("dashboard.dailyGoalCustomPlaceholder")}
-                            aria-label={t("dashboard.dailyGoalCustomAria")}
-                            disabled={savingGoal}
-                            className="h-9 min-w-0 flex-1 rounded-control border border-border bg-surface-2 px-2.5 text-[16px] tabular-nums text-text-primary placeholder:text-text-tertiary focus:border-accent-primary focus:outline-none disabled:opacity-60 sm:text-meta"
-                          />
                           <button
-                            type="submit"
+                            type="button"
                             disabled={savingGoal}
-                            className="inline-flex h-9 shrink-0 items-center justify-center rounded-control bg-accent-primary px-3 text-caption font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60"
+                            onClick={() => {
+                              setShowCustomGoal((prev) => !prev);
+                              setCustomGoalError(null);
+                            }}
+                            className={cx(
+                              "inline-flex min-h-[40px] items-center justify-center rounded-pill border px-3 text-caption font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60",
+                              showCustomGoal || !(DAILY_GOAL_PRESETS as readonly number[]).includes(dailyGoalTarget)
+                                ? "border-accent-primary bg-accent-primary text-on-accent"
+                                : "border-border bg-surface-2 text-text-secondary hover:border-border-strong hover:text-text-primary"
+                            )}
                           >
-                            {savingGoal ? "…" : t("dashboard.dailyGoalSaveBtn")}
+                            {t("dashboard.dailyGoalCustomBtn")}
                           </button>
-                        </form>
+                        </div>
+                        {showCustomGoal ? (
+                          <form onSubmit={handleCustomGoalSubmit} className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              min={5}
+                              max={500}
+                              step={1}
+                              value={customGoalInput}
+                              onChange={(e) => {
+                                setCustomGoalInput(e.target.value);
+                                if (customGoalError) setCustomGoalError(null);
+                              }}
+                              placeholder={t("dashboard.dailyGoalCustomPlaceholder")}
+                              aria-label={t("dashboard.dailyGoalCustomAria")}
+                              disabled={savingGoal}
+                              className="min-h-[40px] min-w-0 flex-1 rounded-control border border-border bg-surface-2 px-2.5 text-[16px] tabular-nums text-text-primary placeholder:text-text-tertiary focus:border-accent-primary focus:outline-none disabled:opacity-60"
+                            />
+                            <button
+                              type="submit"
+                              disabled={savingGoal}
+                              className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-control bg-accent-primary px-3.5 text-caption font-semibold text-on-accent transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-60"
+                            >
+                              {savingGoal ? "…" : t("dashboard.dailyGoalSaveBtn")}
+                            </button>
+                          </form>
+                        ) : null}
                         {customGoalError ? (
                           <p role="alert" className="text-caption text-danger">
                             {customGoalError}

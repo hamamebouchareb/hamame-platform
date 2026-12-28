@@ -90,6 +90,7 @@ async function updateStreakForUser(tx: Prisma.TransactionClient, userId: string)
       longest_streak_days: number;
       last_active_date: Date;
       daily_goal_minutes: number;
+      daily_goal_questions: number;
     }>
   >`
     INSERT INTO "streaks" ("user_id", "current_streak_days", "longest_streak_days", "last_active_date")
@@ -109,7 +110,7 @@ async function updateStreakForUser(tx: Prisma.TransactionClient, userId: string)
         END
       ),
       "last_active_date" = ${today}::date
-    RETURNING "user_id", "current_streak_days", "longest_streak_days", "last_active_date", "daily_goal_minutes"`;
+    RETURNING "user_id", "current_streak_days", "longest_streak_days", "last_active_date", "daily_goal_minutes", "daily_goal_questions"`;
 
   return {
     userId: row!.user_id,
@@ -117,6 +118,7 @@ async function updateStreakForUser(tx: Prisma.TransactionClient, userId: string)
     longestStreakDays: row!.longest_streak_days,
     lastActiveDate: row!.last_active_date,
     dailyGoalMinutes: row!.daily_goal_minutes,
+    dailyGoalQuestions: row!.daily_goal_questions,
   };
 }
 

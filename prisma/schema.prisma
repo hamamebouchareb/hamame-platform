@@ -757,11 +757,12 @@ model Progress {
 }
 
 model Streak {
-  userId            String   @id @map("user_id") @db.Uuid
-  currentStreakDays Int      @default(0) @map("current_streak_days")
-  longestStreakDays Int      @default(0) @map("longest_streak_days")
-  lastActiveDate    DateTime @map("last_active_date") @db.Date
-  dailyGoalMinutes  Int      @default(20) @map("daily_goal_minutes")
+  userId             String   @id @map("user_id") @db.Uuid
+  currentStreakDays  Int      @default(0) @map("current_streak_days")
+  longestStreakDays  Int      @default(0) @map("longest_streak_days")
+  lastActiveDate     DateTime @map("last_active_date") @db.Date
+  dailyGoalMinutes   Int      @default(20) @map("daily_goal_minutes")
+  dailyGoalQuestions Int      @default(20) @map("daily_goal_questions")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 

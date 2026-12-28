@@ -1,13 +1,21 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import type { Request, Response } from "express";
 import {
   computeDailyGoalProgress,
+  computeDailyQuestionGoalProgress,
   computeLiveStreakDays,
   DEFAULT_DAILY_GOAL_MINUTES,
+  DEFAULT_DAILY_GOAL_QUESTIONS,
+  getDailyGoalProgress,
   MAX_DAILY_GOAL_MINUTES,
+  MAX_DAILY_GOAL_QUESTIONS,
   MAX_UNTIMED_SESSION_SECONDS,
   MIN_DAILY_GOAL_MINUTES,
+  MIN_DAILY_GOAL_QUESTIONS,
 } from "./daily-goal";
+import { prisma } from "./prisma";
+import { updateDailyGoal, updateGoalSchema } from "../routes/streaks.routes";
 
 function session(
   durationSeconds: number,
@@ -131,5 +139,100 @@ describe("computeLiveStreakDays", () => {
       computeLiveStreakDays({ currentStreakDays: 0, lastActiveDate: new Date("2026-12-21T00:00:00.000Z") }, now),
       0
     );
+  });
+});
+
+describe("QCM daily goal (computeDailyQuestionGoalProgress + updateGoalSchema + updateDailyGoal)", () => {
+  it("counts answered questions today against dailyGoalQuestions and flips goalMet at boundary", () => {
+    assert.equal(MIN_DAILY_GOAL_QUESTIONS, 5);
+    assert.equal(MAX_DAILY_GOAL_QUESTIONS, 500);
+    assert.equal(DEFAULT_DAILY_GOAL_QUESTIONS, 20);
+
+    const under = computeDailyQuestionGoalProgress(50, 14);
+    assert.equal(under.dailyGoalQuestions, 50);
+    assert.equal(under.todayQuestionsCount, 14);
+    assert.equal(under.progressPercent, 28);
+    assert.equal(under.goalMet, false);
+
+    const exact = computeDailyQuestionGoalProgress(50, 50);
+    assert.equal(exact.progressPercent, 100);
+    assert.equal(exact.goalMet, true);
+
+    const over = computeDailyQuestionGoalProgress(50, 75);
+    assert.equal(over.progressPercent, 100);
+    assert.equal(over.goalMet, true);
+  });
+
+  it("updateGoalSchema accepts presets (50) and custom values (75, 250) and rejects < 5 or > 500", () => {
+    for (const valid of [5, 10, 50, 75, 250, 500]) {
+      assert.equal(updateGoalSchema.safeParse({ dailyGoalQuestions: valid }).success, true);
+    }
+    for (const invalid of [0, 4, -10, 501, 1000, 12.5]) {
+      assert.equal(updateGoalSchema.safeParse({ dailyGoalQuestions: invalid }).success, false);
+    }
+    assert.equal(updateGoalSchema.safeParse({}).success, false);
+  });
+
+  it("updateDailyGoal persists dailyGoalQuestions and getDailyGoalProgress counts today's attempts (Prisma stubbed)", async () => {
+    const target = prisma as unknown as Record<string, unknown>;
+    const prevStreak = Object.getOwnPropertyDescriptor(target, "streak");
+    const prevAttempt = Object.getOwnPropertyDescriptor(target, "attempt");
+
+    let savedQuestions = 0;
+    Object.defineProperty(target, "streak", {
+      value: {
+        upsert: async (args: { update: { dailyGoalQuestions: number } }) => {
+          savedQuestions = args.update.dailyGoalQuestions;
+          return { dailyGoalQuestions: savedQuestions, dailyGoalMinutes: 20 };
+        },
+        findUnique: async () => ({ dailyGoalQuestions: 75, dailyGoalMinutes: 20 }),
+      },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(target, "attempt", {
+      value: {
+        count: async () => 75,
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      let statusCode = 0;
+      let payload: unknown = null;
+      const req = {
+        auth: { userId: "11111111-1111-4111-8111-111111111111" },
+        body: { dailyGoalQuestions: 75 },
+      } as unknown as Request;
+      const res = {
+        status(code: number) {
+          statusCode = code;
+          return res;
+        },
+        json(body: unknown) {
+          payload = body;
+          return res;
+        },
+      } as unknown as Response;
+
+      await updateDailyGoal(req, res, (err) => {
+        if (err) throw err;
+      });
+      assert.equal(statusCode, 200);
+      assert.equal(savedQuestions, 75);
+      assert.equal((payload as { goal: { dailyGoalQuestions: number } }).goal.dailyGoalQuestions, 75);
+
+      const progress = await getDailyGoalProgress("11111111-1111-4111-8111-111111111111");
+      assert.equal(progress.dailyGoalQuestions, 75);
+      assert.equal(progress.todayQuestionsCount, 75);
+      assert.equal(progress.progressPercent, 100);
+      assert.equal(progress.goalMet, true);
+    } finally {
+      if (prevStreak) Object.defineProperty(target, "streak", prevStreak);
+      else delete target.streak;
+      if (prevAttempt) Object.defineProperty(target, "attempt", prevAttempt);
+      else delete target.attempt;
+    }
   });
 });

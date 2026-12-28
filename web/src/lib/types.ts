@@ -547,9 +547,12 @@ export interface ProgressSummary {
     longestStreakDays: number;
   };
   dailyGoal?: {
-    dailyGoalMinutes: number;
-    minutesStudiedToday: number;
+    dailyGoalQuestions: number;
+    todayQuestionsCount: number;
+    progressPercent: number;
     goalMet: boolean;
+    dailyGoalMinutes?: number;
+    minutesStudiedToday?: number;
   };
   totalCompletedSessions: number;
   averageScore: number | null;

@@ -5,8 +5,9 @@ import { validateBody } from "../middleware/validate";
 import { prisma } from "../lib/prisma";
 import {
   DEFAULT_DAILY_GOAL_MINUTES,
-  MAX_DAILY_GOAL_MINUTES,
-  MIN_DAILY_GOAL_MINUTES,
+  DEFAULT_DAILY_GOAL_QUESTIONS,
+  MAX_DAILY_GOAL_QUESTIONS,
+  MIN_DAILY_GOAL_QUESTIONS,
   NEVER_ACTIVE_DATE,
   computeLiveStreakDays,
   getDailyGoalProgress,
@@ -45,13 +46,16 @@ router.get("/me", getMyStreak);
 // GET /api/streaks/goal — the caller's daily study goal. Mirrors the
 // /api/reviews/settings pattern: returns the column default rather than 404-ing when
 // no row exists yet, so the client always has a number to render.
-async function getDailyGoal(req: Request, res: Response, next: NextFunction) {
+export async function getDailyGoal(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
     const streak = await prisma.streak.findUnique({ where: { userId } });
 
     res.status(200).json({
-      goal: { dailyGoalMinutes: streak?.dailyGoalMinutes ?? DEFAULT_DAILY_GOAL_MINUTES },
+      goal: {
+        dailyGoalQuestions: streak?.dailyGoalQuestions ?? DEFAULT_DAILY_GOAL_QUESTIONS,
+        dailyGoalMinutes: streak?.dailyGoalMinutes ?? DEFAULT_DAILY_GOAL_MINUTES,
+      },
     });
   } catch (err) {
     next(err);
@@ -61,34 +65,43 @@ async function getDailyGoal(req: Request, res: Response, next: NextFunction) {
 router.get("/goal", getDailyGoal);
 
 // PUT /api/streaks/goal — upsert keyed on userId.
-const updateGoalSchema = z.object({
-  dailyGoalMinutes: z.number().int().min(MIN_DAILY_GOAL_MINUTES).max(MAX_DAILY_GOAL_MINUTES),
-});
+export const updateGoalSchema = z
+  .object({
+    dailyGoalQuestions: z.number().int().min(MIN_DAILY_GOAL_QUESTIONS).max(MAX_DAILY_GOAL_QUESTIONS).optional(),
+    dailyGoalMinutes: z.number().int().min(MIN_DAILY_GOAL_QUESTIONS).max(MAX_DAILY_GOAL_QUESTIONS).optional(),
+  })
+  .refine((data) => data.dailyGoalQuestions !== undefined || data.dailyGoalMinutes !== undefined, {
+    message: "dailyGoalQuestions is required",
+  });
 
-async function updateDailyGoal(req: Request, res: Response, next: NextFunction) {
+export async function updateDailyGoal(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
-    const { dailyGoalMinutes } = req.body as z.infer<typeof updateGoalSchema>;
+    const body = req.body as z.infer<typeof updateGoalSchema>;
+    const dailyGoalQuestions = body.dailyGoalQuestions ?? body.dailyGoalMinutes!;
 
-    // The update branch touches dailyGoalMinutes ONLY — currentStreakDays /
+    // The update branch touches dailyGoalQuestions ONLY — currentStreakDays /
     // longestStreakDays / lastActiveDate are owned by updateStreakForUser in
     // sessions.routes.ts, and setting a goal must never disturb streak state.
-    // Symmetrically, that function's update branch omits dailyGoalMinutes, so
-    // submitting a session can't clobber the goal. See NEVER_ACTIVE_DATE in
-    // src/lib/daily-goal.ts for why the create branch backdates lastActiveDate.
     const streak = await prisma.streak.upsert({
       where: { userId },
-      update: { dailyGoalMinutes },
+      update: { dailyGoalQuestions },
       create: {
         userId,
-        dailyGoalMinutes,
+        dailyGoalQuestions,
+        dailyGoalMinutes: dailyGoalQuestions,
         currentStreakDays: 0,
         longestStreakDays: 0,
         lastActiveDate: NEVER_ACTIVE_DATE,
       },
     });
 
-    res.status(200).json({ goal: { dailyGoalMinutes: streak.dailyGoalMinutes } });
+    res.status(200).json({
+      goal: {
+        dailyGoalQuestions: streak.dailyGoalQuestions,
+        dailyGoalMinutes: streak.dailyGoalMinutes,
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -96,18 +109,20 @@ async function updateDailyGoal(req: Request, res: Response, next: NextFunction) 
 
 router.put("/goal", validateBody(updateGoalSchema), updateDailyGoal);
 
-// GET /api/streaks/today — progress toward today's goal, computed live from today's
-// completed sessions (no cron job, no stored counter).
-async function getTodayGoalProgress(req: Request, res: Response, next: NextFunction) {
+// GET /api/streaks/today — progress toward today's QCM goal, computed live from today's attempts.
+export async function getTodayGoalProgress(req: Request, res: Response, next: NextFunction) {
   try {
     const userId = req.auth!.userId;
     const progress = await getDailyGoalProgress(userId);
 
     res.status(200).json({
       today: {
+        dailyGoalQuestions: progress.dailyGoalQuestions,
+        todayQuestionsCount: progress.todayQuestionsCount,
+        progressPercent: progress.progressPercent,
+        goalMet: progress.goalMet,
         dailyGoalMinutes: progress.dailyGoalMinutes,
         minutesStudiedToday: progress.minutesStudiedToday,
-        goalMet: progress.goalMet,
       },
     });
   } catch (err) {

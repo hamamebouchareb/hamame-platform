@@ -9,6 +9,7 @@ import {
   computeDailyGoalProgress,
   computeLiveStreakDays,
   DEFAULT_DAILY_GOAL_MINUTES,
+  DEFAULT_DAILY_GOAL_QUESTIONS,
   startOfUtcDay,
 } from "../lib/daily-goal";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
@@ -85,11 +86,13 @@ export async function buildProgressSummary(userId: string) {
       longest_streak_days: number | null;
       last_active_date: Date | null;
       daily_goal_minutes: number | null;
+      daily_goal_questions: number | null;
       completed_sessions: number;
       average_score: number | null;
       gradable_total: number;
       gradable_correct: number;
       in_progress_attempts_today: number;
+      attempts_today: number;
     }[]
   >`
     WITH session_stats AS (
@@ -118,12 +121,13 @@ export async function buildProgressSummary(userId: string) {
       FROM latest_gradable
     ),
     in_progress AS (
-      SELECT COUNT(*)::int AS in_progress_attempts_today
+      SELECT
+        COUNT(*) FILTER (WHERE s.completed_at IS NULL)::int AS in_progress_attempts_today,
+        COUNT(*)::int AS attempts_today
       FROM attempts a
       JOIN session_questions sq ON sq.id = a.session_question_id
       JOIN study_sessions s ON s.id = sq.session_id
       WHERE s.user_id = ${userId}::uuid
-        AND s.completed_at IS NULL
         AND a.answered_at >= ${dayStart.toISOString()}::timestamptz
         AND a.answered_at < ${dayEnd.toISOString()}::timestamptz
     )
@@ -132,11 +136,13 @@ export async function buildProgressSummary(userId: string) {
       st.longest_streak_days,
       st.last_active_date,
       st.daily_goal_minutes,
+      st.daily_goal_questions,
       ss.completed_sessions,
       ss.average_score,
       g.gradable_total,
       g.gradable_correct,
-      ip.in_progress_attempts_today
+      ip.in_progress_attempts_today,
+      ip.attempts_today
     FROM session_stats ss
     CROSS JOIN gradable g
     CROSS JOIN in_progress ip
@@ -163,6 +169,7 @@ export async function buildProgressSummary(userId: string) {
   const totalGradableAttempts = summary?.gradable_total ?? 0;
   const correctGradableAttempts = summary?.gradable_correct ?? 0;
   const inProgressAttemptsToday = summary?.in_progress_attempts_today ?? 0;
+  const attemptsToday = summary?.attempts_today ?? 0;
 
   const accuracy =
     totalGradableAttempts > 0 ? Math.round((correctGradableAttempts / totalGradableAttempts) * 100) : null;
@@ -170,7 +177,9 @@ export async function buildProgressSummary(userId: string) {
   const dailyGoal = computeDailyGoalProgress(
     summary?.daily_goal_minutes ?? DEFAULT_DAILY_GOAL_MINUTES,
     todaySessions.get(userId) ?? [],
-    inProgressAttemptsToday
+    inProgressAttemptsToday,
+    summary?.daily_goal_questions ?? DEFAULT_DAILY_GOAL_QUESTIONS,
+    attemptsToday
   );
 
   const averageScore = summary?.average_score ?? null;
@@ -203,9 +212,12 @@ export async function buildProgressSummary(userId: string) {
       longestStreakDays: summary?.longest_streak_days ?? 0,
     },
     dailyGoal: {
+      dailyGoalQuestions: dailyGoal.dailyGoalQuestions,
+      todayQuestionsCount: dailyGoal.todayQuestionsCount,
+      progressPercent: dailyGoal.progressPercent,
+      goalMet: dailyGoal.goalMet,
       dailyGoalMinutes: dailyGoal.dailyGoalMinutes,
       minutesStudiedToday: dailyGoal.minutesStudiedToday,
-      goalMet: dailyGoal.goalMet,
     },
     totalCompletedSessions,
     averageScore: roundedAverageScore,

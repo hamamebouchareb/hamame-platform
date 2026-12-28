@@ -1,32 +1,27 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import {
-  computeDailyGoalProgress,
-  DEFAULT_DAILY_GOAL_MINUTES,
+  computeDailyQuestionGoalProgress,
+  DEFAULT_DAILY_GOAL_QUESTIONS,
   getDailyGoalProgress,
   startOfUtcDay,
 } from "../lib/daily-goal";
 import { sendPushToUser } from "../lib/push/send";
-import { dailyGoalSessions } from "./dailyGoalSessions";
 
 const USER_BATCH = 100;
 
 async function loadProgressInputs(userIds: string[], today: Date) {
   const tomorrow = new Date(today.getTime() + 86_400_000);
-  const sessions = await dailyGoalSessions(userIds, today, tomorrow);
-  // In-progress time counts all attempts (including retries), unlike the cap
-  // on completed untimed sessions. Match getDailyGoalProgress's UTC window.
   const counts = await prisma.$queryRaw<{ userId: string; attempts: number }[]>`
     SELECT s.user_id AS "userId", COUNT(*)::int AS attempts
     FROM study_sessions s
     JOIN session_questions sq ON sq.session_id = s.id
     JOIN attempts a ON a.session_question_id = sq.id
     WHERE s.user_id IN (${Prisma.join(userIds.map((id) => Prisma.sql`${id}::uuid`))})
-      AND s.completed_at IS NULL
       AND a.answered_at >= ${today}
       AND a.answered_at < ${tomorrow}
     GROUP BY s.user_id`;
-  return { sessions, attempts: new Map(counts.map((row) => [row.userId, row.attempts])) };
+  return { attempts: new Map(counts.map((row) => [row.userId, row.attempts])) };
 }
 
 // V1 push feature — the two cron-driven reminder types (daily goal reminder,
@@ -62,7 +57,7 @@ export async function sendDailyPushReminders(): Promise<{ dailyGoalReminders: nu
         where: { pushSubscriptions: { some: {} }, ...(after ? { id: { gt: after } } : {}) },
         select: {
           id: true,
-          streak: { select: { currentStreakDays: true, lastActiveDate: true, dailyGoalMinutes: true } },
+          streak: { select: { currentStreakDays: true, lastActiveDate: true, dailyGoalMinutes: true, dailyGoalQuestions: true } },
         },
         orderBy: { id: "asc" },
         take: USER_BATCH,
@@ -76,16 +71,15 @@ export async function sendDailyPushReminders(): Promise<{ dailyGoalReminders: nu
       for (const { id: userId, streak } of users) {
         try {
           const progress = inputs
-            ? computeDailyGoalProgress(
-                streak?.dailyGoalMinutes ?? DEFAULT_DAILY_GOAL_MINUTES,
-                inputs.sessions.get(userId) ?? [],
+            ? computeDailyQuestionGoalProgress(
+                streak?.dailyGoalQuestions ?? DEFAULT_DAILY_GOAL_QUESTIONS,
                 inputs.attempts.get(userId) ?? 0
               )
             : await getDailyGoalProgress(userId, streak);
           if (!progress.goalMet) {
             const result = await sendPushToUser(userId, "daily_goal_reminder", {
-              title: "Don't lose today's progress",
-              body: `You've studied ${progress.minutesStudiedToday}/${progress.dailyGoalMinutes} minutes today — finish your daily goal.`,
+              title: "Objectif QCM du jour",
+              body: `Vous avez répondu à ${progress.todayQuestionsCount}/${progress.dailyGoalQuestions} QCM — terminez votre objectif de ${progress.dailyGoalQuestions} QCM aujourd'hui.`,
             });
             if (result.sent) dailyGoalReminders += 1;
           }
