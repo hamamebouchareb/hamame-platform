@@ -57,7 +57,6 @@ export const NAV_GROUPS: NavGroup[] = [
     labelKey: "nav.groupCommunity",
     items: [
       { href: "/messages", labelKey: "nav.messages", icon: "messages" },
-      { href: "/groups", labelKey: "nav.groups", icon: "groups" },
       { href: "/classement", labelKey: "nav.leaderboard", icon: "trophy" },
     ],
   },

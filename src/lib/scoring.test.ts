@@ -1,6 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { computeSessionScore, gradeAnswer, type ScorableQuestion } from "./scoring";
+import {
+  computeSessionScore,
+  computeTwoSystemScores,
+  gradeAnswer,
+  type ScorableQuestion,
+  type TwoSystemScorableQuestion,
+} from "./scoring";
 
 describe("gradeAnswer", () => {
   const multiple = [
@@ -125,5 +131,63 @@ describe("computeSessionScore", () => {
       typed("QROC", null, true),
     ];
     assert.equal(computeSessionScore(rows, { mode: "practice" }), 50);
+  });
+});
+
+describe("computeTwoSystemScores (Tout ou Rien + Partiel ONLY, NO Amélioré)", () => {
+  const qcmOpts = [
+    { id: "a", isCorrect: true },
+    { id: "b", isCorrect: false },
+    { id: "c", isCorrect: true },
+    { id: "d", isCorrect: false },
+  ];
+  const qcsOpts = [
+    { id: "x", isCorrect: true },
+    { id: "y", isCorrect: false },
+  ];
+
+  it("returns ONLY toutOuRien and partiel (no ameliore, no negative marking)", () => {
+    const items: TwoSystemScorableQuestion[] = [
+      // QCM with 1/2 correct selected -> 0 in Tout ou Rien, 0.5 in Partiel
+      { type: "QCM", options: qcmOpts, selectedOptionIds: ["a"], hasAttempt: true, isCorrect: false },
+      // QCM with 2 wrong options selected -> 0 in both (never negative!)
+      { type: "QCM", options: qcmOpts, selectedOptionIds: ["b", "d"], hasAttempt: true, isCorrect: false },
+      // QCS exact match -> 1 in BOTH Tout ou Rien and Partiel
+      { type: "QCS", options: qcsOpts, selectedOptionIds: ["x"], hasAttempt: true, isCorrect: true },
+      // QCS wrong -> 0 in BOTH Tout ou Rien and Partiel (always binary)
+      { type: "QCS", options: qcsOpts, selectedOptionIds: ["x", "y"], hasAttempt: true, isCorrect: false },
+    ];
+
+    const scores = computeTwoSystemScores(items, { mode: "exam" });
+    assert.deepEqual(Object.keys(scores).sort(), ["partiel", "toutOuRien", "ungradedQrocCount"]);
+    assert.equal("ameliore" in (scores as unknown as Record<string, unknown>), false);
+
+    // Tout ou Rien: 1 / 4 = 5.00 / 20
+    assert.equal(scores.toutOuRien.gradedCount, 4);
+    assert.equal(scores.toutOuRien.points, 1);
+    assert.equal(scores.toutOuRien.noteOutOf20, 5);
+
+    // Partiel: (0.5 + 0 + 1 + 0) / 4 = 1.5 / 4 = 7.50 / 20
+    assert.equal(scores.partiel.gradedCount, 4);
+    assert.equal(scores.partiel.points, 1.5);
+    assert.equal(scores.partiel.noteOutOf20, 7.5);
+    assert.equal(scores.ungradedQrocCount, 0);
+  });
+
+  it("handles QROC self-graded (1/0) and excludes ungraded QROCs (isCorrect === null)", () => {
+    const items: TwoSystemScorableQuestion[] = [
+      { type: "QCM", options: qcmOpts, selectedOptionIds: ["a", "c"], hasAttempt: true, isCorrect: true },
+      { type: "QROC", hasAttempt: true, isCorrect: true },
+      { type: "QROC", hasAttempt: true, isCorrect: false },
+      { type: "QROC", hasAttempt: true, isCorrect: null },
+    ];
+
+    const scores = computeTwoSystemScores(items, { mode: "practice" });
+    // 3 graded (1 QCM + 2 self-graded QROCs), 1 ungraded QROC excluded
+    assert.equal(scores.toutOuRien.gradedCount, 3);
+    assert.equal(scores.toutOuRien.points, 2);
+    assert.equal(scores.toutOuRien.noteOutOf20, 13.33);
+    assert.equal(scores.partiel.noteOutOf20, 13.33);
+    assert.equal(scores.ungradedQrocCount, 1);
   });
 });

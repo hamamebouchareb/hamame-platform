@@ -1,5 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import type { Request, Response } from "express";
+import apiRoutes from "../routes";
 import studyGroupsRouter, { serializeGroup } from "../routes/studyGroups.routes";
 
 describe("studyGroups routes & serialization", () => {
@@ -43,5 +45,36 @@ describe("studyGroups routes & serialization", () => {
     );
     assert.equal(hasKick, true);
     assert.equal(hasDeleteAnnouncement, true);
+  });
+
+  it("disables student /api/groups routes with 410 GROUPS_DISABLED", () => {
+    const stack = (
+      apiRoutes as unknown as {
+        stack: Array<{
+          regexp?: RegExp;
+          handle: (req: Request, res: Response, next: () => void) => void;
+        }>;
+      }
+    ).stack;
+
+    const groupsLayer = stack.find((layer) => layer.regexp?.source.includes("groups") && layer.regexp.test("/groups"));
+    assert.ok(groupsLayer, "Expected /groups middleware layer to be mounted on apiRoutes");
+
+    let statusCode = 0;
+    let body: unknown = null;
+    const res = {
+      status(code: number) {
+        statusCode = code;
+        return res;
+      },
+      json(payload: unknown) {
+        body = payload;
+        return res;
+      },
+    } as unknown as Response;
+
+    groupsLayer.handle({ method: "GET", url: "/" } as Request, res, () => {});
+    assert.equal(statusCode, 410);
+    assert.equal((body as { error?: string })?.error, "GROUPS_DISABLED");
   });
 });

@@ -514,6 +514,18 @@ export interface SessionContinuationInfo {
   moduleIds?: string[];
 }
 
+export interface TwoSystemScoreEntry {
+  noteOutOf20: number | null;
+  points: number;
+  gradedCount: number;
+}
+
+export interface TwoSystemSessionScores {
+  toutOuRien: TwoSystemScoreEntry;
+  partiel: TwoSystemScoreEntry;
+  ungradedQrocCount: number;
+}
+
 export interface SessionSummary {
   id: string;
   name: string;

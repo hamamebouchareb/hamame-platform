@@ -91,3 +91,113 @@ export function computeSessionScore(
 ): number | null {
   return computeSessionGradingSummary(questions, options).score;
 }
+
+export interface TwoSystemScorableQuestion {
+  type: string;
+  options?: readonly { id: string; isCorrect: boolean }[];
+  selectedOptionIds?: readonly string[] | null;
+  hasAttempt: boolean;
+  isCorrect: boolean | null;
+}
+
+export interface TwoSystemScoreEntry {
+  noteOutOf20: number | null;
+  points: number;
+  gradedCount: number;
+}
+
+export interface TwoSystemSessionScores {
+  toutOuRien: TwoSystemScoreEntry;
+  partiel: TwoSystemScoreEntry;
+  ungradedQrocCount: number;
+}
+
+function roundTo2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * Partial-credit score in [0, 1] for a single question (strictly NO negative marking):
+ * - QCS: ALWAYS binary (1 if exact match, 0 otherwise) — identical to Tout ou Rien.
+ * - QCM: proportional credit `max(0, (correctSelected - wrongSelected) / totalCorrect)`
+ *   clamped to [0, 1]. Exact match = 1, unanswered or empty key = 0.
+ * - QROC: 1 when self-graded true, 0 when false (caller excludes null from denominator).
+ */
+export function scoreQuestionPartial(item: TwoSystemScorableQuestion): number {
+  if (item.type === "QCS") {
+    return item.isCorrect === true ? 1 : 0;
+  }
+  if (item.type === "QCM") {
+    const opts = item.options ?? [];
+    const selectedIds = item.selectedOptionIds ?? [];
+    if (opts.length === 0) {
+      return item.isCorrect === true ? 1 : 0;
+    }
+    const correctIds = new Set(opts.filter((o) => o.isCorrect).map((o) => o.id));
+    if (correctIds.size === 0 || selectedIds.length === 0) return 0;
+    const uniqueSelected = new Set(selectedIds);
+    let tp = 0;
+    let fp = 0;
+    for (const id of uniqueSelected) {
+      if (correctIds.has(id)) tp += 1;
+      else fp += 1;
+    }
+    const raw = (tp - fp) / correctIds.size;
+    return Math.min(1, Math.max(0, raw));
+  }
+  if (item.type === "QROC") {
+    return item.isCorrect === true ? 1 : 0;
+  }
+  return 0;
+}
+
+/**
+ * Computes ONLY the 2 approved scoring systems (Tout ou Rien & Partiel — NO Amélioré,
+ * NO negative marking) on a /20 scale rounded to 2 decimal places:
+ * - QCS: always binary in both Tout ou Rien and Partiel.
+ * - QCM: binary in Tout ou Rien; proportional [0, 1] in Partiel.
+ * - QROC: 1 if self-graded true, 0 if false, excluded from gradedCount while null.
+ */
+export function computeTwoSystemScores(
+  questions: readonly TwoSystemScorableQuestion[],
+  options?: ComputeSessionScoreOptions
+): TwoSystemSessionScores {
+  let gradedCount = 0;
+  let toutOuRienPoints = 0;
+  let partielPoints = 0;
+  let ungradedQrocCount = 0;
+
+  for (const item of questions) {
+    if (isAutoGradableType(item.type)) {
+      if (options?.mode === "practice" && !item.hasAttempt) continue;
+      gradedCount += 1;
+      if (item.isCorrect === true) toutOuRienPoints += 1;
+      if (item.hasAttempt) {
+        partielPoints += scoreQuestionPartial(item);
+      }
+    } else if (item.type === "QROC") {
+      if (item.hasAttempt && (item.isCorrect === true || item.isCorrect === false)) {
+        gradedCount += 1;
+        const pt = item.isCorrect === true ? 1 : 0;
+        toutOuRienPoints += pt;
+        partielPoints += pt;
+      } else {
+        ungradedQrocCount += 1;
+      }
+    }
+  }
+
+  return {
+    toutOuRien: {
+      noteOutOf20: gradedCount > 0 ? roundTo2((toutOuRienPoints / gradedCount) * 20) : null,
+      points: roundTo2(toutOuRienPoints),
+      gradedCount,
+    },
+    partiel: {
+      noteOutOf20: gradedCount > 0 ? roundTo2((partielPoints / gradedCount) * 20) : null,
+      points: roundTo2(partielPoints),
+      gradedCount,
+    },
+    ungradedQrocCount,
+  };
+}

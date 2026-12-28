@@ -26,7 +26,6 @@ import friendsRoutes from "./friends.routes";
 import dmsRoutes from "./dms.routes";
 import studyInvitesRoutes from "./studyInvites.routes";
 import pointsRoutes from "./points.routes";
-import studyGroupsRoutes from "./studyGroups.routes";
 import telegramRoutes from "./telegram.routes";
 import payoutsRoutes from "./payouts.routes";
 import simulationsRoutes from "./simulations.routes";
@@ -99,7 +98,9 @@ router.use("/friends", friendsRoutes);
 router.use("/dms", dmsRoutes);
 router.use("/study-invites", studyInvitesRoutes);
 router.use("/points", pointsRoutes);
-router.use("/groups", studyGroupsRoutes);
+router.use("/groups", (_req, res) => {
+  res.status(410).json({ error: "GROUPS_DISABLED", message: "Study groups are currently disabled." });
+});
 router.use("/", telegramRoutes);
 router.use("/payouts", payoutsRoutes);
 router.use("/simulations", simulationsRoutes);

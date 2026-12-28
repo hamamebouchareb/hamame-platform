@@ -17,7 +17,12 @@ import { prisma } from "../lib/prisma";
 import { buildQuestionWhere } from "../lib/question-filters";
 import { isExamAnswerExpired } from "../lib/exam-deadline";
 import { sortQuestionIdsByKey } from "../lib/session-sort";
-import { computeSessionGradingSummary, gradeAnswer, isAutoGradableType } from "../lib/scoring";
+import {
+  computeSessionGradingSummary,
+  computeTwoSystemScores,
+  gradeAnswer,
+  isAutoGradableType,
+} from "../lib/scoring";
 import { computeNextReviewSchedule } from "../lib/srs";
 import { shuffle } from "../lib/shuffle";
 import { awardSessionPoints } from "../lib/points";
@@ -2021,6 +2026,19 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
       }
     }
 
+    const scoring = computeTwoSystemScores(
+      rows.map((row) => ({
+        type: row.question_type,
+        options: optionsByQuestionId.get(row.question_id) ?? [],
+        selectedOptionIds: Array.isArray(row.selected_option_ids)
+          ? row.selected_option_ids.filter((v): v is string => typeof v === "string")
+          : [],
+        hasAttempt: row.has_attempt,
+        isCorrect: row.is_correct,
+      })),
+      { mode: isUntimedPractice ? "practice" : "exam" }
+    );
+
     res.status(200).json({
       session: {
         id: session.id,
@@ -2036,6 +2054,7 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
         score: serializeScore(session.score),
         continuation,
       },
+      scoring,
       results,
     });
     triggerQcmAbuseCheck(req, rows.length);

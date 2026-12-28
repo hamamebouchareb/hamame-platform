@@ -75,9 +75,9 @@ export function inferNotificationRoute(item: {
     return "/messages";
   }
 
-  // 3. Study groups
+  // 3. Study groups (disabled — redirect safely to /qcm)
   if (/\b(groupe|groupes|group|groups)\b/.test(text)) {
-    return "/groups";
+    return "/qcm";
   }
 
   // 4. Admin-facing new-order alerts

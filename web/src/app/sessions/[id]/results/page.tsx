@@ -20,7 +20,13 @@ import { Icon } from "@/components/Icon";
 import { NoteComposer } from "@/components/NoteComposer";
 import { ShareWithFriend } from "@/components/ShareWithFriend";
 import { useToast } from "@/components/Toast";
-import type { SelfGradeResponse, SessionDetail, SessionResultItem, SessionSummary } from "@/lib/types";
+import type {
+  SelfGradeResponse,
+  SessionDetail,
+  SessionResultItem,
+  SessionSummary,
+  TwoSystemSessionScores,
+} from "@/lib/types";
 
 const LETTERS = "ABCDEFGHIJ".split("");
 const RESULTS_PAGE_SIZE = 25;
@@ -82,6 +88,7 @@ export default function SessionResultsPage() {
 
   const { data, error, errorCode, isLoading, refetch } = useApiResource<{
     session: SessionSummary;
+    scoring?: TwoSystemSessionScores;
     results: SessionResultItem[];
   }>(isHydrated && user ? `/sessions/${sessionId}/results` : null);
 
@@ -153,6 +160,73 @@ export default function SessionResultsPage() {
   // screen's detailed accuracy/breakdown (stat chips, ratio bar, weak-points list). The
   // score card and the per-question review stay visible either way.
   const showDetailedStats = data?.session.showStats !== false;
+  const isUntimedPractice =
+    data?.session.mode === "practice" &&
+    !(data.session.timeLimitSeconds !== null && data.session.timeLimitSeconds !== undefined && data.session.timeLimitSeconds > 0);
+
+  const liveScoring = useMemo<TwoSystemSessionScores | null>(() => {
+    if (!data) return null;
+    if (data.scoring && Object.keys(selfGradeBySqId).length === 0) {
+      return data.scoring;
+    }
+    let gradedCount = 0;
+    let toutOuRienPoints = 0;
+    let partielPoints = 0;
+    let ungradedQrocCount = 0;
+
+    for (const item of effectiveResults) {
+      const hasAttempt = item.studentAnswer !== null;
+      if (isGradable(item.question.type)) {
+        if (isUntimedPractice && !hasAttempt) continue;
+        gradedCount += 1;
+        if (item.isCorrect === true) toutOuRienPoints += 1;
+        if (hasAttempt) {
+          if (item.question.type === "QCS") {
+            partielPoints += item.isCorrect === true ? 1 : 0;
+          } else {
+            const correctIds = new Set(item.options.filter((o) => o.isCorrect === true).map((o) => o.id));
+            const selectedIds = item.studentAnswer?.selectedOptionIds ?? [];
+            if (correctIds.size > 0 && selectedIds.length > 0) {
+              const uniqueSelected = new Set(selectedIds);
+              let tp = 0;
+              let fp = 0;
+              for (const id of uniqueSelected) {
+                if (correctIds.has(id)) tp += 1;
+                else fp += 1;
+              }
+              partielPoints += Math.min(1, Math.max(0, (tp - fp) / correctIds.size));
+            } else if (item.options.length === 0 && item.isCorrect === true) {
+              partielPoints += 1;
+            }
+          }
+        }
+      } else if (item.question.type === "QROC") {
+        if (hasAttempt && (item.isCorrect === true || item.isCorrect === false)) {
+          gradedCount += 1;
+          const pt = item.isCorrect === true ? 1 : 0;
+          toutOuRienPoints += pt;
+          partielPoints += pt;
+        } else {
+          ungradedQrocCount += 1;
+        }
+      }
+    }
+
+    const round2 = (v: number) => Math.round(v * 100) / 100;
+    return {
+      toutOuRien: {
+        noteOutOf20: gradedCount > 0 ? round2((toutOuRienPoints / gradedCount) * 20) : null,
+        points: round2(toutOuRienPoints),
+        gradedCount,
+      },
+      partiel: {
+        noteOutOf20: gradedCount > 0 ? round2((partielPoints / gradedCount) * 20) : null,
+        points: round2(partielPoints),
+        gradedCount,
+      },
+      ungradedQrocCount,
+    };
+  }, [data, effectiveResults, isUntimedPractice, selfGradeBySqId]);
 
   const filteredResults = useMemo(() => {
     if (effectiveResults.length === 0) return [];
@@ -402,9 +476,6 @@ export default function SessionResultsPage() {
     ? formatDuration(data.session.startedAt, data.session.completedAt, data.session.timeLimitSeconds)
     : null;
   const ratioTotal = stats.correct + stats.incorrect + stats.unanswered;
-  const isUntimedPractice =
-    data?.session.mode === "practice" &&
-    !(data.session.timeLimitSeconds !== null && data.session.timeLimitSeconds !== undefined && data.session.timeLimitSeconds > 0);
   const continuation = data?.session.continuation ?? null;
 
   return (
@@ -554,7 +625,7 @@ export default function SessionResultsPage() {
                     <button
                       type="button"
                       onClick={() => void handleShareScore()}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-control border border-border bg-surface-1 px-3 text-meta font-medium text-text-primary transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-control border border-border bg-surface-1 px-3 text-meta font-medium text-text-primary transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                     >
                       <Icon name="send" size={15} />
                       <span>{shareCopied ? t("results.shareCopied") : t("results.shareScore")}</span>
@@ -562,6 +633,58 @@ export default function SessionResultsPage() {
                   </div>
                 </div>
               </div>
+
+              {liveScoring && (
+                <div className="mt-5 border-t border-border pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-meta font-semibold uppercase tracking-wide text-text-secondary">
+                      {t("results.noteCardTitle")}
+                    </h2>
+                    {liveScoring.ungradedQrocCount > 0 && (
+                      <span className="inline-flex items-center rounded-pill border border-warning/30 bg-warning/10 px-2.5 py-0.5 text-caption font-medium text-warning">
+                        {t("qroc.ungradedBadge", { count: liveScoring.ungradedQrocCount })}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="rounded-card border border-border bg-surface-1 p-3.5">
+                      <p className="text-caption font-medium uppercase tracking-wide text-text-tertiary">
+                        {t("results.systemToutOuRien")}
+                      </p>
+                      <p className="mt-1 font-display text-2xl font-bold tabular-nums text-text-primary">
+                        {liveScoring.toutOuRien.noteOutOf20 === null
+                          ? "—"
+                          : `${liveScoring.toutOuRien.noteOutOf20.toFixed(2)} / 20`}
+                      </p>
+                      <p className="mt-0.5 text-caption tabular-nums text-text-secondary">
+                        {t("results.notePoints", {
+                          points: liveScoring.toutOuRien.points,
+                          total: liveScoring.toutOuRien.gradedCount,
+                        })}
+                      </p>
+                    </div>
+                    <div className="rounded-card border border-border bg-surface-1 p-3.5">
+                      <p className="text-caption font-medium uppercase tracking-wide text-text-tertiary">
+                        {t("results.systemPartiel")}
+                      </p>
+                      <p className="mt-1 font-display text-2xl font-bold tabular-nums text-accent-qcm">
+                        {liveScoring.partiel.noteOutOf20 === null
+                          ? "—"
+                          : `${liveScoring.partiel.noteOutOf20.toFixed(2)} / 20`}
+                      </p>
+                      <p className="mt-0.5 text-caption tabular-nums text-text-secondary">
+                        {t("results.notePoints", {
+                          points: liveScoring.partiel.points,
+                          total: liveScoring.partiel.gradedCount,
+                        })}
+                      </p>
+                    </div>
+                  </div>
+                  <p className="mt-2.5 text-caption text-text-tertiary">
+                    {t("results.qcsBinaryNote")}
+                  </p>
+                </div>
+              )}
 
               {showDetailedStats && ratioTotal > 0 && (
                 <div className="mt-5 border-t border-border pt-4">

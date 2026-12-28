@@ -12,6 +12,7 @@ import {
   injectGeminiJsonForTests,
   isAnyAiProviderConfigured,
   redactKeyLike,
+  setAiSentryCaptureForTests,
   validatedJsonResult,
   withGeminiTimeoutFallback,
 } from "./gemini";
@@ -305,5 +306,102 @@ describe("withGeminiTimeoutFallback", () => {
       (err: unknown) => err instanceof GeminiError && err.kind === "TIMEOUT"
     );
     assert.deepEqual(seenLite, [FAST_FALLBACK_GEMINI_MODEL]);
+  });
+});
+
+describe("Sentry alert when all 4 AI providers fail", () => {
+  const origEnv = {
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    GEMINI_MODEL: process.env.GEMINI_MODEL,
+    CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_AI_API_TOKEN: process.env.CLOUDFLARE_AI_API_TOKEN,
+    GROQ_API_KEY: process.env.GROQ_API_KEY,
+  };
+  const origFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    injectGeminiJsonForTests(null);
+    setAiSentryCaptureForTests(null);
+    delete process.env.GEMINI_MODEL;
+    process.env.GEMINI_API_KEY = "AIzaSyTestFakeKey1234567890";
+    process.env.CLOUDFLARE_ACCOUNT_ID = "cf-test-account";
+    process.env.CLOUDFLARE_AI_API_TOKEN = "cf-test-token";
+    process.env.GROQ_API_KEY = "gsk_test_fake_groq_key_123456";
+  });
+
+  afterEach(() => {
+    setAiSentryCaptureForTests(null);
+    globalThis.fetch = origFetch;
+    for (const [k, v] of Object.entries(origEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  it("reports to Sentry with feature=ai_fallback_exhausted when all 4 providers fail", async () => {
+    const captured: Array<{
+      error: unknown;
+      context: { tags: { feature: string }; extra: { reason: string; providersTried: string[] } };
+    }> = [];
+    setAiSentryCaptureForTests((error, context) => {
+      captured.push({ error, context });
+    });
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: { message: "503 overloaded" } }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+
+    await assert.rejects(
+      generateGeminiJson({
+        system: "sys",
+        user: "user",
+        jsonSchema: { type: "object" },
+      }),
+      GeminiError
+    );
+
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0]!.context.tags.feature, "ai_fallback_exhausted");
+    assert.equal(captured[0]!.context.extra.reason, "PROVIDER_UNAVAILABLE");
+    const tried = captured[0]!.context.extra.providersTried;
+    assert.ok(tried.some((p) => p.startsWith("gemini:gemini-3.5-flash")));
+    assert.ok(tried.includes("gemini:gemini-3.5-flash-lite"));
+    assert.ok(tried.some((p) => p.startsWith("cloudflare:")));
+    assert.ok(tried.some((p) => p.startsWith("groq:")));
+  });
+
+  it("does NOT report to Sentry when a fallback provider succeeds", async () => {
+    const captured: unknown[] = [];
+    setAiSentryCaptureForTests((error, context) => {
+      captured.push({ error, context });
+    });
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("api.cloudflare.com")) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ error: { message: "503 overloaded" } }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const result = await generateGeminiJson({
+      system: "sys",
+      user: "user",
+      jsonSchema: { type: "object" },
+    });
+
+    assert.deepEqual(result.data, { ok: true });
+    assert.equal(captured.length, 0);
   });
 });

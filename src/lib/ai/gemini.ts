@@ -1,5 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
+import { isSentryEnabled, Sentry } from "../sentry";
 
 // AI provider layer — free-tier-only model gate for the AI Study Assistant.
 //
@@ -203,6 +204,40 @@ export function injectGeminiJsonForTests(generator: GeminiJsonGenerator | null):
   injectedJsonGenerator = generator;
 }
 
+export type AiSentryCaptureHook = (
+  error: unknown,
+  context: {
+    tags: { feature: "ai_fallback_exhausted" };
+    extra: { reason: string; providersTried: string[] };
+  }
+) => void;
+
+let injectedSentryCapture: AiSentryCaptureHook | null = null;
+
+export function setAiSentryCaptureForTests(hook: AiSentryCaptureHook | null): void {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("Sentry test injection is forbidden when NODE_ENV is production.");
+  }
+  injectedSentryCapture = hook;
+}
+
+function reportAiFallbackExhausted(finalError: unknown, reason: string, providersTried: string[]): void {
+  const safeError =
+    finalError instanceof GeminiError
+      ? new GeminiError(finalError.kind, redactKeyLike(finalError.message))
+      : new Error(redactKeyLike(finalError instanceof Error ? finalError.message : String(finalError)));
+  const context = {
+    tags: { feature: "ai_fallback_exhausted" as const },
+    extra: { reason, providersTried: [...providersTried] },
+  };
+  if (injectedSentryCapture) {
+    injectedSentryCapture(safeError, context);
+    return;
+  }
+  if (!isSentryEnabled()) return;
+  Sentry.captureException(safeError, context);
+}
+
 let client: GoogleGenAI | null = null;
 
 function getGeminiClient(): GoogleGenAI {
@@ -231,13 +266,18 @@ function usageFrom(response: {
  * when the configured model is not already `FAST_FALLBACK_GEMINI_MODEL` and fails with any kind
  * in `FALLBACK_TRIGGER_KINDS`.
  */
-export async function withGeminiTimeoutFallback<T>(run: (model: string) => Promise<T>): Promise<T> {
+export async function withGeminiTimeoutFallback<T>(
+  run: (model: string) => Promise<T>,
+  providersTried?: string[]
+): Promise<T> {
   const model = getGeminiModel();
   const canFallback = model !== FAST_FALLBACK_GEMINI_MODEL;
+  providersTried?.push(`gemini:${model}`);
   try {
     return await run(model);
   } catch (err) {
     if (canFallback && err instanceof GeminiError && FALLBACK_TRIGGER_KINDS.has(err.kind)) {
+      providersTried?.push(`gemini:${FAST_FALLBACK_GEMINI_MODEL}`);
       return await run(FAST_FALLBACK_GEMINI_MODEL);
     }
     throw err;
@@ -322,6 +362,7 @@ async function runOpenAiFallbackChain(args: {
   maxTokens: number;
   timeoutMs: number;
   jsonMode: boolean;
+  providersTried?: string[];
   validateText?: (candidate: { text: string; usage: GeminiUsage; model: string }) => void;
 }): Promise<{ text: string; usage: GeminiUsage; model: string } | null> {
   let lastError: GeminiError | null = null;
@@ -331,6 +372,7 @@ async function runOpenAiFallbackChain(args: {
     const accountId = process.env.CLOUDFLARE_ACCOUNT_ID!.trim();
     const token = process.env.CLOUDFLARE_AI_API_TOKEN!.trim();
     const cfModel = getCloudflareModel();
+    args.providersTried?.push(`cloudflare:${cfModel}`);
     try {
       const candidate = await callOpenAiCompatible({
         providerLabel: "cloudflare",
@@ -355,6 +397,7 @@ async function runOpenAiFallbackChain(args: {
   if (isGroqConfigured()) {
     const groqKey = process.env.GROQ_API_KEY!.trim();
     for (const groqModel of GROQ_FREE_TIER_MODELS) {
+      args.providersTried?.push(`groq:${groqModel}`);
       try {
         const candidate = await callOpenAiCompatible({
           providerLabel: "groq",
@@ -391,15 +434,24 @@ export async function generateGeminiText(request: GeminiTextRequest): Promise<Ge
     ...request.messages.map((m) => ({ role: m.role, content: m.content })),
   ];
 
+  const providersTried: string[] = [];
+
   if (!isGeminiConfigured()) {
-    const fallback = await runOpenAiFallbackChain({
-      messages: openAiMessages,
-      temperature,
-      maxTokens,
-      timeoutMs,
-      jsonMode: false,
-    });
-    if (fallback) return { ...fallback, timeoutMs };
+    try {
+      const fallback = await runOpenAiFallbackChain({
+        messages: openAiMessages,
+        temperature,
+        maxTokens,
+        timeoutMs,
+        jsonMode: false,
+        providersTried,
+      });
+      if (fallback) return { ...fallback, timeoutMs };
+    } catch (fallbackErr) {
+      const reason = fallbackErr instanceof GeminiError ? fallbackErr.kind : "PROVIDER_ERROR";
+      reportAiFallbackExhausted(fallbackErr, reason, providersTried);
+      throw fallbackErr;
+    }
     throw new GeminiError("NOT_CONFIGURED", "No AI provider is configured — see .env.example.");
   }
 
@@ -435,17 +487,25 @@ export async function generateGeminiText(request: GeminiTextRequest): Promise<Ge
         throw new GeminiError("EMPTY_RESPONSE", "Gemini returned an empty response.");
       }
       return { text, usage: usageFrom(response), model, timeoutMs };
-    });
+    }, providersTried);
   } catch (err) {
     if (err instanceof GeminiError && FALLBACK_TRIGGER_KINDS.has(err.kind)) {
-      const fallback = await runOpenAiFallbackChain({
-        messages: openAiMessages,
-        temperature,
-        maxTokens,
-        timeoutMs,
-        jsonMode: false,
-      });
-      if (fallback) return { ...fallback, timeoutMs };
+      try {
+        const fallback = await runOpenAiFallbackChain({
+          messages: openAiMessages,
+          temperature,
+          maxTokens,
+          timeoutMs,
+          jsonMode: false,
+          providersTried,
+        });
+        if (fallback) return { ...fallback, timeoutMs };
+      } catch (fallbackErr) {
+        const reason = fallbackErr instanceof GeminiError ? fallbackErr.kind : "PROVIDER_ERROR";
+        reportAiFallbackExhausted(fallbackErr, reason, providersTried);
+        throw fallbackErr;
+      }
+      reportAiFallbackExhausted(err, err.kind, providersTried);
     }
     throw err;
   }
@@ -477,19 +537,28 @@ export async function generateGeminiJson(request: GeminiJsonRequest): Promise<Ge
     return result;
   };
 
+  const providersTried: string[] = [];
+
   if (!isGeminiConfigured()) {
-    const fallback = await runOpenAiFallbackChain({
-      messages: openAiMessages,
-      temperature,
-      maxTokens,
-      timeoutMs,
-      jsonMode: true,
-      validateText: (candidate) => {
-        parseFallbackJson(candidate);
-      },
-    });
-    if (fallback) {
-      return parseFallbackJson(fallback);
+    try {
+      const fallback = await runOpenAiFallbackChain({
+        messages: openAiMessages,
+        temperature,
+        maxTokens,
+        timeoutMs,
+        jsonMode: true,
+        providersTried,
+        validateText: (candidate) => {
+          parseFallbackJson(candidate);
+        },
+      });
+      if (fallback) {
+        return parseFallbackJson(fallback);
+      }
+    } catch (fallbackErr) {
+      const reason = fallbackErr instanceof GeminiError ? fallbackErr.kind : "PROVIDER_ERROR";
+      reportAiFallbackExhausted(fallbackErr, reason, providersTried);
+      throw fallbackErr;
     }
     throw new GeminiError("NOT_CONFIGURED", "No AI provider is configured — see .env.example.");
   }
@@ -526,22 +595,30 @@ export async function generateGeminiJson(request: GeminiJsonRequest): Promise<Ge
       const result: GeminiJsonResult = { data, usage: usageFrom(response), model, timeoutMs };
       request.validate?.(result);
       return result;
-    });
+    }, providersTried);
   } catch (err) {
     if (err instanceof GeminiError && FALLBACK_TRIGGER_KINDS.has(err.kind)) {
-      const fallback = await runOpenAiFallbackChain({
-        messages: openAiMessages,
-        temperature,
-        maxTokens,
-        timeoutMs,
-        jsonMode: true,
-        validateText: (candidate) => {
-          parseFallbackJson(candidate);
-        },
-      });
-      if (fallback) {
-        return parseFallbackJson(fallback);
+      try {
+        const fallback = await runOpenAiFallbackChain({
+          messages: openAiMessages,
+          temperature,
+          maxTokens,
+          timeoutMs,
+          jsonMode: true,
+          providersTried,
+          validateText: (candidate) => {
+            parseFallbackJson(candidate);
+          },
+        });
+        if (fallback) {
+          return parseFallbackJson(fallback);
+        }
+      } catch (fallbackErr) {
+        const reason = fallbackErr instanceof GeminiError ? fallbackErr.kind : "PROVIDER_ERROR";
+        reportAiFallbackExhausted(fallbackErr, reason, providersTried);
+        throw fallbackErr;
       }
+      reportAiFallbackExhausted(err, err.kind, providersTried);
     }
     throw err;
   }

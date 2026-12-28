@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ADMIN_NAV, adminNavForRoles } from "./nav";
+import { ADMIN_NAV, PRIMARY_NAV, SECONDARY_NAV, adminNavForRoles } from "./nav";
 
 test("ADMIN_NAV excludes legacy wallet, payouts, and points routes while keeping packs and codes", () => {
   const hrefs = new Set(ADMIN_NAV.map((item) => item.href));
@@ -16,4 +16,9 @@ test("adminNavForRoles for support_agent includes /admin/codes and excludes /adm
   const hrefs = new Set(entries.map((item) => item.href));
   assert.equal(hrefs.has("/admin/codes"), true);
   assert.equal(hrefs.has("/admin/wallet"), false);
+});
+
+test("student PRIMARY_NAV and SECONDARY_NAV exclude disabled /groups route", () => {
+  const allStudentHrefs = new Set([...PRIMARY_NAV, ...SECONDARY_NAV].map((item) => item.href));
+  assert.equal(allStudentHrefs.has("/groups"), false);
 });
