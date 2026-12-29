@@ -558,6 +558,28 @@ export function isQuestionAllowedForUser(
     if (extCfg.accessMode === "hidden") {
       return false;
     }
+    // A free Résidanat pack also unlocks its college's non-excluded Externat program modules.
+    const isExcludedResMod = (EXCLUDED_RESIDANAT_EXTERNAT_MODULES as readonly string[]).includes(
+      (q.category ?? "").trim()
+    );
+    if (!isExcludedResMod) {
+      if (resolvePackConfig(configsMap, "residanat-national").accessMode === "free") {
+        return true;
+      }
+      const candidateSlugs = new Set<string>();
+      if (sittingSlug) candidateSlugs.add(sittingSlug);
+      if (Array.isArray(q.packFaculties)) {
+        for (const pf of q.packFaculties) {
+          const s = SITTING_FACULTY_TO_SLUG[pf];
+          if (s) candidateSlugs.add(s);
+        }
+      }
+      for (const s of candidateSlugs) {
+        if (resolvePackConfig(configsMap, `residanat-${s}`).accessMode === "free") {
+          return true;
+        }
+      }
+    }
   }
 
   // 2. Check Résidanat + Annales pack configs consistently.

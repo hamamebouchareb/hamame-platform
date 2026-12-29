@@ -555,6 +555,24 @@ export default function PackDetailClient({
     return pack.modules.filter((m) => m.category.toLowerCase().includes(needle));
   }, [pack, customModuleSearch]);
 
+  const customTypeCountMap = useMemo(() => {
+    if (!pack || activeCustomModules.length === 0) return typeCountMap;
+    const picked = new Set(activeCustomModules);
+    const map = new Map<string, number>();
+    let hasPerModuleTypes = false;
+    for (const mod of pack.modules) {
+      if (!picked.has(mod.category)) continue;
+      if (mod.byType && mod.byType.length > 0) {
+        hasPerModuleTypes = true;
+        for (const entry of mod.byType) {
+          map.set(entry.type, (map.get(entry.type) ?? 0) + entry.count);
+        }
+      }
+    }
+    return hasPerModuleTypes ? map : typeCountMap;
+  }, [pack, activeCustomModules, typeCountMap]);
+  const hasCustomQroc = (customTypeCountMap.get("QROC") ?? 0) > 0;
+
   const customSelectionStats = useMemo(() => {
     if (!pack || activeCustomModules.length === 0) {
       return {
@@ -1564,7 +1582,10 @@ export default function PackDetailClient({
                             disabled={startingKey !== null}
                           >
                             {t("packs.filterUnanswered", {
-                              count: pack.progress.unanswered.toLocaleString(numLocale),
+                              count: (activeCustomModules.length > 0
+                                ? customSelectionStats.progress.unanswered
+                                : pack.progress.unanswered
+                              ).toLocaleString(numLocale),
                             })}
                           </Pill>
                           <Pill
@@ -1573,7 +1594,10 @@ export default function PackDetailClient({
                             disabled={startingKey !== null}
                           >
                             {t("packs.filterAll", {
-                              count: pack.totalQuestions.toLocaleString(numLocale),
+                              count: (activeCustomModules.length > 0
+                                ? customSelectionStats.total
+                                : pack.totalQuestions
+                              ).toLocaleString(numLocale),
                             })}
                           </Pill>
                           <Pill
@@ -1582,7 +1606,10 @@ export default function PackDetailClient({
                             disabled={startingKey !== null}
                           >
                             {t("packs.filterIncorrect", {
-                              count: pack.progress.incorrect.toLocaleString(numLocale),
+                              count: (activeCustomModules.length > 0
+                                ? customSelectionStats.progress.incorrect
+                                : pack.progress.incorrect
+                              ).toLocaleString(numLocale),
                             })}
                           </Pill>
                         </div>
@@ -1593,12 +1620,12 @@ export default function PackDetailClient({
                           {t("packs.customTypesLabel")}
                         </legend>
                         <div className="flex flex-wrap gap-2">
-                          {TYPE_OPTIONS.filter((opt) => opt.value !== "QROC" || hasQroc).map((opt) => (
+                          {TYPE_OPTIONS.filter((opt) => opt.value !== "QROC" || hasCustomQroc).map((opt) => (
                             <Pill
                               key={opt.value}
                               selected={questionTypes.includes(opt.value)}
                               title={t(opt.labelKey)}
-                              count={typeCountMap.get(opt.value) ?? 0}
+                              count={customTypeCountMap.get(opt.value) ?? 0}
                               onClick={() => {
                                 const next = toggle(questionTypes, opt.value);
                                 if (next.length > 0) setQuestionTypes(next);

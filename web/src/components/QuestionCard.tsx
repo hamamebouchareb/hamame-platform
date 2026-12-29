@@ -72,6 +72,7 @@ export interface QuestionCardProps {
 }
 
 const isChoiceType = (type: QuestionType) => type === "QCM" || type === "QCS";
+const EXPLANATION_KEY_ONLY_RE = /^\s*Réponses?\s*:\s*[A-J](\s*,\s*[A-J])*\s*\.?\s*$/i;
 
 /** Practice/exam question panel: prompt, answer options, feedback, submit CTA. */
 export function QuestionCard({
@@ -179,6 +180,16 @@ export function QuestionCard({
 
   const choiceVariant = type === "QCM" ? "multi" : "single";
   const graded = answer.isCorrect === true || answer.isCorrect === false;
+  const hasExplanationContent =
+    (answer.explanationImages?.length ?? 0) > 0 ||
+    (answer.explanationParagraphs ?? []).some((p) =>
+      p
+        .split(/\r?\n/)
+        .some((line) => {
+          const trimmed = line.trim();
+          return trimmed.length > 0 && !EXPLANATION_KEY_ONLY_RE.test(trimmed);
+        })
+    );
 
   const caseTextClass =
     textSize === "sm"
@@ -420,8 +431,7 @@ export function QuestionCard({
                   isCorrect={answer.isCorrect}
                   onSelfGraded={(res) => onQrocSelfGraded?.(res)}
                 />
-                {answer.modelAnswer?.trim() &&
-                ((answer.explanationParagraphs?.length ?? 0) > 0 || (answer.explanationImages?.length ?? 0) > 0) ? (
+                {answer.modelAnswer?.trim() && hasExplanationContent ? (
                   <section className="rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
                     <h3 className="mb-2 text-meta font-semibold uppercase tracking-wide text-accent-soft">
                       {t("qcard.explanation")}
@@ -436,7 +446,7 @@ export function QuestionCard({
                   </section>
                 ) : null}
               </>
-            ) : (answer.explanationParagraphs?.length ?? 0) > 0 || (answer.explanationImages?.length ?? 0) > 0 ? (
+            ) : hasExplanationContent ? (
               <section className="rounded-input border border-border bg-surface-2/60 px-3 py-3 sm:px-4">
                 <h3 className="mb-2 text-meta font-semibold uppercase tracking-wide text-accent-soft">
                   {t("qcard.explanation")}

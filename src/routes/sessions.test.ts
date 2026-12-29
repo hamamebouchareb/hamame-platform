@@ -318,6 +318,39 @@ test("buildSessionForUser with onlyFavorites: true restricts question fetch to f
   );
 });
 
+test("buildSessionForUser throws 400 NO_MATCHING_QUESTIONS and never creates a 0-question session", async () => {
+  let createCalled = false;
+  await withPrismaModelStubs(
+    {
+      user: { findUnique: async () => ({ universityId: null }) },
+      question: { findMany: async () => [] },
+      studySession: {
+        create: async () => {
+          createCalled = true;
+          throw new Error("studySession.create must not be called for 0 questions");
+        },
+      },
+    },
+    async () => {
+      await assert.rejects(
+        () =>
+          buildSessionForUser("11111111-1111-4111-8111-111111111111", {
+            name: "Empty filter combo",
+            mode: "practice",
+            categories: ["Cardiologie"],
+            size: 20,
+            enforceDailyLimit: false,
+          }),
+        (err: unknown) =>
+          err instanceof ApiError &&
+          err.statusCode === 400 &&
+          err.code === "NO_MATCHING_QUESTIONS"
+      );
+      assert.equal(createCalled, false);
+    }
+  );
+});
+
 test("explicit opt-out suppresses the queue without changing the score; opt-in retains it", async () => {
   for (const isEnabled of [false, true]) {
     const { submit, reviewWrites } = submission({ isEnabled });

@@ -1070,6 +1070,7 @@ interface PackDetailCatalogBase {
   modules: Array<{
     category: string;
     total: number;
+    byType: Array<{ type: string; count: number }>;
     cours: Array<{ subcategory: string; total: number }>;
   }>;
 }
@@ -1187,6 +1188,7 @@ async function loadPackDetailBase(
     Prisma.sql`SELECT 'type'::text AS kind, type AS k1, NULL::text AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipType: true })} GROUP BY type`,
     Prisma.sql`SELECT 'exam_year'::text AS kind, NULL::text AS k1, NULL::text AS k2, exam_year AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipExamYear: true })} AND exam_year IS NOT NULL GROUP BY exam_year`,
     Prisma.sql`SELECT 'tree'::text AS kind, COALESCE(NULLIF(btrim(category), ''), 'Autre') AS k1, COALESCE(NULLIF(btrim(subcategory), ''), 'Général') AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({})} GROUP BY 2, 3`,
+    Prisma.sql`SELECT 'cat_type'::text AS kind, COALESCE(NULLIF(btrim(category), ''), 'Autre') AS k1, type AS k2, NULL::int AS y, COUNT(*)::int AS cnt FROM base WHERE ${filterWhere({ skipType: true })} GROUP BY 2, 3`,
   ];
 
   if (useSittingFacFacet) {
@@ -1228,7 +1230,7 @@ async function loadPackDetailBase(
   const sittingFacMap = new Map<string, number>();
   const byPeriod: Array<{ period: string; count: number }> = [];
   const byExamYear: Array<{ examYear: number; count: number }> = [];
-  const modMap = new Map<string, { total: number; cours: Map<string, number> }>();
+  const modMap = new Map<string, { total: number; cours: Map<string, number>; byType: Map<string, number> }>();
 
   for (const r of rows) {
     const count = Number(r.cnt);
@@ -1256,11 +1258,23 @@ async function loadPackDetailBase(
         const sub = r.k2 ?? "Général";
         let entry = modMap.get(cat);
         if (!entry) {
-          entry = { total: 0, cours: new Map() };
+          entry = { total: 0, cours: new Map(), byType: new Map() };
           modMap.set(cat, entry);
         }
         entry.total += count;
         entry.cours.set(sub, (entry.cours.get(sub) ?? 0) + count);
+        break;
+      }
+      case "cat_type": {
+        const cat = r.k1 ?? "Autre";
+        const qType = r.k2;
+        if (!qType) break;
+        let entry = modMap.get(cat);
+        if (!entry) {
+          entry = { total: 0, cours: new Map(), byType: new Map() };
+          modMap.set(cat, entry);
+        }
+        entry.byType.set(qType, (entry.byType.get(qType) ?? 0) + count);
         break;
       }
     }
@@ -1277,9 +1291,13 @@ async function loadPackDetailBase(
   byExamYear.sort((a, b) => b.examYear - a.examYear);
 
   const modules = [...modMap.entries()]
+    .filter(([, info]) => info.total > 0)
     .map(([category, info]) => ({
       category,
       total: info.total,
+      byType: [...info.byType.entries()]
+        .map(([type, count]) => ({ type, count }))
+        .sort((a, b) => b.count - a.count || a.type.localeCompare(b.type)),
       cours: [...info.cours.entries()]
         .map(([subcategory, total]) => ({ subcategory, total }))
         .sort((a, b) => b.total - a.total || a.subcategory.localeCompare(b.subcategory)),
@@ -1599,6 +1617,7 @@ async function getPackDetail(req: Request, res: Response, next: NextFunction) {
       return {
         category: mod.category,
         total: mod.total,
+        byType: mod.byType,
         progress: buildProgress(mod.total, mp?.resolved ?? 0, mp?.gradable ?? 0, mp?.correct ?? 0),
         cours: mod.cours.map((c) => {
           const cp = coursProg.get(`${mod.category}||${c.subcategory}`);

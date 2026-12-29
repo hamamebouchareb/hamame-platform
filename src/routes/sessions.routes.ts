@@ -857,6 +857,13 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
   }
 
   let selected = allowedCandidates.slice(0, size);
+  if (selected.length === 0) {
+    throw new ApiError(
+      400,
+      "NO_MATCHING_QUESTIONS",
+      "Aucune question disponible pour cette combinaison de filtres."
+    );
+  }
   selected = await orderSelectedQuestions(prisma, selected, sort);
 
   const optionsByQuestionId = new Map<string, string[]>();
@@ -1043,7 +1050,7 @@ export async function listSessions(req: Request, res: Response, next: NextFuncti
     const userId = req.auth!.userId;
     const { page, limit, mode } = req.query as unknown as z.infer<typeof listSessionsQuerySchema>;
 
-    const where = { userId, ...(mode ? { mode } : {}) };
+    const where = { userId, ...(mode ? { mode } : {}), sessionQuestions: { some: {} } };
     // Sequential awaits (pooler guidance: no large Promise.all).
     const total = await prisma.studySession.count({ where });
     const sessions = await prisma.studySession.findMany({

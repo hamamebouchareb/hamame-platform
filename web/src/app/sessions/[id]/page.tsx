@@ -641,8 +641,11 @@ export default function SessionQuestionPage() {
     router.push("/dashboard");
   }
 
-  function openExitDialog() {
+  async function openExitDialog() {
     setFinishError(null);
+    if (session?.mode === "exam" && !timeUp && (canSubmitCurrent || hasUnsubmittedEdits)) {
+      await flushUnsubmittedAnswers();
+    }
     setExitOpen(true);
   }
 
@@ -736,8 +739,17 @@ export default function SessionQuestionPage() {
     (isChoiceCurrent ? currentAnswer.selectedOptionIds.length > 0 : currentAnswer.freeText.trim().length > 0);
   const isLast = currentIndex >= questions.length - 1;
 
-  function goTo(index: number) {
-    setCurrentIndex(Math.min(Math.max(0, index), Math.max(0, questions.length - 1)));
+  async function navigateTo(index: number) {
+    const targetIndex = Math.min(Math.max(0, index), Math.max(0, questions.length - 1));
+    if (targetIndex === currentIndex) return;
+    if (session?.mode === "exam" && !timeUp) {
+      if (canSubmitCurrent) {
+        await handleSubmitAnswer();
+      } else if (inFlightSubmitRef.current) {
+        await inFlightSubmitRef.current.catch(() => undefined);
+      }
+    }
+    setCurrentIndex(targetIndex);
   }
 
   // Each question starts at the top of the scroll area, not mid-explanation.
@@ -766,7 +778,7 @@ export default function SessionQuestionPage() {
       const idx = (currentIndex + offset) % questions.length;
       const entry = questions[idx]!;
       if (!answers[entry.sessionQuestionId]?.submitted) {
-        goTo(idx);
+        void navigateTo(idx);
         setNavOpen(false);
         return;
       }
@@ -791,9 +803,9 @@ export default function SessionQuestionPage() {
     const deltaY = touch.clientY - start.y;
     if (Math.abs(deltaX) > 65 && Math.abs(deltaY) < 45) {
       if (deltaX < 0 && !isLast) {
-        goTo(currentIndex + 1);
+        void navigateTo(currentIndex + 1);
       } else if (deltaX > 0 && currentIndex > 0) {
-        goTo(currentIndex - 1);
+        void navigateTo(currentIndex - 1);
       }
     }
   }
@@ -825,7 +837,7 @@ export default function SessionQuestionPage() {
   function submitJump() {
     const n = Number.parseInt(jumpValue, 10);
     if (!Number.isFinite(n) || n < 1 || n > questions.length) return;
-    goTo(n - 1);
+    void navigateTo(n - 1);
     setNavOpen(false);
   }
 
@@ -875,12 +887,12 @@ export default function SessionQuestionPage() {
       }
       if (key === "ArrowRight") {
         event.preventDefault();
-        goTo(currentIndex + 1);
+        void navigateTo(currentIndex + 1);
         return;
       }
       if (key === "ArrowLeft") {
         event.preventDefault();
-        goTo(currentIndex - 1);
+        void navigateTo(currentIndex - 1);
         return;
       }
       if (key === "Enter") {
@@ -892,8 +904,8 @@ export default function SessionQuestionPage() {
         }
         event.preventDefault();
         if (canSubmitCurrent) void handleSubmitAnswer();
-        else if (currentAnswer.submitted && !isLast) goTo(currentIndex + 1);
-        else if (currentAnswer.submitted && isLast) openExitDialog();
+        else if (currentAnswer.submitted && !isLast) void navigateTo(currentIndex + 1);
+        else if (currentAnswer.submitted && isLast) void openExitDialog();
         return;
       }
       if (!isChoiceCurrent || currentAnswer.submitted || timeUp || isSubmittingAnswer) return;
@@ -939,7 +951,7 @@ export default function SessionQuestionPage() {
           <div className="mx-auto flex w-full max-w-5xl items-center gap-1 px-2 py-1.5 sm:gap-2 sm:px-4">
             <button
               type="button"
-              onClick={openExitDialog}
+              onClick={() => void openExitDialog()}
               className={iconButton}
               aria-label={t("player.quit")}
               title={t("player.quit")}
@@ -1091,7 +1103,7 @@ export default function SessionQuestionPage() {
               </button>
               <button
                 type="button"
-                onClick={openExitDialog}
+                onClick={() => void openExitDialog()}
                 disabled={isFinishing}
                 className={`ml-1 hidden min-h-touch-target items-center justify-center rounded-control bg-accent-qcm px-3 text-meta font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-60 sm:inline-flex ${focusRing}`}
               >
@@ -1264,7 +1276,7 @@ export default function SessionQuestionPage() {
           <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-3 py-2 sm:px-4">
             <button
               type="button"
-              onClick={() => goTo(currentIndex - 1)}
+              onClick={() => void navigateTo(currentIndex - 1)}
               disabled={currentIndex === 0}
               aria-label={t("player.prev")}
               title={currentIndex === 0 ? t("player.firstQuestion") : t("player.prev")}
@@ -1284,19 +1296,19 @@ export default function SessionQuestionPage() {
                 {isSubmittingAnswer ? t("qcard.sending") : t("player.validate")}
               </button>
             ) : !isLast ? (
-              <button type="button" onClick={() => goTo(currentIndex + 1)} className={primaryButton}>
+              <button type="button" onClick={() => void navigateTo(currentIndex + 1)} className={primaryButton}>
                 {t("player.next")}
                 <Icon name="chevronRight" size={18} />
               </button>
             ) : (
-              <button type="button" onClick={openExitDialog} disabled={isFinishing} className={primaryButton}>
+              <button type="button" onClick={() => void openExitDialog()} disabled={isFinishing} className={primaryButton}>
                 {isFinishing ? t("player.finishing") : t("player.finish")}
               </button>
             )}
             {!currentAnswer.submitted ? (
               <button
                 type="button"
-                onClick={() => goTo(currentIndex + 1)}
+                onClick={() => void navigateTo(currentIndex + 1)}
                 disabled={isLast}
                 aria-label={t("player.next")}
                 title={isLast ? t("player.lastQuestion") : t("player.next")}
@@ -1319,7 +1331,7 @@ export default function SessionQuestionPage() {
             onClick={() => setNavOpen(false)}
             className="absolute inset-0 bg-black/50"
           />
-          <div className="relative flex h-full w-full max-w-sm flex-col border-l border-border bg-surface-1 shadow-card">
+          <div className="relative my-auto flex max-h-[90dvh] w-full max-w-sm flex-col overflow-y-auto border-l border-border bg-surface-1 shadow-card">
             <div className="flex items-center gap-2 border-b border-border px-4 py-2">
               <div className="min-w-0 flex-1">
                 <p className="text-body font-semibold text-text-primary">{t("player.navTitle")}</p>
@@ -1410,7 +1422,7 @@ export default function SessionQuestionPage() {
                         key={entry.sessionQuestionId}
                         type="button"
                         onClick={() => {
-                          goTo(index);
+                          void navigateTo(index);
                           setNavOpen(false);
                         }}
                         aria-label={`${t("player.railGo", { n: index + 1 })}${isCurrent ? t("player.railCurrent") : ""}${state?.submitted ? t("player.railAnswered") : ""}`}
@@ -1496,7 +1508,7 @@ export default function SessionQuestionPage() {
                 type="button"
                 onClick={() => {
                   setNavOpen(false);
-                  openExitDialog();
+                  void openExitDialog();
                 }}
                 disabled={isFinishing}
                 className={`${primaryButton} w-full`}
@@ -1585,6 +1597,7 @@ export default function SessionQuestionPage() {
           if (!isFinishing) setExitOpen(false);
         }}
         title={t("player.exitTitle")}
+        className="max-h-[90dvh] overflow-y-auto"
       >
         <div className="flex flex-col gap-3">
           <p className="text-meta text-text-secondary">

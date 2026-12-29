@@ -244,6 +244,7 @@ export interface PackCoursEntry {
 export interface PackModuleEntry {
   category: string;
   total: number;
+  byType?: Array<{ type: string; count: number }>;
   progress: PackProgress;
   cours: PackCoursEntry[];
 }

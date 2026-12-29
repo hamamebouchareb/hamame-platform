@@ -1237,10 +1237,20 @@ export function buildEntitledQuestionPrismaFilter(
           return { unit: { module: { year: { label: `Year ${yearNum}` } } } };
         }
       } else if (opts.packKey === "residanat-national") {
-        return { unit: { module: { year: { label: "Résidanat", faculty: { slug: { startsWith: "fac-" } } } } } };
+        return {
+          OR: [
+            { unit: { module: { year: { label: "Résidanat", faculty: { slug: { startsWith: "fac-" } } } } } },
+            { unit: { module: { year: { label: { in: [...EXTERNAT_YEAR_LABELS] } } } } },
+          ],
+        };
       } else if (opts.packKey.startsWith("residanat-fac-")) {
         const slug = opts.packKey.slice("residanat-".length);
-        return { unit: { module: { year: { label: "Résidanat", faculty: { slug } } } } };
+        return {
+          OR: [
+            { unit: { module: { year: { label: "Résidanat", faculty: { slug } } } } },
+            { unit: { module: { year: { label: { in: [...EXTERNAT_YEAR_LABELS] } } } } },
+          ],
+        };
       }
     }
   }

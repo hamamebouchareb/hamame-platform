@@ -13,7 +13,7 @@ interface MarkdownContentProps {
   tone?: "primary" | "secondary";
 }
 
-const INLINE_TOKEN_RE = /(\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\n]+?\*|_[^_\n]+?_|`[^`\n]+?`|~~[^~\n]+?~~)/g;
+const INLINE_TOKEN_RE = /(\*\*(?:(?!\*\*).)+?\*\*|__(?:(?!__).)+?__|\*[^*\n]+?\*|_[^_\n]+?_|`[^`\n]+?`|~~[^~\n]+?~~)/g;
 
 /** Safe inline Markdown parser returning React nodes (zero dangerouslySetInnerHTML). */
 export function renderInlineMarkdown(text: string, inheritColor = false): ReactNode[] {
@@ -98,7 +98,7 @@ const HEADING_RE = /^(#{1,4})\s+(.+)$/;
 const BULLET_RE = /^[-*•]\s+(.+)$/;
 const NUMBERED_RE = /^(\d+)[.)]\s+(.+)$/;
 const BLOCKQUOTE_RE = /^>\s?(.*)$/;
-const INLINE_CALLOUT_RE = /^(?:⚠️\s*)?(?:\*\*)?(À retenir|A retenir|Point clé|Point cle|Key point|Takeaway|Piège(?: d'examen)?|Piege(?: d'examen)?|Exam trap|Trap|Attention)\s*:?(?:\*\*)?\s*(.*)$/i;
+const INLINE_CALLOUT_RE = /^(?:⚠️\s*)?(\*\*)?(À retenir|A retenir|Point clé|Point cle|Key point|Takeaway|Piège(?: d'examen)?|Piege(?: d'examen)?|Exam trap|Trap|Attention)\s*:?(\*\*)?\s*:?\s*(.*)$/i;
 
 /**
  * Clean, zero-dependency, XSS-safe Markdown renderer tailored for medical study notes
@@ -183,8 +183,13 @@ export function MarkdownContent({ text, className, compact = false, tone = "seco
     // Standalone callout line (e.g. "À retenir : ..." or "Piège : ...")
     const inlineCallout = INLINE_CALLOUT_RE.exec(line);
     if (inlineCallout) {
-      const label = inlineCallout[1]!.trim();
-      const rest = inlineCallout[2]!.trim();
+      const openedBold = Boolean(inlineCallout[1]);
+      const label = inlineCallout[2]!.trim();
+      const closedBold = Boolean(inlineCallout[3]);
+      let rest = inlineCallout[4]!.trim();
+      if (openedBold && !closedBold && rest.endsWith("**")) {
+        rest = rest.slice(0, -2).trim();
+      }
       const tone = detectCalloutTone(label);
       blocks.push(
         <div

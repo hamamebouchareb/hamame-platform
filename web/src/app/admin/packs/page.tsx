@@ -791,8 +791,8 @@ export default function AdminPacksPage() {
       onLogout={handleLogout}
       width="wide"
       back={{ href: "/dashboard", label: t("auth.back") }}
-      title={t("adminPacks.title")}
-      description={t("adminPacks.subtitle")}
+      title={allowed ? t("adminPacks.title") : undefined}
+      description={allowed ? t("adminPacks.subtitle") : undefined}
       loadingLabel={t("common.loading")}
     >
       {!allowed ? (
