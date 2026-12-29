@@ -519,7 +519,17 @@ function AdminReportsPageContent() {
                 <ErrorState message={error} onRetry={() => void refetch()} />
               ) : items.length === 0 ? (
                 <Card className="rounded-2xl py-10 text-center">
-                  <p className="text-meta text-text-secondary">{t("admin.reportsEmpty")}</p>
+                  <p className="text-meta text-text-secondary">
+                    {statusTab === "dismissed"
+                      ? lang === "en"
+                        ? "No rejected reports."
+                        : "Aucun signalement rejeté."
+                      : statusTab === "resolved"
+                        ? lang === "en"
+                          ? "No resolved reports."
+                          : "Aucun signalement résolu."
+                        : t("admin.reportsEmpty")}
+                  </p>
                 </Card>
               ) : (
                 <ul className="space-y-3">

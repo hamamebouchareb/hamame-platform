@@ -129,7 +129,7 @@ export default function RegisterPage() {
   }
 
   return (
-    <main className="relative flex min-h-dvh flex-col items-center justify-center px-4 pb-10 pt-20">
+    <main className="relative flex min-h-dvh flex-col items-center justify-center bg-background px-4 pb-10 pt-20">
       <div className="absolute inset-x-4 top-4 flex items-center justify-between gap-2">
         <Link
           href="/"

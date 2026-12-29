@@ -1067,7 +1067,7 @@ function OffersPageContent() {
   }
 
   return (
-    <>
+    <div className="flex min-h-dvh flex-col bg-background">
       <main className="mx-auto w-full max-w-6xl flex-1 px-card-padding py-section-gap">
         <LegalBackRow />
         <header className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -1087,7 +1087,7 @@ function OffersPageContent() {
         {content}
       </main>
       <Footer />
-    </>
+    </div>
   );
 }
 
@@ -1095,9 +1095,11 @@ export default function OffersPage() {
   return (
     <Suspense
       fallback={
-        <main className="mx-auto w-full max-w-6xl flex-1 px-card-padding py-section-gap">
-          <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
-        </main>
+        <div className="flex min-h-dvh flex-col bg-background">
+          <main className="mx-auto w-full max-w-6xl flex-1 px-card-padding py-section-gap">
+            <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
+          </main>
+        </div>
       }
     >
       <OffersPageContent />

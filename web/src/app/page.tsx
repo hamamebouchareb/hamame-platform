@@ -53,9 +53,9 @@ interface LandingSummary {
 }
 
 const FALLBACK_STATS: LandingSummary["stats"] = {
-  totalQuestions: 254000,
-  totalQroc: 7000,
-  externatQuestions: 220000,
+  totalQuestions: 289000,
+  totalQroc: 10900,
+  externatQuestions: 255000,
   residanatQuestions: 34000,
   annalesQuestions: 34000,
   explainedPercent: 99,
@@ -631,7 +631,10 @@ export default function Home() {
                               : t("offers.premium")}
                         </span>
                         <h3 className="mt-3 font-display text-h4 font-bold text-text-primary">
-                          {pack.name}
+                          {pack.slug === "residanat-national" ||
+                          /^pack\s+r[ée]sidanat\s+national$/i.test(pack.name.trim())
+                            ? t("packs.residanatNational")
+                            : pack.name}
                         </h3>
                         {pack.description ? (
                           <p className="mt-1.5 line-clamp-2 text-meta text-text-secondary">
