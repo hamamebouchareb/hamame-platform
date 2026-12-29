@@ -604,16 +604,18 @@ export default function Home() {
               <div className="mt-section-gap grid gap-card-gap sm:grid-cols-2 lg:grid-cols-4">
                 {previewPacks.map((pack) => {
                   const isAlwaysFree = pack.category === "annales";
-                  const isFree = isAlwaysFree || allPacksFree || pack.isFree || pack.priceDzd === 0;
+                  const isTempFree =
+                    !isAlwaysFree && (allPacksFree || pack.isFree || pack.priceDzd === 0);
+                  const isFree = isAlwaysFree || isTempFree;
                   return (
                     <Card
                       key={pack.id}
                       className={cx(
-                        "flex flex-col justify-between gap-4 rounded-card-lg border-t-[3px] p-card-padding",
+                        "flex min-w-0 flex-col justify-between gap-4 rounded-card-lg border-t-[3px] p-card-padding",
                         isFree ? "border-t-success" : "border-t-accent-primary"
                       )}
                     >
-                      <div>
+                      <div className="min-w-0">
                         <span
                           className={cx(
                             "inline-flex rounded-pill border px-2.5 py-0.5 text-caption font-semibold",
@@ -624,21 +626,40 @@ export default function Home() {
                         >
                           {isAlwaysFree
                             ? t("packs.alwaysFreeBadge")
-                            : isFree
-                              ? t("offers.free")
+                            : isTempFree
+                              ? t("packs.freeDiscountBadge")
                               : t("offers.premium")}
                         </span>
                         <h3 className="mt-3 font-display text-h4 font-bold text-text-primary">
                           {pack.name}
                         </h3>
-                        <p className="mt-2 font-display text-h3 font-bold tabular-nums text-text-primary">
+                        {pack.description ? (
+                          <p className="mt-1.5 line-clamp-2 text-meta text-text-secondary">
+                            {pack.description}
+                          </p>
+                        ) : null}
+                        <div className="mt-3 rounded-xl border border-border bg-surface-2/60 px-3 py-2">
                           {isAlwaysFree ? (
-                            <span className="text-success">{t("offers.free")}</span>
-                          ) : isFree ? (
-                            <span className="text-success">0 DA</span>
+                            <p className="font-display text-h3 font-bold text-success">
+                              {t("offers.free")}
+                            </p>
+                          ) : isTempFree ? (
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              {pack.originalPriceDzd && pack.originalPriceDzd > 0 ? (
+                                <span className="text-meta tabular-nums text-text-tertiary line-through">
+                                  {fmt.format(pack.originalPriceDzd)} DA
+                                </span>
+                              ) : null}
+                              <span className="font-display text-h3 font-bold tabular-nums text-success">
+                                0 DA
+                              </span>
+                              <span className="rounded-pill bg-success/15 px-2 py-0.5 text-caption font-semibold text-success">
+                                {t("packs.freeOfferTag")}
+                              </span>
+                            </div>
                           ) : (
-                            <>
-                              {pack.originalPriceDzd ? (
+                            <p className="font-display text-h3 font-bold tabular-nums text-text-primary">
+                              {pack.originalPriceDzd && pack.originalPriceDzd > pack.priceDzd ? (
                                 <span className="mr-2 text-meta font-normal text-text-tertiary line-through">
                                   {fmt.format(pack.originalPriceDzd)} DA
                                 </span>
@@ -647,9 +668,9 @@ export default function Home() {
                               <span className="font-sans text-caption font-normal text-text-secondary">
                                 / {t("landing.packDurationDays", { days: fmt.format(pack.durationDays) })}
                               </span>
-                            </>
+                            </p>
                           )}
-                        </p>
+                        </div>
                       </div>
                       <ButtonLink
                         href={isFree ? "/register" : "/offres"}

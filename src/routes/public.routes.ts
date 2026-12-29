@@ -1,13 +1,12 @@
 import { NextFunction, Request, Response, Router } from "express";
 import { prisma } from "../lib/prisma";
 import { loadPackConfigsMap, resolvePackConfig, type PackAccessMode } from "../lib/pack-scope";
-import { buildPackPricing, DURATION_META } from "../lib/pack-pricing";
+import { buildPackPricing, defaultPricesForPackSlug, DURATION_META } from "../lib/pack-pricing";
 import {
   FALLBACK_AI_CREDITS,
   parseAiCreditAllowances,
   pickHighestAiAllowances,
 } from "../lib/ai/credits";
-import { parsePlanFeatures } from "../lib/entitlements";
 
 export interface PublicStatsPack {
   id: string;
@@ -277,8 +276,17 @@ async function loadLandingSummary(): Promise<LandingSummaryResponse> {
     const pricing = buildPackPricing(def.slug, cfg);
     const tier1m = pricing.durations["1m"];
     const isFree = isAlwaysFree || cfg.accessMode === "free" || tier1m.finalDzd === 0;
-    const originalPriceDzd =
-      !isFree && tier1m.originalDzd > tier1m.finalDzd ? tier1m.originalDzd : null;
+    const configuredBasePriceDzd =
+      tier1m.originalDzd > 0 ? tier1m.originalDzd : defaultPricesForPackSlug(def.slug)["1m"];
+    const originalPriceDzd = isAlwaysFree
+      ? null
+      : isFree
+        ? configuredBasePriceDzd > 0
+          ? configuredBasePriceDzd
+          : null
+        : tier1m.originalDzd > tier1m.finalDzd
+          ? tier1m.originalDzd
+          : null;
     packs.push({
       id: def.slug,
       slug: def.slug,
@@ -308,13 +316,6 @@ async function loadLandingSummary(): Promise<LandingSummaryResponse> {
     monthlyAllowance: Math.max(freeAi.monthlyAllowance, 900),
   };
 
-  const freeFeatures = parsePlanFeatures(freePlan?.features);
-  const rawFreeQcmLimit = freeFeatures?.dailyQuestionLimit;
-  const freeDailyQcmLimit =
-    typeof rawFreeQcmLimit === "number" && Number.isInteger(rawFreeQcmLimit) && rawFreeQcmLimit > 0
-      ? rawFreeQcmLimit
-      : null;
-
   const paidCategoryPacks = packs.filter((p) => p.category !== "annales");
   const freeModeActive =
     paidCategoryPacks.length > 0 && paidCategoryPacks.every((p) => p.isFree || p.priceDzd === 0);
@@ -334,7 +335,7 @@ async function loadLandingSummary(): Promise<LandingSummaryResponse> {
     limits: {
       freeDailyAiCredits: freeAi.dailyAllowance,
       paidDailyAiCredits: paidAi.dailyAllowance,
-      freeDailyQcmLimit,
+      freeDailyQcmLimit: null,
       paidDailyQcmLimit: null,
     },
     freeModeActive,

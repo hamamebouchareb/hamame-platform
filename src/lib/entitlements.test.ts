@@ -32,14 +32,14 @@ import { requireAuth } from "../middleware/auth";
 import questionsRouter from "../routes/questions.routes";
 
 describe("computeDailyQuestionPolicy", () => {
-  it("ignores retired unlimitedFreeAccess beta flag on free plan so UI and session enforcement agree", () => {
+  it("grants unlimited QCMs by default for free users, ignoring legacy dailyQuestionLimit: 20 on the free plan", () => {
     const policy = computeDailyQuestionPolicy({
-      freePlanFeatures: { dailyQuestionLimit: 20, unlimitedFreeAccess: true },
+      freePlanFeatures: { dailyQuestionLimit: 20, unlimitedFreeAccess: false },
     });
-    assert.deepEqual(policy, { limit: 20, isUnlimited: false });
+    assert.deepEqual(policy, { limit: 0, isUnlimited: true });
   });
 
-  it("applies per-user dailyQuestionLimitOverride (e.g. 39)", () => {
+  it("applies explicit per-user dailyQuestionLimitOverride (e.g. 39)", () => {
     const policy = computeDailyQuestionPolicy({
       freePlanFeatures: { dailyQuestionLimit: 20 },
       userOverride: { dailyQuestionLimitOverride: 39, unlimitedQuestionsOverride: false },
@@ -47,12 +47,12 @@ describe("computeDailyQuestionPolicy", () => {
     assert.deepEqual(policy, { limit: 39, isUnlimited: false });
   });
 
-  it("applies per-user unlimitedQuestionsOverride", () => {
+  it("applies per-user unlimitedQuestionsOverride even when dailyQuestionLimitOverride is set", () => {
     const policy = computeDailyQuestionPolicy({
       freePlanFeatures: { dailyQuestionLimit: 20 },
-      userOverride: { dailyQuestionLimitOverride: null, unlimitedQuestionsOverride: true },
+      userOverride: { dailyQuestionLimitOverride: 39, unlimitedQuestionsOverride: true },
     });
-    assert.deepEqual(policy, { limit: 20, isUnlimited: true });
+    assert.deepEqual(policy, { limit: 0, isUnlimited: true });
   });
 });
 

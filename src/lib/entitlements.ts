@@ -27,7 +27,7 @@ export { SITTING_FACULTY_TO_SLUG, SLUG_TO_SITTING_FACULTY, type PackAccess };
 
 type Client = PrismaClient | Prisma.TransactionClient;
 
-export const FALLBACK_DAILY_QUESTION_LIMIT = 20;
+export const FALLBACK_DAILY_QUESTION_LIMIT = 0;
 export const FREE_MAX_SESSION_SIZE = 20;
 export const FREE_MAX_MODULES = 1;
 
@@ -273,10 +273,10 @@ export interface DailyQuestionPolicy {
 
 /**
  * Pure policy resolver for free-tier daily question quota.
- * Note: the retired beta `unlimitedFreeAccess` flag on the free plan is intentionally
- * ignored so `getDailyQuestionsView` (UI banner / AdMob card) and `sessions.routes.ts`
- * (server enforcement of 20 Qs/day + ad bonus) never disagree. Only admins or users
- * with explicit `unlimitedQuestionsOverride` get `isUnlimited = true` here.
+ * QCM practice on accessible/free packs is unlimited by default (no 20 QCM/day cap;
+ * only daily AI credit limits apply). A numeric daily cap is only enforced when an
+ * admin explicitly sets a per-user `dailyQuestionLimitOverride` without
+ * `unlimitedQuestionsOverride`.
  */
 export function computeDailyQuestionPolicy(opts: {
   freePlanFeatures: Prisma.JsonValue | undefined;
@@ -286,20 +286,18 @@ export function computeDailyQuestionPolicy(opts: {
     unlimitedQuestionsOverride: boolean;
   } | null;
 }): DailyQuestionPolicy {
-  const features = parsePlanFeatures(opts.freePlanFeatures);
-  const rawPlanLimit = features?.dailyQuestionLimit;
-  const planLimit =
-    typeof rawPlanLimit === "number" && Number.isInteger(rawPlanLimit) && rawPlanLimit >= 0
-      ? rawPlanLimit
-      : FALLBACK_DAILY_QUESTION_LIMIT;
-  const overrideLimit = opts.userOverride?.dailyQuestionLimitOverride;
-  const limit =
-    typeof overrideLimit === "number" && Number.isInteger(overrideLimit) && overrideLimit >= 0
-      ? overrideLimit
-      : planLimit;
-  const isUnlimited =
+  const isAdminOrUnlimited =
     Boolean(opts.isAdmin) || Boolean(opts.userOverride?.unlimitedQuestionsOverride);
-  return { limit, isUnlimited };
+  const overrideLimit = opts.userOverride?.dailyQuestionLimitOverride;
+  if (
+    !isAdminOrUnlimited &&
+    typeof overrideLimit === "number" &&
+    Number.isInteger(overrideLimit) &&
+    overrideLimit >= 0
+  ) {
+    return { limit: overrideLimit, isUnlimited: false };
+  }
+  return { limit: 0, isUnlimited: true };
 }
 
 export async function resolveDailyQuestionPolicy(client: Client, userId?: string): Promise<DailyQuestionPolicy> {

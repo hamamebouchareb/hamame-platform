@@ -120,11 +120,19 @@ describe("GET /api/public/landing-summary", () => {
         assert.equal(data.stats.totalFaculties, 11);
         assert.equal(data.limits.freeDailyAiCredits, 5);
         assert.equal(data.limits.paidDailyAiCredits, 35);
-        assert.equal(data.limits.freeDailyQcmLimit, 25);
+        assert.equal(data.limits.freeDailyQcmLimit, null);
         assert.equal(data.limits.paidDailyQcmLimit, null);
         assert.equal(data.freeModeActive, false);
-        assert.ok(data.packs.some((p) => p.slug === "externat-y1" && p.priceDzd === 500 && !p.isFree));
-        assert.ok(data.packs.some((p) => p.slug === "annales-national" && p.priceDzd === 0 && p.isFree));
+        assert.ok(
+          data.packs.some(
+            (p) => p.slug === "externat-y1" && p.priceDzd === 500 && p.originalPriceDzd === null && !p.isFree
+          )
+        );
+        assert.ok(
+          data.packs.some(
+            (p) => p.slug === "annales-national" && p.priceDzd === 0 && p.originalPriceDzd === null && p.isFree
+          )
+        );
 
         // Second call hits 5-minute in-memory cache (no additional DB query)
         const second = makeRes();
@@ -156,13 +164,13 @@ describe("GET /api/public/landing-summary", () => {
         packConfig: {
           findMany: async () => [
             { configKey: "annales-national", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
-            { configKey: "externat-y1", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
+            { configKey: "externat-y1", accessMode: "free", price1MonthDzd: 650, price3MonthsDzd: 1500, price1YearDzd: 3000 },
             { configKey: "externat-y2", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
             { configKey: "externat-y3", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
             { configKey: "externat-y4", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
             { configKey: "externat-y5", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
             { configKey: "externat-y6", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
-            { configKey: "residanat-fac-alger", accessMode: "free", price1MonthDzd: 0, price3MonthsDzd: 0, price1YearDzd: 0 },
+            { configKey: "residanat-fac-alger", accessMode: "free", price1MonthDzd: 900, price3MonthsDzd: 2100, price1YearDzd: 4200 },
           ],
         },
         plan: {
@@ -181,6 +189,28 @@ describe("GET /api/public/landing-summary", () => {
         assert.equal(data.freeModeActive, true);
         assert.equal(data.limits.freeDailyQcmLimit, null);
         assert.equal(data.limits.freeDailyAiCredits, 10);
+        // Annales is permanently free: originalPriceDzd must stay null
+        const annales = data.packs.find((p) => p.slug === "annales-national");
+        assert.ok(annales);
+        assert.equal(annales.isFree, true);
+        assert.equal(annales.priceDzd, 0);
+        assert.equal(annales.originalPriceDzd, null);
+        // Externat & Résidanat in temporary free mode expose configured base price (or default > 0)
+        const ext1 = data.packs.find((p) => p.slug === "externat-y1");
+        assert.ok(ext1);
+        assert.equal(ext1.isFree, true);
+        assert.equal(ext1.priceDzd, 0);
+        assert.equal(ext1.originalPriceDzd, 650);
+        const ext4 = data.packs.find((p) => p.slug === "externat-y4");
+        assert.ok(ext4);
+        assert.equal(ext4.isFree, true);
+        assert.equal(ext4.priceDzd, 0);
+        assert.equal(ext4.originalPriceDzd, 500);
+        const resAlger = data.packs.find((p) => p.slug === "residanat-fac-alger");
+        assert.ok(resAlger);
+        assert.equal(resAlger.isFree, true);
+        assert.equal(resAlger.priceDzd, 0);
+        assert.equal(resAlger.originalPriceDzd, 900);
       }
     );
   });
