@@ -80,19 +80,28 @@ function severityRank(severity: string): number {
 const moderationQueueQuerySchema = paginationQuery.extend({
   severity: z.enum(["low", "normal", "high", "critical"]).optional(),
   status: z.enum(["open", "in_review", "resolved", "dismissed"]).optional(),
+  search: z.string().trim().max(100).optional(),
 });
 
 // GET /api/moderation/queue — moderator's report queue, BR-5. Role-gated to Community
 // Moderators (and Admins) via requireRole below (PRD Section 6).
 async function getModerationQueue(req: Request, res: Response, next: NextFunction) {
   try {
-    const { page, limit, severity, status } = req.query as unknown as z.infer<typeof moderationQueueQuerySchema>;
+    const { page, limit, severity, status, search } = req.query as unknown as z.infer<typeof moderationQueueQuerySchema>;
 
     // status isn't provided -> default to 'open' (the actionable queue); severity is
     // never defaulted — omitted means "all severities", per spec.
     const where: Prisma.ReportWhereInput = { status: status ?? "open" };
     if (severity) {
       where.severity = severity;
+    }
+    if (search) {
+      where.OR = [
+        { reason: { contains: search, mode: "insensitive" } },
+        { targetType: { contains: search, mode: "insensitive" } },
+        { reporter: { fullName: { contains: search, mode: "insensitive" } } },
+        { reporter: { email: { contains: search, mode: "insensitive" } } },
+      ];
     }
 
     // Sequential pooler-safe counts for status tabs & high-severity alert badge.

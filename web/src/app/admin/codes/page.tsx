@@ -168,6 +168,11 @@ export default function AdminCodesPage() {
     : null;
 
   const { data, error, isLoading, refetch } = useApiResource<CodesResponse>(allowed ? listPath : null);
+  useEffect(() => {
+    if (!canFetch || !allowed) return;
+    invalidateApiResourceCache("/admin/activation-codes");
+    refetch();
+  }, [canFetch, allowed, statusFilter, facultyFilter, batchFilter, debouncedSearch, page, refetch]);
   const { data: facultiesData } = useApiResource<{ faculties: CodeFaculty[] }>(
     canFetch && allowed ? (isAdmin ? "/admin/faculties" : "/faculties") : null
   );

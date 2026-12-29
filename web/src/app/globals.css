@@ -164,7 +164,7 @@ body {
 .hamame-skeleton {
   animation: hamame-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
   background: var(--color-surface-3);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-panel);
 }
 
 .hamame-shimmer {

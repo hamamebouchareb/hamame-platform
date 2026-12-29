@@ -62,7 +62,7 @@ export function ConfirmDialog({
       {description ? <p className="mb-3 text-body text-text-secondary">{description}</p> : null}
       {children}
       {confirmError ? (
-        <p role="alert" className="mt-3 rounded-control border border-danger bg-surface-1 px-3 py-2 text-meta text-danger">
+        <p role="alert" className="mt-3 rounded-panel border border-danger bg-surface-1 px-3 py-2 text-meta text-danger">
           {confirmError}
         </p>
       ) : null}

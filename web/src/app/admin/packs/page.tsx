@@ -1902,7 +1902,7 @@ export default function AdminPacksPage() {
                       </div>
 
                       {order.groupMemberEmails && order.groupMemberEmails.length > 0 ? (
-                        <div className="rounded-control border border-border bg-surface-2/60 p-2.5 text-caption">
+                        <div className="rounded-panel border border-border bg-surface-2/60 p-2.5 text-caption">
                           <p className="font-semibold text-text-primary">
                             Commande Groupe ({order.groupMemberEmails.length} étudiants) :
                           </p>
@@ -2076,7 +2076,7 @@ export default function AdminPacksPage() {
         {receiptModal ? (
           <div
             data-receipt-modal-body
-            className="relative flex min-h-[240px] w-full items-center justify-center overflow-hidden rounded-control border border-border bg-surface-2/60 p-2"
+            className="relative flex min-h-[240px] w-full items-center justify-center overflow-hidden rounded-panel border border-border bg-surface-2/60 p-2"
           >
             {receiptImgState === "loading" ? (
               <div
@@ -2125,7 +2125,7 @@ export default function AdminPacksPage() {
                 onLoad={() => setReceiptImgState("loaded")}
                 onError={() => setReceiptImgState("error")}
                 className={cx(
-                  "max-h-[75vh] w-full rounded-control object-contain transition-opacity duration-200",
+                  "max-h-[75vh] w-full rounded-panel object-contain transition-opacity duration-200",
                   receiptImgState === "loaded" ? "opacity-100" : "pointer-events-none absolute h-0 w-0 opacity-0"
                 )}
               />

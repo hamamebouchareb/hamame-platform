@@ -17,6 +17,7 @@ const router = Router();
 router.use(requireAuth);
 
 const requireReviewerOrAdmin = requireRole("academic_reviewer", "admin", "super_admin");
+const requireAdmin = requireRole("admin", "super_admin");
 
 const SNIPPET_MAX_LENGTH = 160;
 
@@ -504,6 +505,228 @@ router.post(
   validateParams(reviewTargetParamsSchema),
   validateBody(rejectSchema),
   rejectContent
+);
+
+// ---------------------------------------------------------------------------
+// Admin-only management for approved questions (browse, unapprove/archive, delete)
+// ---------------------------------------------------------------------------
+
+const approvedQuestionsQuerySchema = paginationQuery.extend({
+  search: z.string().trim().max(120).optional(),
+});
+
+// GET /api/review/questions/approved — admin-only paginated list of recently approved questions.
+async function listApprovedQuestions(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { page, limit, search } = req.query as unknown as z.infer<typeof approvedQuestionsQuerySchema>;
+    const offset = (page - 1) * limit;
+
+    let ids: string[];
+    let total: number;
+
+    if (search) {
+      const pattern = `%${search}%`;
+      const countRows = await prisma.$queryRaw<{ cnt: number }[]>`
+        SELECT COUNT(*)::int AS cnt
+        FROM questions q
+        WHERE q.status = 'approved'
+          AND (
+            COALESCE(q.body_richtext->>'text', '') ILIKE ${pattern}
+            OR COALESCE(q.category, '') ILIKE ${pattern}
+            OR q.id::text ILIKE ${pattern}
+          )
+      `;
+      total = countRows[0]?.cnt ?? 0;
+      const keyRows = await prisma.$queryRaw<{ id: string }[]>`
+        SELECT q.id
+        FROM questions q
+        WHERE q.status = 'approved'
+          AND (
+            COALESCE(q.body_richtext->>'text', '') ILIKE ${pattern}
+            OR COALESCE(q.category, '') ILIKE ${pattern}
+            OR q.id::text ILIKE ${pattern}
+          )
+        ORDER BY COALESCE(q.reviewed_at, q.created_at) DESC, q.id DESC
+        LIMIT ${limit} OFFSET ${offset}
+      `;
+      ids = keyRows.map((r) => r.id);
+    } else {
+      total = await prisma.question.count({ where: { status: "approved" } });
+      const keyRows = await prisma.$queryRaw<{ id: string }[]>`
+        SELECT q.id
+        FROM questions q
+        WHERE q.status = 'approved'
+        ORDER BY COALESCE(q.reviewed_at, q.created_at) DESC, q.id DESC
+        LIMIT ${limit} OFFSET ${offset}
+      `;
+      ids = keyRows.map((r) => r.id);
+    }
+
+    if (ids.length === 0) {
+      return res.status(200).json({ items: [], pagination: { page, limit, total } });
+    }
+
+    const rows = await prisma.question.findMany({
+      where: { id: { in: ids } },
+      select: {
+        id: true,
+        type: true,
+        status: true,
+        bodyRichtext: true,
+        category: true,
+        createdAt: true,
+        reviewedAt: true,
+        author: { select: { fullName: true } },
+        unit: { select: { name: true, module: { select: { name: true } } } },
+        _count: { select: { sessionQuestions: true } },
+      },
+    });
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const items = ids
+      .map((id) => byId.get(id))
+      .filter((r): r is NonNullable<typeof r> => Boolean(r))
+      .map((q) => {
+        const bodyText = extractFullText(q.bodyRichtext);
+        return {
+          id: q.id,
+          type: q.type,
+          status: q.status,
+          snippet: bodyText ? truncate(bodyText) : "",
+          moduleName: q.unit?.module?.name ?? q.category ?? null,
+          unitName: q.unit?.name ?? null,
+          authorFullName: q.author?.fullName ?? null,
+          createdAt: q.createdAt,
+          reviewedAt: q.reviewedAt,
+          hasAttempts: q._count.sessionQuestions > 0,
+        };
+      });
+
+    res.status(200).json({ items, pagination: { page, limit, total } });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get(
+  "/questions/approved",
+  requireAdmin,
+  validateQuery(approvedQuestionsQuerySchema),
+  listApprovedQuestions
+);
+
+const questionIdParamsSchema = z.object({
+  id: z.string().uuid(),
+});
+
+const unapproveQuestionSchema = z.object({
+  targetStatus: z.enum(["rejected", "archived"]).optional().default("rejected"),
+  reason: z.string().trim().max(2000).optional(),
+});
+
+// POST /api/review/question/:id/unapprove — Admin-only reversal of an approved question.
+async function unapproveQuestion(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params as { id: string };
+    const { targetStatus, reason } = req.body as z.infer<typeof unapproveQuestionSchema>;
+    const adminId = req.auth!.userId;
+
+    const question = await prisma.question.findUnique({ where: { id } });
+    if (!question) {
+      throw new ApiError(404, "QUESTION_NOT_FOUND", "No question exists with this id.");
+    }
+    if (question.status !== "approved") {
+      throw new ApiError(
+        409,
+        "INVALID_STATUS",
+        `Only approved questions can be unapproved (current status: '${question.status}').`
+      );
+    }
+
+    const updated = await prisma.question.update({
+      where: { id },
+      data: {
+        status: targetStatus,
+        reviewedBy: adminId,
+        reviewedAt: new Date(),
+        reviewComment: reason || "Unapproved by admin",
+      },
+    });
+    invalidateResponseCache("counts:");
+
+    console.info("[admin:audit] unapprove_question", {
+      adminId,
+      questionId: id,
+      previousStatus: question.status,
+      newStatus: targetStatus,
+      reason: reason || null,
+    });
+
+    res.status(200).json({ question: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.post(
+  "/question/:id/unapprove",
+  requireAdmin,
+  validateParams(questionIdParamsSchema),
+  validateBody(unapproveQuestionSchema),
+  unapproveQuestion
+);
+
+// DELETE /api/review/question/:id — Admin-only hard delete (only when no student attempts exist).
+async function deleteQuestion(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params as { id: string };
+    const adminId = req.auth!.userId;
+
+    const question = await prisma.question.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        status: true,
+        _count: { select: { sessionQuestions: true } },
+      },
+    });
+    if (!question) {
+      throw new ApiError(404, "QUESTION_NOT_FOUND", "No question exists with this id.");
+    }
+    if (question._count.sessionQuestions > 0) {
+      throw new ApiError(
+        409,
+        "QUESTION_HAS_ATTEMPTS",
+        "Cannot permanently delete a question that has student attempts. Unapprove or archive it instead."
+      );
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.questionOption.deleteMany({ where: { questionId: id } });
+      await tx.clinicalCasePart.deleteMany({ where: { questionId: id } });
+      await tx.note.deleteMany({ where: { questionId: id } });
+      await tx.reviewQueueItem.deleteMany({ where: { questionId: id } });
+      await tx.question.delete({ where: { id } });
+    });
+
+    invalidateResponseCache("counts:");
+
+    console.info("[admin:audit] delete_question", {
+      adminId,
+      questionId: id,
+      previousStatus: question.status,
+    });
+
+    res.status(200).json({ deleted: true, id });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.delete(
+  "/question/:id",
+  requireAdmin,
+  validateParams(questionIdParamsSchema),
+  deleteQuestion
 );
 
 export default router;

@@ -35,7 +35,7 @@ export function MessageBody({ body }: { body: string }) {
         alt={share.name ?? ""}
         loading="lazy"
         decoding="async"
-        className="max-h-48 max-w-full rounded-control object-contain"
+        className="max-h-48 max-w-full rounded-panel object-contain"
       />
     );
     return (
@@ -66,7 +66,7 @@ export function MessageBody({ body }: { body: string }) {
               src={share.url}
               alt={share.name ?? ""}
               decoding="async"
-              className="max-h-[70vh] w-full rounded-control object-contain"
+              className="max-h-[70vh] w-full rounded-panel object-contain"
             />
             <a
               href={share.url}

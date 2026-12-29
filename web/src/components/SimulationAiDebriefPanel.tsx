@@ -28,6 +28,7 @@ export interface SimulationAiDebriefData {
     correctCount: number;
     incorrectCount: number;
     unansweredCount: number;
+    ungradedCount?: number;
   };
 }
 
@@ -211,6 +212,14 @@ export function SimulationAiDebriefPanel({
             {debrief.metrics.unansweredCount > 0 ? (
               <span className="rounded-pill border border-border bg-surface-2 px-3 py-1 font-medium text-text-tertiary">
                 {debrief.metrics.unansweredCount} {t("sims.debrief.unansweredShort")}
+              </span>
+            ) : null}
+            {(debrief.metrics.ungradedCount ?? 0) > 0 ? (
+              <span className="rounded-pill border border-accent-secondary/40 bg-accent-secondary/10 px-3 py-1 font-medium text-accent-soft">
+                {debrief.metrics.ungradedCount}{" "}
+                {lang === "en"
+                  ? (debrief.metrics.ungradedCount === 1 ? "ungraded QROC" : "ungraded QROCs")
+                  : (debrief.metrics.ungradedCount === 1 ? "QROC non noté" : "QROC non notés")}
               </span>
             ) : null}
           </div>

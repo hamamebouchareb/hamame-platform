@@ -223,6 +223,7 @@ export default function DashboardPage() {
   const packsRes = useApiResource<PacksCatalogResponse>(canFetch ? "/packs" : null);
 
   const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
+  const [nowMs] = useState<number>(() => Date.now());
   const [showActivationToggle, setShowActivationToggle] = useState(false);
   const [editingGoal, setEditingGoal] = useState(false);
   const [savingGoal, setSavingGoal] = useState(false);
@@ -372,7 +373,11 @@ export default function DashboardPage() {
       : 0;
 
   const currentSubscription = subscription.data?.subscription ?? null;
-  const hasActivePack = Boolean(currentSubscription && !currentSubscription.cancelledAt);
+  const isSubscriptionExpired = Boolean(
+    currentSubscription && new Date(currentSubscription.currentPeriodEnd).getTime() <= nowMs
+  );
+  const effectiveSubscription = isSubscriptionExpired ? null : currentSubscription;
+  const hasActivePack = Boolean(effectiveSubscription && !effectiveSubscription.cancelledAt);
   const coveredPackLabel = activePackAccess
     ? activePackAccess.kind === "residanat"
       ? t("prem.packResidanatShort", { faculty: activePackAccess.sittingFaculty })
@@ -974,32 +979,32 @@ export default function DashboardPage() {
                         ? "loading"
                         : subscription.error
                           ? "error"
-                          : !currentSubscription
+                          : !effectiveSubscription
                             ? "free"
-                            : currentSubscription.cancelledAt && !currentSubscription.autoRenew
+                            : effectiveSubscription.cancelledAt && !effectiveSubscription.autoRenew
                               ? "cancelled"
                               : "active"
                   }
                   planName={
                     isStaff
                       ? t("premium.adminPlan")
-                      : coveredPackLabel ?? currentSubscription?.plan.name
+                      : coveredPackLabel ?? effectiveSubscription?.plan.name
                   }
-                  priceLabel={isStaff ? undefined : subscriptionPrice}
+                  priceLabel={isStaff || !effectiveSubscription ? undefined : subscriptionPrice}
                   renewsAt={
-                    isStaff || !currentSubscription
+                    isStaff || !effectiveSubscription
                       ? undefined
-                      : formatDateShort(currentSubscription.currentPeriodEnd, lang)
+                      : formatDateShort(effectiveSubscription.currentPeriodEnd, lang)
                   }
                   endsAt={
-                    isStaff || !currentSubscription || currentSubscription.autoRenew
+                    isStaff || !effectiveSubscription || effectiveSubscription.autoRenew
                       ? undefined
-                      : formatDateShort(currentSubscription.currentPeriodEnd, lang)
+                      : formatDateShort(effectiveSubscription.currentPeriodEnd, lang)
                   }
                   cancelsAt={
-                    isStaff || !currentSubscription?.cancelledAt
+                    isStaff || !effectiveSubscription?.cancelledAt
                       ? undefined
-                      : formatDateShort(currentSubscription.currentPeriodEnd, lang)
+                      : formatDateShort(effectiveSubscription.currentPeriodEnd, lang)
                   }
                   successMessage={isStaff ? t("premium.adminAll") : undefined}
                   freeDailyAiCredits={credits.data?.dailyAllowance ?? null}

@@ -457,6 +457,7 @@ export interface SimulationAiDebrief {
     correctCount: number;
     incorrectCount: number;
     unansweredCount: number;
+    ungradedCount: number;
   };
 }
 
@@ -682,6 +683,7 @@ async function generateSimulationAiDebrief(req: Request, res: Response, next: Ne
     let correctCount = 0;
     let incorrectCount = 0;
     let unansweredCount = 0;
+    let ungradedCount = 0;
 
     const moduleStats = new Map<string, { correct: number; total: number }>();
     const missedTopics: string[] = [];
@@ -691,6 +693,12 @@ async function generateSimulationAiDebrief(req: Request, res: Response, next: Ne
       const moduleName = sq.question.unit.module.name;
       const unitName = sq.question.unit.name;
       const latest = sq.attempts[0] ?? null;
+
+      if (latest && latest.isCorrect === null) {
+        // Ungraded free-text / QROC response: track separately and never penalize accuracy or missedTopics.
+        ungradedCount += 1;
+        continue;
+      }
 
       let bucket = moduleStats.get(moduleName);
       if (!bucket) {
@@ -714,12 +722,13 @@ async function generateSimulationAiDebrief(req: Request, res: Response, next: Ne
       }
     }
 
+    const gradedQuestions = totalQuestions - ungradedCount;
     const rawScore = serializeScore(session.score);
     const scorePercent =
       rawScore !== null
         ? Math.round(rawScore * 100) / 100
-        : totalQuestions > 0
-          ? Math.round((correctCount / totalQuestions) * 10000) / 100
+        : gradedQuestions > 0
+          ? Math.round((correctCount / gradedQuestions) * 10000) / 100
           : 0;
     const scoreOutOf20 = Math.round(scorePercent * 0.2 * 100) / 100;
     const rawElapsed = Math.max(
@@ -776,7 +785,7 @@ Limite priorityModules à 3 éléments maximum et actionPlan à exactement 3 jou
     const compactSummary = [
       `Exam: ${session.name}`,
       `Score: ${scoreOutOf20}/20 (${scorePercent}%)`,
-      `Questions: ${totalQuestions} total (${correctCount} correct, ${incorrectCount} incorrect, ${unansweredCount} unanswered)`,
+      `Questions: ${totalQuestions} total (${correctCount} correct, ${incorrectCount} incorrect, ${unansweredCount} unanswered${ungradedCount > 0 ? `, ${ungradedCount} ungraded QROC — self-graded/not wrong, do NOT count as incorrect` : ""})`,
       `Time: ${Math.round(timeUsedSeconds / 60)} min used` +
         (session.timeLimitSeconds ? ` / ${Math.round(session.timeLimitSeconds / 60)} min limit` : ""),
       `Module accuracy: ${moduleBreakdown
@@ -829,6 +838,7 @@ Limite priorityModules à 3 éléments maximum et actionPlan à exactement 3 jou
         correctCount,
         incorrectCount,
         unansweredCount,
+        ungradedCount,
       },
     };
 

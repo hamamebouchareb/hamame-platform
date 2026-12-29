@@ -421,7 +421,15 @@ async function getQcmStats(req: Request, res: Response, next: NextFunction) {
     });
 
     const mockExamsCompleted = await prisma.studySession.count({
-      where: { userId, isOfficialMock: true, completedAt: { not: null } },
+      where: {
+        userId,
+        completedAt: { not: null },
+        OR: [
+          { isOfficialMock: true },
+          { mode: "exam" },
+          { timeLimitSeconds: { not: null } },
+        ],
+      },
     });
 
     // Attempts have no direct userId — they belong to the user through their session.

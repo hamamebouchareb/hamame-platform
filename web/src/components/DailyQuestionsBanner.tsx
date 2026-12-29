@@ -59,7 +59,7 @@ export function DailyQuestionsBanner({
       role={exhausted ? "alert" : "status"}
       data-daily-questions={remaining}
       className={cx(
-        "flex flex-wrap items-center justify-between gap-3 rounded-control border px-4 py-3",
+        "flex flex-wrap items-center justify-between gap-3 rounded-panel border px-4 py-3",
         exhausted ? "border-danger" : "border-border",
         className
       )}

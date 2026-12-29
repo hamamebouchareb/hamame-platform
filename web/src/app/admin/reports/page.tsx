@@ -134,7 +134,17 @@ function AdminReportsPageContent() {
 
   const [statusTab, setStatusTab] = useState<ReportTab>("open");
   const [severityFilter, setSeverityFilter] = useState<"" | ReportSeverity>("");
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+      setPage(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
   const queueQuery = new URLSearchParams({
     status: statusTab,
@@ -142,10 +152,19 @@ function AdminReportsPageContent() {
     limit: String(QUEUE_PAGE_SIZE),
   });
   if (severityFilter) queueQuery.set("severity", severityFilter);
+  if (debouncedSearch) queueQuery.set("search", debouncedSearch);
 
   const { data, error, isLoading, refetch } = useApiResource<QueueResponse>(
     allowed && canFetch ? `/moderation/queue?${queueQuery.toString()}` : null
   );
+
+  // Auto-invalidate and refetch when opening the page or switching filters so
+  // Ouverts(0) never displays stale cached data until clicking Actualiser.
+  useEffect(() => {
+    if (!allowed || !canFetch) return;
+    invalidateApiResourceCache("/moderation/queue");
+    refetch();
+  }, [allowed, canFetch, statusTab, severityFilter, debouncedSearch, page, refetch]);
   const items = useMemo(() => data?.items ?? [], [data]);
   const counts = data?.counts;
   const totalPages = data
@@ -439,23 +458,39 @@ function AdminReportsPageContent() {
                 })}
               </div>
 
-              <div className="w-full sm:w-48">
-                <Select
-                  id="admin-reports-severity"
-                  label={t("admin.reportsFilterSeverity")}
-                  value={severityFilter}
-                  onChange={(e) => {
-                    setSeverityFilter(e.target.value as "" | ReportSeverity);
-                    setPage(1);
-                  }}
-                >
-                  <option value="">{t("admin.reportsSeverityAll")}</option>
-                  {REPORT_SEVERITIES.map((s) => (
-                    <option key={s} value={s}>
-                      {severityLabel(s)}
-                    </option>
-                  ))}
-                </Select>
+              <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-end">
+                <div className="w-full sm:w-56">
+                  <Input
+                    id="admin-reports-search"
+                    label={lang === "en" ? "Search" : "Rechercher"}
+                    type="search"
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    placeholder={
+                      lang === "en"
+                        ? "Reason, reporter, type…"
+                        : "Motif, auteur, type…"
+                    }
+                  />
+                </div>
+                <div className="w-full sm:w-44">
+                  <Select
+                    id="admin-reports-severity"
+                    label={t("admin.reportsFilterSeverity")}
+                    value={severityFilter}
+                    onChange={(e) => {
+                      setSeverityFilter(e.target.value as "" | ReportSeverity);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="">{t("admin.reportsSeverityAll")}</option>
+                    {REPORT_SEVERITIES.map((s) => (
+                      <option key={s} value={s}>
+                        {severityLabel(s)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
               </div>
             </div>
           </Card>
@@ -475,8 +510,8 @@ function AdminReportsPageContent() {
                 ) : null}
               </div>
 
-              {isLoading && !data ? (
-                <div className="space-y-3">
+              {isLoading ? (
+                <div className="space-y-3" aria-busy="true">
                   <LoadingSkeleton className="h-40 w-full rounded-2xl" />
                   <LoadingSkeleton className="h-40 w-full rounded-2xl" />
                 </div>
@@ -524,7 +559,7 @@ function AdminReportsPageContent() {
 
                         {/* Quoted snippet */}
                         {item.snippet ? (
-                          <blockquote className="rounded-control border border-border bg-surface-2/60 px-3.5 py-2.5 text-meta italic text-text-secondary">
+                          <blockquote className="rounded-panel border border-border bg-surface-2/60 px-3.5 py-2.5 text-meta italic text-text-secondary">
                             “{item.snippet}”
                           </blockquote>
                         ) : null}

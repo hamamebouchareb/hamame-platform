@@ -38,7 +38,7 @@ export function VerifyEmailBanner() {
   return (
     <section
       aria-label={t("banner.aria")}
-      className="rounded-control border border-accent-primary/40 bg-surface-2 px-4 py-3"
+      className="rounded-panel border border-accent-primary/40 bg-surface-2 px-4 py-3"
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <p className="min-w-0 flex-1 break-all text-sm text-text-secondary">

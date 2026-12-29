@@ -5,8 +5,38 @@ import { useLanguage } from "@/context/LanguageContext";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { apiFetch, ApiError } from "@/lib/api";
 import { canReviewContent } from "@/lib/nav";
-import { EmptyState, ErrorState, PageShell, PaginationControls, ReviewCard, useToast } from "@/components";
+import {
+  Button,
+  Card,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  Input,
+  LoadingSkeleton,
+  PageShell,
+  PaginationControls,
+  ReviewCard,
+  useToast,
+} from "@/components";
 import type { ReviewQueueItem, ReviewQueueResponse } from "@/lib/types";
+
+interface ApprovedQuestionRow {
+  id: string;
+  type: string;
+  status: string;
+  snippet: string;
+  moduleName: string | null;
+  unitName: string | null;
+  authorFullName: string | null;
+  createdAt: string;
+  reviewedAt: string | null;
+  hasAttempts: boolean;
+}
+
+interface ApprovedQuestionsResponse {
+  items: ApprovedQuestionRow[];
+  pagination: { page: number; limit: number; total: number };
+}
 
 const PAGE_LIMIT = 20;
 const TABS = [
@@ -30,9 +60,11 @@ function itemKey(item: ReviewQueueItem) {
 
 export default function ReviewPage() {
   const { user, isHydrated, handleLogout } = useAuthedPage();
-  const { success } = useToast();
-  const { t } = useLanguage();
+  const { success, error: showError } = useToast();
+  const { lang, t } = useLanguage();
   const allowed = isHydrated && canReviewContent(user?.roles);
+  const isAdmin = Boolean(user?.roles?.some((r) => r === "admin" || r === "super_admin"));
+  const [section, setSection] = useState<"pending" | "approved">("pending");
   const [request, setRequest] = useState<QueueRequest>({ filter: "all", page: 1 });
   const { filter, page } = request;
   const [result, setResult] = useState<{
@@ -44,6 +76,104 @@ export default function ReviewPage() {
   const [actionError, setActionError] = useState<{ key: string; message: string } | null>(null);
   const [rejecting, setRejecting] = useState<string | null>(null);
   const [rejectComment, setRejectComment] = useState("");
+
+  // Admin-only approved questions management state
+  const [approvedSearchInput, setApprovedSearchInput] = useState("");
+  const [approvedSearch, setApprovedSearch] = useState("");
+  const [approvedPage, setApprovedPage] = useState(1);
+  const [approvedNonce, setApprovedNonce] = useState(0);
+  const approvedKey = `${approvedPage}:${approvedSearch}:${approvedNonce}`;
+  const [approvedResult, setApprovedResult] = useState<{
+    key: string;
+    data: ApprovedQuestionsResponse | null;
+    error: string | null;
+  } | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<{
+    mode: "unapprove" | "delete";
+    item: ApprovedQuestionRow;
+  } | null>(null);
+  const [confirmWorking, setConfirmWorking] = useState(false);
+  const [confirmErr, setConfirmErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setApprovedSearch(approvedSearchInput.trim());
+      setApprovedPage(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [approvedSearchInput]);
+
+  useEffect(() => {
+    if (!allowed || !isAdmin || section !== "approved") return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({
+      page: String(approvedPage),
+      limit: String(PAGE_LIMIT),
+    });
+    if (approvedSearch) params.set("search", approvedSearch);
+
+    apiFetch<ApprovedQuestionsResponse>(`/review/questions/approved?${params}`, {
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setApprovedResult({ key: approvedKey, data: res, error: null });
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setApprovedResult({
+            key: approvedKey,
+            data: null,
+            error: err instanceof ApiError ? err.message : t("auth.genericError"),
+          });
+        }
+      });
+
+    return () => controller.abort();
+  }, [allowed, isAdmin, section, approvedPage, approvedSearch, approvedKey, t]);
+
+  const approvedLoading = section === "approved" && approvedResult?.key !== approvedKey;
+  const approvedData = approvedResult?.data ?? null;
+  const approvedError = approvedResult?.key === approvedKey ? approvedResult.error : null;
+
+  async function handleConfirmApprovedAction() {
+    if (!confirmTarget || confirmWorking) return;
+    setConfirmWorking(true);
+    setConfirmErr(null);
+    try {
+      if (confirmTarget.mode === "unapprove") {
+        await apiFetch(`/review/question/${confirmTarget.item.id}/unapprove`, {
+          method: "POST",
+          body: JSON.stringify({ targetStatus: "rejected" }),
+        });
+        success({
+          title:
+            lang === "en"
+              ? "Question unapproved and removed from bank"
+              : "Question désapprouvée et retirée de la banque",
+        });
+      } else {
+        await apiFetch(`/review/question/${confirmTarget.item.id}`, {
+          method: "DELETE",
+        });
+        success({
+          title:
+            lang === "en"
+              ? "Question permanently deleted"
+              : "Question supprimée définitivement",
+        });
+      }
+      setConfirmTarget(null);
+      setApprovedNonce((n) => n + 1);
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : t("auth.genericError");
+      setConfirmErr(msg);
+      showError({ title: msg });
+    } finally {
+      setConfirmWorking(false);
+    }
+  }
 
   useEffect(() => {
     if (!allowed) return;
@@ -139,7 +269,170 @@ export default function ReviewPage() {
         <EmptyState className="mt-4" title={t("review.denied")} description={t("review.deniedDesc")} action={back} />
       ) : (
         <>
-          <div role="tablist" aria-label={t("review.title")} className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {isAdmin ? (
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setSection("pending")}
+                className={`inline-flex min-h-touch-target items-center rounded-pill border px-4 text-meta font-semibold transition ${
+                  section === "pending"
+                    ? "border-accent-primary bg-accent-primary text-on-accent"
+                    : "border-border bg-surface-1 text-text-secondary hover:bg-surface-2"
+                }`}
+              >
+                {lang === "en" ? "Pending queue" : "File en attente"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSection("approved")}
+                className={`inline-flex min-h-touch-target items-center rounded-pill border px-4 text-meta font-semibold transition ${
+                  section === "approved"
+                    ? "border-accent-primary bg-accent-primary text-on-accent"
+                    : "border-border bg-surface-1 text-text-secondary hover:bg-surface-2"
+                }`}
+              >
+                {lang === "en" ? "Approved questions (Admin)" : "Questions approuvées (Admin)"}
+              </button>
+            </div>
+          ) : null}
+
+          {section === "approved" && isAdmin ? (
+            <section className="mt-4 space-y-4">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+                <div className="w-full sm:max-w-md">
+                  <Input
+                    id="review-approved-search"
+                    label={lang === "en" ? "Search approved questions" : "Rechercher une question approuvée"}
+                    type="search"
+                    value={approvedSearchInput}
+                    onChange={(e) => setApprovedSearchInput(e.target.value)}
+                    placeholder={lang === "en" ? "Stem, module, or UUID…" : "Énoncé, module ou UUID…"}
+                  />
+                </div>
+                {approvedData ? (
+                  <p className="text-caption text-text-tertiary tabular-nums">
+                    {approvedData.pagination.total.toLocaleString()} {lang === "en" ? "approved" : "approuvées"}
+                  </p>
+                ) : null}
+              </div>
+
+              {approvedLoading ? (
+                <div className="space-y-3" aria-busy="true">
+                  <LoadingSkeleton className="h-28 w-full rounded-card" />
+                  <LoadingSkeleton className="h-28 w-full rounded-card" />
+                </div>
+              ) : approvedError ? (
+                <ErrorState message={approvedError} onRetry={() => setApprovedNonce((n) => n + 1)} />
+              ) : !approvedData || approvedData.items.length === 0 ? (
+                <EmptyState
+                  title={lang === "en" ? "No approved questions found" : "Aucune question approuvée trouvée"}
+                  description={lang === "en" ? "Try another search query." : "Essayez un autre terme de recherche."}
+                  action={back}
+                />
+              ) : (
+                <>
+                  <ul className="flex flex-col gap-3">
+                    {approvedData.items.map((item) => (
+                      <Card as="li" key={item.id} className="space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5 text-caption">
+                            <span className="rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 font-semibold text-text-primary">
+                              {item.type}
+                            </span>
+                            {item.moduleName ? (
+                              <span className="text-text-secondary">
+                                {item.moduleName}
+                                {item.unitName ? ` · ${item.unitName}` : ""}
+                              </span>
+                            ) : null}
+                          </div>
+                          <span className="font-mono text-[11px] text-text-tertiary">{item.id.slice(0, 8)}</span>
+                        </div>
+                        <p className="text-meta text-text-primary">{item.snippet || "—"}</p>
+                        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-2.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setConfirmErr(null);
+                              setConfirmTarget({ mode: "unapprove", item });
+                            }}
+                          >
+                            {lang === "en" ? "Unapprove" : "Désapprouver"}
+                          </Button>
+                          {!item.hasAttempts ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="danger"
+                              onClick={() => {
+                                setConfirmErr(null);
+                                setConfirmTarget({ mode: "delete", item });
+                              }}
+                            >
+                              {lang === "en" ? "Delete" : "Supprimer"}
+                            </Button>
+                          ) : null}
+                        </div>
+                      </Card>
+                    ))}
+                  </ul>
+                  {approvedData.pagination.total > approvedData.pagination.limit ? (
+                    <PaginationControls
+                      idPrefix="review-approved"
+                      page={approvedPage}
+                      totalPages={Math.max(1, Math.ceil(approvedData.pagination.total / approvedData.pagination.limit))}
+                      disabled={approvedLoading}
+                      onPageChange={setApprovedPage}
+                    />
+                  ) : null}
+                </>
+              )}
+
+              <ConfirmDialog
+                open={confirmTarget !== null}
+                title={
+                  confirmTarget?.mode === "delete"
+                    ? lang === "en"
+                      ? "Permanently delete question?"
+                      : "Supprimer définitivement la question ?"
+                    : lang === "en"
+                      ? "Unapprove this question?"
+                      : "Désapprouver cette question ?"
+                }
+                description={
+                  confirmTarget?.mode === "delete"
+                    ? lang === "en"
+                      ? "This question has no student attempts and will be permanently removed from the database."
+                      : "Cette question n'a aucune tentative étudiante et sera définitivement supprimée de la base."
+                    : lang === "en"
+                      ? "The question will be set to rejected and immediately hidden from students."
+                      : "La question passera au statut refusé et sera immédiatement masquée aux étudiants."
+                }
+                confirmLabel={
+                  confirmTarget?.mode === "delete"
+                    ? lang === "en"
+                      ? "Delete"
+                      : "Supprimer"
+                    : lang === "en"
+                      ? "Unapprove"
+                      : "Désapprouver"
+                }
+                cancelLabel={t("common.cancel")}
+                tone="danger"
+                isConfirming={confirmWorking}
+                confirmError={confirmErr}
+                onConfirm={() => void handleConfirmApprovedAction()}
+                onCancel={() => {
+                  setConfirmTarget(null);
+                  setConfirmErr(null);
+                }}
+              />
+            </section>
+          ) : (
+            <>
+              <div role="tablist" aria-label={t("review.title")} className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
             {TABS.map(({ type, label }, index) => {
               const active = filter === type;
               const count = type === "all" ? total : counts?.[type];
@@ -220,6 +513,8 @@ export default function ReviewPage() {
               </>
             )}
           </div>
+            </>
+          )}
         </>
       )}
     </PageShell>

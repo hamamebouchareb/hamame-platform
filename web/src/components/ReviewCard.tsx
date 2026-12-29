@@ -91,7 +91,7 @@ export function ReviewCard({
       {isQuestion && expanded ? (
         <div
           data-review-question-detail
-          className="mt-3 flex flex-col gap-3 rounded-control border border-border bg-surface-2/50 p-3"
+          className="mt-3 flex flex-col gap-3 rounded-panel border border-border bg-surface-2/50 p-3"
         >
           {/* Full Question Stem */}
           <div className="text-body text-text-primary">
@@ -108,7 +108,7 @@ export function ReviewCard({
                 <div
                   role="alert"
                   data-review-zero-correct-warning
-                  className="rounded-control border border-warning/60 bg-warning/10 px-3 py-2 text-caption font-semibold text-warning"
+                  className="rounded-panel border border-warning/60 bg-warning/10 px-3 py-2 text-caption font-semibold text-warning"
                 >
                   {t("review.noCorrectOptionWarning")}
                 </div>
@@ -121,7 +121,7 @@ export function ReviewCard({
                       data-review-option={opt.label}
                       data-option-correct={opt.isCorrect ? "true" : "false"}
                       className={cx(
-                        "flex items-start gap-2.5 rounded-control border px-3 py-2 text-meta",
+                        "flex items-start gap-2.5 rounded-panel border px-3 py-2 text-meta",
                         opt.isCorrect
                           ? "border-success/50 bg-success/10 text-text-primary"
                           : "border-border bg-surface-1 text-text-secondary"
