@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { PrismaClient } from "@prisma/client";
 import {
+  applyAiAllowanceOverride,
   computeLowBalance,
   formatCreditsExhaustedDetails,
   getAiCreditBalance,
@@ -183,4 +184,22 @@ test("lowBalance respects purchasedCredits and isUnlimited", () => {
   // Small allowances still flag the last credit (floor of at least 1).
   assert.equal(computeLowBalance({ isUnlimited: false, totalAvailable: 1, dailyAllowance: 3 }), true);
   assert.equal(computeLowBalance({ isUnlimited: false, totalAvailable: 2, dailyAllowance: 3 }), false);
+});
+
+test("applyAiAllowanceOverride scales monthlyAllowance to dailyOverride * 30 even when lower than plan monthly allowance", () => {
+  const premiumPlan = { dailyAllowance: 80, monthlyAllowance: 2400 };
+  assert.deepEqual(applyAiAllowanceOverride(premiumPlan, 25), {
+    dailyAllowance: 25,
+    monthlyAllowance: 750,
+  });
+  assert.deepEqual(applyAiAllowanceOverride(premiumPlan, 0), {
+    dailyAllowance: 0,
+    monthlyAllowance: 0,
+  });
+  assert.deepEqual(applyAiAllowanceOverride(premiumPlan, 100), {
+    dailyAllowance: 100,
+    monthlyAllowance: 3000,
+  });
+  assert.deepEqual(applyAiAllowanceOverride(premiumPlan, null), premiumPlan);
+  assert.deepEqual(applyAiAllowanceOverride(premiumPlan, undefined), premiumPlan);
 });

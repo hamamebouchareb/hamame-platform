@@ -94,7 +94,7 @@ export function createActivationCodeHandlers(
       const { code } = req.body as z.infer<typeof redeemSchema>;
       const normalized = normalizeActivationCode(code);
       if (!normalized) {
-        throw new ApiError(404, "ACTIVATION_CODE_NOT_FOUND", "No activation code exists with this code.");
+        throw new ApiError(404, "ACTIVATION_CODE_NOT_FOUND", "Code d'activation introuvable.");
       }
 
       const activationCode = await db.activationCode.findUnique({
@@ -102,29 +102,29 @@ export function createActivationCodeHandlers(
         include: { faculty: { select: { name: true, slug: true } }, year: { select: { label: true } } },
       });
       if (!activationCode) {
-        throw new ApiError(404, "ACTIVATION_CODE_NOT_FOUND", "No activation code exists with this code.");
+        throw new ApiError(404, "ACTIVATION_CODE_NOT_FOUND", "Code d'activation introuvable.");
       }
       if (activationCode.faculty.slug === "medicine" || normalizeYearScope(activationCode.year.label) === null) {
         throw new ApiError(
           400,
           "INVALID_YEAR_FOR_PREMIUM",
-          "This activation code targets a faculty or year that cannot unlock a Premium pack."
+          "Ce code d'activation cible une faculté ou une année non éligible au pack Premium."
         );
       }
       if (activationCode.status === "redeemed") {
-        throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "This code has already been redeemed.");
+        throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "Ce code a déjà été utilisé.");
       }
       const now = new Date();
       if (activationCode.status === "expired" || (activationCode.expiresAt && activationCode.expiresAt < now)) {
-        throw new ApiError(409, "ACTIVATION_CODE_EXPIRED", "This code has expired.");
+        throw new ApiError(409, "ACTIVATION_CODE_EXPIRED", "Ce code a expiré.");
       }
       if (activationCode.status === "revoked") {
-        throw new ApiError(409, "ACTIVATION_CODE_REVOKED", "This code has been revoked.");
+        throw new ApiError(409, "ACTIVATION_CODE_REVOKED", "Ce code a été révoqué.");
       }
 
       const premiumPlan = await db.plan.findFirst({ where: { name: "premium", isActive: true } });
       if (!premiumPlan) {
-        throw new ApiError(500, "ACTIVATION_PLAN_MISSING", "No active premium plan is configured.");
+        throw new ApiError(500, "ACTIVATION_PLAN_MISSING", "Aucun plan Premium actif n'est configuré.");
       }
 
       const { subscription, payment, grantedDays } = await db.$transaction(
@@ -290,14 +290,19 @@ export function createActivationCodeHandlers(
       if (batchLabel) andClauses.push({ batchLabel });
 
       if (search) {
+        const compactCodeSearch = normalizeActivationCode(search);
         andClauses.push({
           OR: [
             { code: { contains: search, mode: "insensitive" } },
+            ...(compactCodeSearch && compactCodeSearch !== search.toUpperCase()
+              ? [{ code: { contains: compactCodeSearch, mode: "insensitive" as const } }]
+              : []),
             { note: { contains: search, mode: "insensitive" } },
             { batchLabel: { contains: search, mode: "insensitive" } },
             { redeemer: { fullName: { contains: search, mode: "insensitive" } } },
             { redeemer: { email: { contains: search, mode: "insensitive" } } },
             { issuer: { fullName: { contains: search, mode: "insensitive" } } },
+            { issuer: { email: { contains: search, mode: "insensitive" } } },
           ],
         });
       }
@@ -398,16 +403,16 @@ export function createActivationCodeHandlers(
         select: { id: true, status: true, expiresAt: true },
       });
       if (!existing) {
-        throw new ApiError(404, "ACTIVATION_CODE_NOT_FOUND", "No activation code exists with this id.");
+        throw new ApiError(404, "ACTIVATION_CODE_NOT_FOUND", "Code d'activation introuvable.");
       }
       if (existing.status === "redeemed") {
-        throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "This code has already been redeemed.");
+        throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "Ce code a déjà été utilisé.");
       }
       if (existing.status === "revoked") {
-        throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REVOKED", "This code has already been revoked.");
+        throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REVOKED", "Ce code a déjà été révoqué.");
       }
       if (existing.status === "expired" || (existing.expiresAt && existing.expiresAt < now)) {
-        throw new ApiError(409, "ACTIVATION_CODE_EXPIRED", "This code has expired.");
+        throw new ApiError(409, "ACTIVATION_CODE_EXPIRED", "Ce code a expiré.");
       }
 
       const revoked = await db.activationCode.updateMany({
@@ -424,12 +429,12 @@ export function createActivationCodeHandlers(
           select: { status: true, expiresAt: true },
         });
         if (current?.status === "redeemed") {
-          throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "This code has already been redeemed.");
+          throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "Ce code a déjà été utilisé.");
         }
         if (current?.status === "expired" || (current?.expiresAt && current.expiresAt < now)) {
-          throw new ApiError(409, "ACTIVATION_CODE_EXPIRED", "This code has expired.");
+          throw new ApiError(409, "ACTIVATION_CODE_EXPIRED", "Ce code a expiré.");
         }
-        throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REVOKED", "This code has already been revoked.");
+        throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REVOKED", "Ce code a déjà été révoqué.");
       }
 
       res.status(200).json({ activationCode: { id, status: "revoked" } });

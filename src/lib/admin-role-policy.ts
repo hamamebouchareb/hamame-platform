@@ -3,7 +3,7 @@ import { ApiError } from "./errors";
 
 export type UserMutation =
   | "verify-email" | "suspend" | "reactivate" | "qcm-block" | "qcm-unblock"
-  | "limits" | "badge" | "restrict"
+  | "limits" | "badge" | "restrict" | "revoke-grants"
   | { type: "grant" | "revoke"; roleName: string };
 
 export function isAdminRole(name: string): boolean {

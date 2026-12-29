@@ -132,6 +132,7 @@ interface AdminOrderRow {
   decidedBy: string | null;
   createdAt: string;
   approvedAt: string | null;
+  rejectedAt?: string | null;
 }
 
 interface DraftRow {
@@ -287,6 +288,19 @@ export default function AdminPacksPage() {
   const [receiptModal, setReceiptModal] = useState<{ orderRef: string; url: string } | null>(null);
   const [receiptImgState, setReceiptImgState] = useState<"loading" | "loaded" | "error">("loading");
   const [loadingReceiptId, setLoadingReceiptId] = useState<string | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<AdminOrderRow | null>(null);
+  const [revokeReason, setRevokeReason] = useState("");
+  const [revokingOrder, setRevokingOrder] = useState(false);
+
+  const refetchOrders = ordersRes.refetch;
+  const refetchPendingOrders = pendingOrdersRes.refetch;
+
+  useEffect(() => {
+    if (!canFetch || !allowed || tab !== "orders") return;
+    invalidateApiResourceCache("/admin/orders");
+    refetchOrders();
+    refetchPendingOrders();
+  }, [canFetch, allowed, tab, orderStatusFilter, refetchOrders, refetchPendingOrders]);
 
   useEffect(() => {
     if (!data) return;
@@ -660,6 +674,27 @@ export default function AdminPacksPage() {
       toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
     } finally {
       setDecidingOrderId(null);
+    }
+  }
+
+  async function confirmRevokeOrder() {
+    if (!revokeTarget) return;
+    setRevokingOrder(true);
+    try {
+      await apiFetch(`/admin/orders/${revokeTarget.id}/revoke`, {
+        method: "POST",
+        body: JSON.stringify({ decisionNote: revokeReason.trim() || null }),
+      });
+      toast.success({ title: t("adminPacks.revokeSuccess") });
+      setRevokeTarget(null);
+      setRevokeReason("");
+      invalidateApiResourceCache("/admin/orders");
+      ordersRes.refetch();
+      pendingOrdersRes.refetch();
+    } catch (err) {
+      toast.error({ title: err instanceof ApiError ? err.message : t("auth.genericError") });
+    } finally {
+      setRevokingOrder(false);
     }
   }
 
@@ -1764,19 +1799,57 @@ export default function AdminPacksPage() {
                 ))}
               </div>
 
-              {(ordersRes.data?.orders ?? []).length === 0 ? (
+              {ordersRes.isLoading ? (
+                <div className="flex flex-col gap-3" aria-busy="true">
+                  <LoadingSkeleton className="h-32 w-full" ariaLabel={t("common.loading")} />
+                  <LoadingSkeleton className="h-32 w-full" ariaLabel={t("common.loading")} />
+                </div>
+              ) : ordersRes.error ? (
+                <ErrorState message={ordersRes.error} onRetry={ordersRes.refetch} />
+              ) : (ordersRes.data?.orders ?? []).filter((o) => o.status === orderStatusFilter).length === 0 ? (
                 <Card>
                   <p className="text-meta text-text-secondary">Aucune commande dans cette catégorie.</p>
                 </Card>
               ) : (
                 <ul className="flex flex-col gap-3">
-                  {(ordersRes.data?.orders ?? []).map((order) => (
+                  {(ordersRes.data?.orders ?? [])
+                    .filter((o) => o.status === orderStatusFilter)
+                    .map((order) => {
+                      const orderStatusBadge =
+                        order.status === "approved"
+                          ? {
+                              label: t("sub.statusApproved"),
+                              cls: "border-success/40 bg-success/15 text-success",
+                            }
+                          : order.status === "rejected"
+                            ? {
+                                label: t("sub.statusRejected"),
+                                cls: "border-danger/40 bg-danger/15 text-danger",
+                              }
+                            : {
+                                label: t("sub.statusPending"),
+                                cls: "border-warning/40 bg-warning/15 text-warning",
+                              };
+                      const createdFormatted = new Date(order.createdAt).toLocaleString(
+                        lang === "en" ? "en-GB" : "fr-FR",
+                        { dateStyle: "medium", timeStyle: "short" }
+                      );
+                      return (
                     <Card as="li" key={order.id} data-admin-order={order.orderRef} className="flex flex-col gap-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <code className="rounded bg-surface-2 px-2 py-0.5 font-mono text-caption font-bold text-text-primary">
                             {order.orderRef}
                           </code>
+                          <span
+                            data-order-status-badge={order.status}
+                            className={cx(
+                              "inline-flex items-center rounded-pill border px-2.5 py-0.5 text-caption font-semibold",
+                              orderStatusBadge.cls
+                            )}
+                          >
+                            {orderStatusBadge.label}
+                          </span>
                           <span className="font-semibold text-text-primary">
                             {order.userName ?? order.userEmail ?? order.userId}
                           </span>
@@ -1785,6 +1858,30 @@ export default function AdminPacksPage() {
                         <span className="font-display text-h3 font-bold text-accent-primary tabular-nums">
                           {order.finalPriceDzd.toLocaleString()} DA
                         </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-text-tertiary tabular-nums">
+                        <span data-order-created-at>
+                          {t("adminPacks.createdAtLabel", { date: createdFormatted })}
+                        </span>
+                        {order.approvedAt ? (
+                          <span>
+                            {t("sub.statusApproved")} :{" "}
+                            {new Date(order.approvedAt).toLocaleString(
+                              lang === "en" ? "en-GB" : "fr-FR",
+                              { dateStyle: "medium", timeStyle: "short" }
+                            )}
+                          </span>
+                        ) : null}
+                        {order.rejectedAt ? (
+                          <span>
+                            {t("sub.statusRejected")} :{" "}
+                            {new Date(order.rejectedAt).toLocaleString(
+                              lang === "en" ? "en-GB" : "fr-FR",
+                              { dateStyle: "medium", timeStyle: "short" }
+                            )}
+                          </span>
+                        ) : null}
                       </div>
 
                       <div className="flex flex-wrap gap-x-4 gap-y-1 text-meta text-text-secondary">
@@ -1869,15 +1966,85 @@ export default function AdminPacksPage() {
                             </Button>
                           </>
                         ) : null}
+                        {order.status === "approved" ? (
+                          <button
+                            type="button"
+                            data-revoke-order-btn={order.orderRef}
+                            disabled={revokingOrder}
+                            onClick={() => {
+                              setRevokeReason("");
+                              setRevokeTarget(order);
+                            }}
+                            className="inline-flex min-h-[36px] items-center justify-center rounded-pill border border-danger/45 bg-danger/10 px-3.5 text-caption font-semibold text-danger transition hover:bg-danger/20 disabled:opacity-50"
+                          >
+                            {t("adminPacks.revokeAccess")}
+                          </button>
+                        ) : null}
                       </div>
                     </Card>
-                  ))}
+                      );
+                    })}
                 </ul>
               )}
             </div>
           ) : null}
         </div>
       )}
+
+      <Modal
+        open={revokeTarget !== null}
+        onClose={() => {
+          if (!revokingOrder) {
+            setRevokeTarget(null);
+            setRevokeReason("");
+          }
+        }}
+        title={
+          revokeTarget
+            ? t("adminPacks.revokeModalTitle", { ref: revokeTarget.orderRef })
+            : t("adminPacks.revokeAccess")
+        }
+        footer={
+          revokeTarget ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={revokingOrder}
+                onClick={() => {
+                  setRevokeTarget(null);
+                  setRevokeReason("");
+                }}
+              >
+                {t("common.cancel")}
+              </Button>
+              <button
+                type="button"
+                disabled={revokingOrder}
+                onClick={() => void confirmRevokeOrder()}
+                className="inline-flex min-h-touch-target items-center justify-center rounded-pill bg-danger px-5 text-meta font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
+              >
+                {revokingOrder ? t("common.loading") : t("adminPacks.revokeConfirm")}
+              </button>
+            </>
+          ) : null
+        }
+      >
+        {revokeTarget ? (
+          <div className="flex flex-col gap-4">
+            <p className="text-meta text-text-secondary">
+              {t("adminPacks.revokeModalDesc", { ref: revokeTarget.orderRef })}
+            </p>
+            <Input
+              id="revoke-order-reason"
+              label={t("adminPacks.revokeReasonLabel")}
+              maxLength={500}
+              value={revokeReason}
+              onChange={(e) => setRevokeReason(e.target.value)}
+            />
+          </div>
+        ) : null}
+      </Modal>
 
       <Modal
         open={receiptModal !== null}
@@ -1887,7 +2054,7 @@ export default function AdminPacksPage() {
             ? t("adminPacks.receiptModalTitle", { ref: receiptModal.orderRef })
             : t("wal.adminViewReceipt")
         }
-        className="max-w-2xl"
+        className="max-w-4xl"
         footer={
           receiptModal ? (
             <>
@@ -1909,7 +2076,7 @@ export default function AdminPacksPage() {
         {receiptModal ? (
           <div
             data-receipt-modal-body
-            className="relative flex min-h-[200px] items-center justify-center overflow-hidden rounded-control border border-border bg-surface-2/60 p-2"
+            className="relative flex min-h-[240px] w-full items-center justify-center overflow-hidden rounded-control border border-border bg-surface-2/60 p-2"
           >
             {receiptImgState === "loading" ? (
               <div
@@ -1958,7 +2125,7 @@ export default function AdminPacksPage() {
                 onLoad={() => setReceiptImgState("loaded")}
                 onError={() => setReceiptImgState("error")}
                 className={cx(
-                  "max-h-[70vh] w-auto max-w-full rounded-control object-contain transition-opacity duration-200",
+                  "max-h-[75vh] w-full rounded-control object-contain transition-opacity duration-200",
                   receiptImgState === "loaded" ? "opacity-100" : "pointer-events-none absolute h-0 w-0 opacity-0"
                 )}
               />

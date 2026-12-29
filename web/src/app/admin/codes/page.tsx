@@ -212,6 +212,26 @@ export default function AdminCodesPage() {
     [yearsData]
   );
   const rows = useMemo(() => data?.activationCodes ?? [], [data]);
+  const visibleRows = useMemo(() => {
+    const q = searchInput.trim().toLowerCase();
+    if (!q) return rows;
+    const compactQ = q.replace(/\s+/g, "");
+    return rows.filter((row) => {
+      const haystack = [
+        row.code,
+        row.redeemedByEmail ?? "",
+        row.redeemedBy ?? "",
+        row.note ?? "",
+        row.batchLabel ?? "",
+        row.faculty,
+        row.year,
+        row.issuedBy ?? "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q) || row.code.toLowerCase().replace(/\s+/g, "").includes(compactQ);
+    });
+  }, [rows, searchInput]);
   const summary = data?.summary;
   const batches = summary?.batches ?? [];
 
@@ -823,14 +843,15 @@ export default function AdminCodesPage() {
             {isLoading && <LoadingSkeleton className="h-24 w-full" ariaLabel={t("common.loading")} />}
             {error && <ErrorState message={error} onRetry={refetch} />}
 
-            {!isLoading && !error && rows.length === 0 && (
+            {!isLoading && !error && visibleRows.length === 0 && (
               <Card>
                 <p className="text-meta text-text-secondary">{t("admin.codesEmpty")}</p>
               </Card>
             )}
 
-            <ul className="flex flex-col gap-3">
-              {rows.map((row) => (
+            {!isLoading && !error && visibleRows.length > 0 && (
+              <ul className="flex flex-col gap-3">
+                {visibleRows.map((row) => (
                 <Card as="li" key={row.id} className="flex flex-col gap-3">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0 flex-1">
@@ -909,7 +930,8 @@ export default function AdminCodesPage() {
                   </div>
                 </Card>
               ))}
-            </ul>
+              </ul>
+            )}
 
             {data && totalPages > 1 ? (
               <div className="mt-2">

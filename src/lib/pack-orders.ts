@@ -196,12 +196,12 @@ export async function redeemActivationCodeGrantTx(
           })
         : null;
     if (current?.status === "revoked") {
-      throw new ApiError(409, "ACTIVATION_CODE_REVOKED", "This code has been revoked.");
+      throw new ApiError(409, "ACTIVATION_CODE_REVOKED", "Ce code a été révoqué.");
     }
     if (current?.status === "expired" || (current?.expiresAt && current.expiresAt < opts.now)) {
-      throw new ApiError(409, "ACTIVATION_CODE_EXPIRED", "This code has expired.");
+      throw new ApiError(409, "ACTIVATION_CODE_EXPIRED", "Ce code a expiré.");
     }
-    throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "This code has already been redeemed.");
+    throw new ApiError(409, "ACTIVATION_CODE_ALREADY_REDEEMED", "Ce code a déjà été utilisé.");
   }
 
   const granted = await upsertStrictPackSubscriptionTx(tx, {
@@ -557,5 +557,193 @@ export async function approvePackOrder(
     grantedSubscriptions: txResult.grantedSubscriptions,
     referrerRewarded: txResult.referrerRewarded,
     alreadyApproved: false,
+  };
+}
+
+export async function revokePackOrder(
+  prisma: PrismaClient,
+  opts: {
+    orderId: string;
+    deciderId: string;
+    decisionNote?: string | null;
+  },
+  deps: {
+    notify?: typeof createNotificationBestEffort;
+    onUsersRevoked?: (userIds: string[]) => Promise<void> | void;
+  } = {}
+) {
+  const notify = deps.notify ?? createNotificationBestEffort;
+  const existing = await prisma.packOrder.findUnique({
+    where: { id: opts.orderId },
+    include: {
+      faculty: { select: { id: true, name: true, slug: true } },
+      year: { select: { id: true, label: true } },
+    },
+  });
+  if (!existing) {
+    throw new ApiError(404, "ORDER_NOT_FOUND", "Commande introuvable.");
+  }
+  if (existing.status !== "approved") {
+    throw new ApiError(
+      409,
+      "ORDER_NOT_APPROVED",
+      "Seule une commande validée peut être révoquée."
+    );
+  }
+
+  const memberIds = extractGroupMemberIds(existing.groupMemberIds, existing.userId);
+  const now = new Date();
+  const trimmedNote = opts.decisionNote?.trim() || "";
+  const formattedNote = trimmedNote
+    ? /^r[ée]voqu[ée]e?\b/i.test(trimmedNote)
+      ? trimmedNote
+      : `Révoquée : ${trimmedNote}`
+    : "Accès révoqué par l'administrateur.";
+
+  const txResult = await prisma.$transaction(
+    async (tx) => {
+      const flipped = await tx.packOrder.updateMany({
+        where: { id: existing.id, status: "approved" },
+        data: {
+          status: "rejected",
+          rejectedAt: now,
+          decidedBy: opts.deciderId,
+          decisionNote: formattedNote,
+        },
+      });
+      if (flipped.count !== 1) {
+        throw new ApiError(
+          409,
+          "ORDER_NOT_APPROVED",
+          "Seule une commande validée peut être révoquée."
+        );
+      }
+
+      let revokedSubscriptions = 0;
+      let revokedUserPacks = 0;
+
+      for (const memberId of memberIds) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`subscription:${memberId}`}))`;
+
+        const subWhere: Prisma.SubscriptionWhereInput = {
+          userId: memberId,
+          status: "active",
+          currentPeriodEnd: { gt: now },
+          plan: { priceDzd: { gt: 0 } },
+          ...(existing.facultyId && existing.yearId
+            ? { facultyId: existing.facultyId, yearId: existing.yearId }
+            : {}),
+        };
+        const subUpdated = await tx.subscription.updateMany({
+          where: subWhere,
+          data: {
+            status: "cancelled",
+            cancelledAt: now,
+            currentPeriodEnd: now,
+            autoRenew: false,
+          },
+        });
+        revokedSubscriptions += subUpdated.count;
+
+        const packUpdated = await tx.userPack.updateMany({
+          where: {
+            userId: memberId,
+            status: "active",
+            pack: {
+              isFreeAnnales: false,
+              ...(existing.packSlug ? { slug: existing.packSlug } : {}),
+            },
+          },
+          data: {
+            status: "revoked",
+            expiresAt: now,
+          },
+        });
+        revokedUserPacks += packUpdated.count;
+      }
+
+      return { revokedSubscriptions, revokedUserPacks };
+    },
+    { maxWait: 10000, timeout: 30000 }
+  );
+
+  if (deps.onUsersRevoked) {
+    await deps.onUsersRevoked(memberIds);
+  }
+
+  console.info("[admin:audit] revoke_pack_order", {
+    orderId: existing.id,
+    orderRef: existing.orderRef,
+    deciderId: opts.deciderId,
+    memberIds,
+    revokedSubscriptions: txResult.revokedSubscriptions,
+    revokedUserPacks: txResult.revokedUserPacks,
+    decisionNote: formattedNote,
+  });
+
+  const packLabel =
+    existing.faculty?.name && existing.year?.label
+      ? `${existing.faculty.name} — ${existing.year.label}`
+      : existing.packSlug;
+
+  for (const memberId of memberIds) {
+    await notify({
+      userId: memberId,
+      category: "prix",
+      title: "Accès pack révoqué",
+      body: trimmedNote
+        ? `Votre accès au pack ${packLabel} (commande ${existing.orderRef}) a été révoqué. Motif : ${trimmedNote}`
+        : `Votre accès au pack ${packLabel} (commande ${existing.orderRef}) a été révoqué par l'administration.`,
+    });
+  }
+
+  const updated = await prisma.packOrder.findUnique({ where: { id: existing.id } });
+  return {
+    order: updated!,
+    revokedSubscriptions: txResult.revokedSubscriptions,
+    revokedUserPacks: txResult.revokedUserPacks,
+    affectedUsers: memberIds.length,
+  };
+}
+
+export async function revokeUserActiveGrantsTx(
+  tx: TxClient,
+  opts: {
+    userId: string;
+    now: Date;
+  }
+) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`subscription:${opts.userId}`}))`;
+
+  const subUpdated = await tx.subscription.updateMany({
+    where: {
+      userId: opts.userId,
+      status: "active",
+      currentPeriodEnd: { gt: opts.now },
+      plan: { priceDzd: { gt: 0 } },
+    },
+    data: {
+      status: "cancelled",
+      cancelledAt: opts.now,
+      currentPeriodEnd: opts.now,
+      autoRenew: false,
+    },
+  });
+
+  const packUpdated = await tx.userPack.updateMany({
+    where: {
+      userId: opts.userId,
+      status: "active",
+      pack: { isFreeAnnales: false },
+    },
+    data: {
+      status: "revoked",
+      expiresAt: opts.now,
+    },
+  });
+
+  return {
+    revokedSubscriptions: subUpdated.count,
+    revokedUserPacks: packUpdated.count,
   };
 }

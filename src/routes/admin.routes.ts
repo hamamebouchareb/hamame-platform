@@ -38,7 +38,7 @@ import {
   invalidatePricingSettingsCache,
   loadPricingSettings,
 } from "../lib/pack-pricing";
-import { approvePackOrder } from "../lib/pack-orders";
+import { approvePackOrder, revokePackOrder, revokeUserActiveGrantsTx } from "../lib/pack-orders";
 import { signedReceiptUrl } from "../lib/receipt-storage";
 import { createNotificationBestEffort } from "./notifications.routes";
 import { invalidatePublicStatsCache } from "./public.routes";
@@ -900,6 +900,68 @@ async function patchUserLimits(req: Request, res: Response, next: NextFunction) 
     next(err);
   }
 }
+
+const revokeUserGrantsBodySchema = z.object({
+  reason: z.string().trim().max(500).nullable().optional(),
+});
+
+async function revokeUserGrants(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as z.infer<typeof revokeUserGrantsBodySchema>;
+    const now = new Date();
+    const trimmedReason = body.reason?.trim() || "";
+
+    const result = await prisma.$transaction(
+      async (tx) => {
+        await lockAndAuthorizeUserMutation(tx, req.auth!.userId, id, "revoke-grants");
+        return revokeUserActiveGrantsTx(tx, { userId: id, now });
+      },
+      { maxWait: 10000, timeout: 30000 }
+    );
+
+    invalidateAccountState(id);
+    invalidatePacksCaches();
+    const aiCredits = await resolveAiCreditAllowances(prisma, id);
+    await ensureAiCreditBalance(prisma, id, aiCredits);
+
+    console.info("[admin:audit] revoke_user_grants", {
+      userId: id,
+      deciderId: req.auth!.userId,
+      revokedSubscriptions: result.revokedSubscriptions,
+      revokedUserPacks: result.revokedUserPacks,
+      reason: trimmedReason || null,
+    });
+
+    if (result.revokedSubscriptions > 0 || result.revokedUserPacks > 0) {
+      await createNotificationBestEffort({
+        userId: id,
+        category: "prix",
+        title: "Accès pack révoqué",
+        body: trimmedReason
+          ? `Vos accès Premium actifs ont été révoqués. Motif : ${trimmedReason}`
+          : "Vos accès Premium actifs ont été révoqués par l'administration.",
+      });
+    }
+
+    res.status(200).json({
+      userId: id,
+      revokedSubscriptions: result.revokedSubscriptions,
+      revokedUserPacks: result.revokedUserPacks,
+      effectiveAiCredits: aiCredits,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.post(
+  "/users/:id/revoke-grants",
+  requireAdmin,
+  validateParams(uuidParam("id")),
+  validateBody(revokeUserGrantsBodySchema),
+  revokeUserGrants
+);
 
 router.get("/users/:id/limits", requireAdmin, validateParams(uuidParam("id")), getUserLimits);
 router.patch(
@@ -2865,10 +2927,39 @@ async function rejectAdminOrder(req: Request, res: Response, next: NextFunction)
   }
 }
 
+async function revokeAdminOrder(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as z.infer<typeof orderDecisionBodySchema>;
+    const result = await revokePackOrder(
+      prisma,
+      {
+        orderId: id,
+        deciderId: req.auth!.userId,
+        decisionNote: body.decisionNote ?? null,
+      },
+      {
+        onUsersRevoked: async (userIds) => {
+          invalidatePacksCaches();
+          for (const uid of userIds) {
+            invalidateAccountState(uid);
+            const aiCredits = await resolveAiCreditAllowances(prisma, uid);
+            await ensureAiCreditBalance(prisma, uid, aiCredits);
+          }
+        },
+      }
+    );
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
 router.get("/orders", requireAdmin, validateQuery(listAdminOrdersQuerySchema), listAdminOrders);
 router.get("/orders/:id/receipt", requireAdmin, validateParams(uuidParam("id")), getAdminOrderReceipt);
 router.post("/orders/:id/approve", requireAdmin, validateParams(uuidParam("id")), validateBody(orderDecisionBodySchema), approveAdminOrder);
 router.post("/orders/:id/reject", requireAdmin, validateParams(uuidParam("id")), validateBody(orderDecisionBodySchema), rejectAdminOrder);
+router.post("/orders/:id/revoke", requireAdmin, validateParams(uuidParam("id")), validateBody(orderDecisionBodySchema), revokeAdminOrder);
 
 export {
   bulkUpsertAdminPackConfigs,

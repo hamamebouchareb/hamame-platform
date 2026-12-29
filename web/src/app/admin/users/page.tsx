@@ -15,7 +15,9 @@ import {
   ConfirmDialog,
   EmptyState,
   ErrorState,
+  Input,
   LoadingSkeleton,
+  Modal,
   PageShell,
   PaginationControls,
   useToast,
@@ -198,6 +200,9 @@ function AdminUsersPageContent() {
   const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null);
   const [suspendTarget, setSuspendTarget] = useState<AdminUserRow | null>(null);
   const [suspendError, setSuspendError] = useState<string | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<AdminUserRow | null>(null);
+  const [revokeReason, setRevokeReason] = useState("");
+  const [revokeError, setRevokeError] = useState<string | null>(null);
 
   // Close actions popover on Escape or outside click
   useEffect(() => {
@@ -336,6 +341,28 @@ function AdminUsersPageContent() {
     }
   }
 
+  async function handleConfirmRevokeGrants() {
+    if (!revokeTarget) return;
+    setBusyUserId(revokeTarget.id);
+    setRevokeError(null);
+    try {
+      await apiFetch(`/admin/users/${revokeTarget.id}/revoke-grants`, {
+        method: "POST",
+        body: JSON.stringify({ reason: revokeReason.trim() || null }),
+      });
+      toast.success({ title: t("adminUsers.revokeSuccess") });
+      setRevokeTarget(null);
+      setRevokeReason("");
+      invalidateApiResourceCache("/admin/users");
+      await usersRes.refetch();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : t("adminUsers.actionError");
+      setRevokeError(msg);
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
   function renderTidyActions(row: AdminUserRow, options?: { flipUp?: boolean }) {
     const isSelf = row.id === user?.id;
     const isSuperAdmin = row.roles.includes("super_admin");
@@ -346,11 +373,13 @@ function AdminUsersPageContent() {
     const canVerify = !row.emailVerifiedAt && row.status !== "deleted";
     const canUnblockQcm = isQcmBlocked && row.status !== "deleted";
     const canBlockQcm = !isQcmBlocked && row.status === "active" && !isSelf && !isSuperAdmin;
+    const canRevokeGrants =
+      Boolean(row.plan) && row.plan?.toLowerCase() !== "free" && row.status !== "deleted";
     const canSuspend = row.status === "active" && !isSelf && !isSuperAdmin;
     const canReactivate = row.status === "suspended";
 
     const hasSecondaryActions =
-      canVerify || canUnblockQcm || canBlockQcm || canSuspend || canReactivate;
+      canVerify || canUnblockQcm || canBlockQcm || canRevokeGrants || canSuspend || canReactivate;
     const menuOpen = openMenuUserId === row.id;
 
     if (row.status === "deleted") {
@@ -429,6 +458,22 @@ function AdminUsersPageContent() {
                     {t("adminUsers.actionBlockQcm")}
                   </button>
                 ) : null}
+                {canRevokeGrants ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-revoke-user-grants-btn={row.id}
+                    onClick={() => {
+                      setOpenMenuUserId(null);
+                      setRevokeError(null);
+                      setRevokeReason("");
+                      setRevokeTarget(row);
+                    }}
+                    className="flex w-full items-center rounded-control px-3 py-2 text-left text-caption font-medium text-danger transition hover:bg-danger/10"
+                  >
+                    {t("adminUsers.actionRevokeAccess")}
+                  </button>
+                ) : null}
                 {canSuspend ? (
                   <button
                     type="button"
@@ -470,6 +515,8 @@ function AdminUsersPageContent() {
     const canVerify = !row.emailVerifiedAt && row.status !== "deleted";
     const canUnblockQcm = isQcmBlocked && row.status !== "deleted";
     const canBlockQcm = !isQcmBlocked && row.status === "active" && !isSelf && !isSuperAdmin;
+    const canRevokeGrants =
+      Boolean(row.plan) && row.plan?.toLowerCase() !== "free" && row.status !== "deleted";
     const canSuspend = row.status === "active" && !isSelf && !isSuperAdmin;
     const canReactivate = row.status === "suspended";
 
@@ -539,6 +586,24 @@ function AdminUsersPageContent() {
             )}
           >
             {t("adminUsers.actionBlockQcm")}
+          </button>
+        ) : null}
+        {canRevokeGrants ? (
+          <button
+            type="button"
+            disabled={isBusy}
+            data-revoke-user-grants-mobile-btn={row.id}
+            onClick={() => {
+              setRevokeError(null);
+              setRevokeReason("");
+              setRevokeTarget(row);
+            }}
+            className={cx(
+              basePill,
+              "border-danger/40 bg-danger/10 text-danger hover:bg-danger/15"
+            )}
+          >
+            {t("adminUsers.actionRevokeAccess")}
           </button>
         ) : null}
         {canSuspend ? (
@@ -1419,6 +1484,66 @@ function AdminUsersPageContent() {
           setSuspendError(null);
         }}
       />
+
+      <Modal
+        open={Boolean(revokeTarget)}
+        onClose={() => {
+          if (busyUserId !== revokeTarget?.id) {
+            setRevokeTarget(null);
+            setRevokeReason("");
+            setRevokeError(null);
+          }
+        }}
+        title={t("adminUsers.revokeModalTitle")}
+        footer={
+          revokeTarget ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busyUserId === revokeTarget.id}
+                onClick={() => {
+                  setRevokeTarget(null);
+                  setRevokeReason("");
+                  setRevokeError(null);
+                }}
+              >
+                {t("common.cancel")}
+              </Button>
+              <button
+                type="button"
+                disabled={busyUserId === revokeTarget.id}
+                onClick={() => void handleConfirmRevokeGrants()}
+                className="inline-flex min-h-touch-target items-center justify-center rounded-pill bg-danger px-5 text-meta font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-50"
+              >
+                {busyUserId === revokeTarget.id ? t("common.loading") : t("adminUsers.revokeConfirm")}
+              </button>
+            </>
+          ) : null
+        }
+      >
+        {revokeTarget ? (
+          <div className="flex flex-col gap-4">
+            <p className="text-meta text-text-secondary">
+              {t("adminUsers.revokeModalDesc", {
+                user:
+                  revokeTarget.fullName ||
+                  revokeTarget.name ||
+                  revokeTarget.email ||
+                  revokeTarget.id,
+              })}
+            </p>
+            <Input
+              id="admin-users-revoke-reason"
+              label={t("adminUsers.revokeReasonLabel")}
+              maxLength={500}
+              value={revokeReason}
+              onChange={(e) => setRevokeReason(e.target.value)}
+            />
+            {revokeError ? <ErrorState message={revokeError} /> : null}
+          </div>
+        ) : null}
+      </Modal>
     </PageShell>
   );
 }

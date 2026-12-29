@@ -8,6 +8,8 @@ import {
   grantStrictPackSubscriptionTx,
   isChargilyTerminalFailure,
   redeemActivationCodeGrantTx,
+  revokePackOrder,
+  revokeUserActiveGrantsTx,
 } from "./pack-orders";
 import { computePackQuote } from "./pack-pricing";
 import { ApiError } from "./errors";
@@ -569,5 +571,138 @@ describe("Payment, Promo, Webhook, Activation & Referral hardening", () => {
       }),
       (err: unknown) => err instanceof ApiError && err.code === "PROMO_CODE_MAX_USES"
     );
+  });
+});
+
+describe("Admin revokePackOrder & revokeUserActiveGrantsTx", () => {
+  it("revokes an approved pack order, cancels matching subscriptions & userPacks, triggers cache invalidation and notifies users", async () => {
+    let orderStatus = "approved";
+    let decisionNote: string | null = null;
+    const subUpdates: Array<Record<string, unknown>> = [];
+    const packUpdates: Array<Record<string, unknown>> = [];
+    const invalidatedUsers: string[] = [];
+    const notifications: Array<{ userId: string; title: string; body: string }> = [];
+
+    const fakeClient = {
+      packOrder: {
+        findUnique: async () => ({
+          id: "order-1",
+          orderRef: "HM-REV-1",
+          userId: "student-1",
+          packSlug: "externat-y3",
+          facultyId: "fac-alger",
+          yearId: "y3",
+          groupMemberIds: ["student-1", "student-2"],
+          status: orderStatus,
+          decisionNote,
+          faculty: { id: "fac-alger", name: "Alger", slug: "fac-alger" },
+          year: { id: "y3", label: "3ème année" },
+        }),
+      },
+      $transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          $executeRaw: async () => 1,
+          packOrder: {
+            updateMany: async ({
+              where,
+              data,
+            }: {
+              where: { status: string };
+              data: { status: string; decisionNote: string };
+            }) => {
+              if (orderStatus !== where.status) return { count: 0 };
+              orderStatus = data.status;
+              decisionNote = data.decisionNote;
+              return { count: 1 };
+            },
+          },
+          subscription: {
+            updateMany: async (args: Record<string, unknown>) => {
+              subUpdates.push(args);
+              return { count: 1 };
+            },
+          },
+          userPack: {
+            updateMany: async (args: Record<string, unknown>) => {
+              packUpdates.push(args);
+              return { count: 1 };
+            },
+          },
+        }),
+    } as unknown as PrismaClient;
+
+    const result = await revokePackOrder(
+      fakeClient,
+      { orderId: "order-1", deciderId: "admin-1", decisionNote: "Remboursement CCP" },
+      {
+        notify: async (payload) => {
+          notifications.push({ userId: payload.userId, title: payload.title, body: payload.body });
+        },
+        onUsersRevoked: async (uids) => {
+          invalidatedUsers.push(...uids);
+        },
+      }
+    );
+
+    assert.equal(orderStatus, "rejected");
+    assert.equal(decisionNote, "Révoquée : Remboursement CCP");
+    assert.equal(result.revokedSubscriptions, 2);
+    assert.equal(result.revokedUserPacks, 2);
+    assert.equal(result.affectedUsers, 2);
+    assert.deepEqual(invalidatedUsers, ["student-1", "student-2"]);
+    assert.equal(subUpdates.length, 2);
+    assert.equal(packUpdates.length, 2);
+    assert.equal(notifications.length, 2);
+    assert.match(notifications[0]!.body, /Remboursement CCP/);
+  });
+
+  it("rejects revoking a non-approved order with 409 ORDER_NOT_APPROVED", async () => {
+    const fakeClient = {
+      packOrder: {
+        findUnique: async () => ({
+          id: "order-pending",
+          orderRef: "HM-PEND",
+          userId: "student-1",
+          packSlug: "externat-y3",
+          facultyId: "fac-alger",
+          yearId: "y3",
+          groupMemberIds: null,
+          status: "pending",
+          faculty: null,
+          year: null,
+        }),
+      },
+    } as unknown as PrismaClient;
+
+    await assert.rejects(
+      revokePackOrder(fakeClient, { orderId: "order-pending", deciderId: "admin-1" }),
+      (err: unknown) => err instanceof ApiError && err.statusCode === 409 && err.code === "ORDER_NOT_APPROVED"
+    );
+  });
+
+  it("revokeUserActiveGrantsTx cancels active paid subscriptions and revokes active paid userPacks", async () => {
+    let subCalled = false;
+    let packCalled = false;
+    const fakeTx = {
+      $executeRaw: async () => 1,
+      subscription: {
+        updateMany: async () => {
+          subCalled = true;
+          return { count: 2 };
+        },
+      },
+      userPack: {
+        updateMany: async () => {
+          packCalled = true;
+          return { count: 1 };
+        },
+      },
+    } as unknown as Prisma.TransactionClient;
+
+    const res = await revokeUserActiveGrantsTx(fakeTx, { userId: "student-1", now: NOW });
+    assert.equal(subCalled, true);
+    assert.equal(packCalled, true);
+    assert.equal(res.revokedSubscriptions, 2);
+    assert.equal(res.revokedUserPacks, 1);
   });
 });

@@ -384,7 +384,7 @@ export default function DashboardPage() {
         })
     : undefined;
   const subscriptionPrice =
-    currentSubscription?.plan.priceDzd != null
+    !coveredPackLabel && currentSubscription?.plan.priceDzd != null
       ? `${currentSubscription.plan.priceDzd.toLocaleString(localeFor(lang))} DZD${
           currentSubscription.plan.billingPeriod === "yearly"
             ? t("dashboard.billingYearly")

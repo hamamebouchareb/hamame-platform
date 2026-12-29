@@ -52,7 +52,7 @@ export function applyAiAllowanceOverride(
   if (typeof dailyOverride === "number" && Number.isInteger(dailyOverride) && dailyOverride >= 0) {
     return {
       dailyAllowance: dailyOverride,
-      monthlyAllowance: Math.max(dailyOverride * 30, planAllowances.monthlyAllowance),
+      monthlyAllowance: dailyOverride * 30,
     };
   }
   return planAllowances;
