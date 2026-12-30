@@ -3656,6 +3656,7 @@ const fr = {
   "checkout.step2DelayNotice": "Le compte sera activé après la vérification du paiement dans un délai maximal de 24h.",
   "checkout.tabTransfer": "Virement / BaridiMob & CCP",
   "checkout.tabOnline": "Edahabia / CIB (Chargily Pay)",
+  "checkout.tabSlickPay": "Paiement par carte (CIB / Edahabia)",
   "checkout.tabCode": "Code d'activation",
   "checkout.baridimobTitle": "BaridiMob (RIP)",
   "checkout.ccpTitle": "Compte CCP",
@@ -3670,6 +3671,13 @@ const fr = {
     "L'envoi de reçus n'est pas disponible pour le moment. Vous pouvez confirmer votre virement sans reçu : il sera vérifié manuellement par notre équipe.",
   "checkout.confirmTransfer": "Confirmer ma commande",
   "checkout.payOnline": "Payer par Edahabia / CIB",
+  "checkout.paySlickPay": "Payer par carte (CIB / Edahabia)",
+  "checkout.slickPayNote":
+    "Réglez en toute sécurité avec votre carte CIB ou Edahabia via SATIM (Slick-Pay). Votre pack est activé automatiquement dès confirmation du paiement.",
+  "checkout.slickPayPendingTitle": "Paiement en cours de confirmation",
+  "checkout.slickPayPendingDesc":
+    "Votre paiement par carte (CIB / Edahabia) est encore en attente de confirmation auprès de SATIM. Cliquez sur « Vérifier à nouveau » dans quelques instants.",
+  "checkout.goToDashboard": "Accéder au tableau de bord",
   "checkout.onlineUnavailable":
     "Le paiement en ligne Edahabia / CIB (Chargily Pay) n'est pas encore activé. Nous vous recommandons le virement BaridiMob / CCP (vérifié rapidement par notre équipe).",
   "checkout.switchToTransfer": "Passer à BaridiMob / CCP",
@@ -7348,6 +7356,7 @@ const en: Record<I18nKey, string> = {
   "checkout.step2DelayNotice": "Your account will be activated after payment verification within 24 hours max.",
   "checkout.tabTransfer": "Bank transfer / BaridiMob & CCP",
   "checkout.tabOnline": "Edahabia / CIB (Chargily Pay)",
+  "checkout.tabSlickPay": "Card payment (CIB / Edahabia)",
   "checkout.tabCode": "Activation code",
   "checkout.baridimobTitle": "BaridiMob (RIP)",
   "checkout.ccpTitle": "CCP Account",
@@ -7362,6 +7371,13 @@ const en: Record<I18nKey, string> = {
     "Receipt upload is not available right now. You can still confirm your transfer without a receipt — our team will verify it manually.",
   "checkout.confirmTransfer": "Confirm my order",
   "checkout.payOnline": "Pay with Edahabia / CIB",
+  "checkout.paySlickPay": "Pay by card (CIB / Edahabia)",
+  "checkout.slickPayNote":
+    "Pay securely with your CIB or Edahabia card via SATIM (Slick-Pay). Your pack unlocks automatically as soon as payment is confirmed.",
+  "checkout.slickPayPendingTitle": "Payment confirmation pending",
+  "checkout.slickPayPendingDesc":
+    "Your card payment (CIB / Edahabia) is still awaiting confirmation from SATIM. Click \"Retry verification\" in a few moments.",
+  "checkout.goToDashboard": "Go to dashboard",
   "checkout.onlineUnavailable":
     "Online Edahabia / CIB (Chargily Pay) payment is not enabled yet. We recommend BaridiMob / CCP transfer (verified quickly by our team).",
   "checkout.switchToTransfer": "Switch to BaridiMob / CCP",

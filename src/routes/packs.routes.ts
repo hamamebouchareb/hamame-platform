@@ -47,12 +47,18 @@ import {
   isChargilyTerminalFailure,
   redeemActivationCodeGrantTx,
   rejectFailedChargilyPackOrder,
+  verifyAndFulfillSlickPayOrder,
 } from "../lib/pack-orders";
 import {
   createChargilyCheckout,
   getChargilyCheckout,
   isChargilyConfigured,
 } from "../lib/chargily";
+import {
+  createSlickPayInvoice,
+  getSlickPayMode,
+  isSlickPayConfigured,
+} from "../lib/slickpay";
 import {
   deleteReceipt,
   isReceiptStorageConfigured,
@@ -74,6 +80,10 @@ function getPackPaymentMethods() {
   const beneficiary = envValue("WALLET_BENEFICIARY_NAME");
   return {
     online: isChargilyConfigured(),
+    slickpay: {
+      isConfigured: isSlickPayConfigured(),
+      mode: getSlickPayMode(),
+    },
     baridimob: {
       enabled: true,
       rip: rip ?? null,
@@ -1769,6 +1779,20 @@ async function confirmPackOrder(req: Request, res: Response, next: NextFunction)
     if (!order || order.userId !== userId) {
       throw new ApiError(404, "ORDER_NOT_FOUND", "Commande introuvable.");
     }
+    if (order.paymentMethod === "slickpay") {
+      if (order.status !== "approved" && order.providerCheckoutId && isSlickPayConfigured()) {
+        const result = await verifyAndFulfillSlickPayOrder(prisma, order);
+        if (result.status === "amount_mismatch") {
+          throw new ApiError(
+            400,
+            "PAYMENT_AMOUNT_MISMATCH",
+            "Le montant payé ne correspond pas au montant de la commande."
+          );
+        }
+        return res.status(200).json({ order: result.order });
+      }
+      return res.status(200).json({ order });
+    }
     if (
       (order.status === "pending" ||
         (order.status === "rejected" && order.paymentMethod === "edahabia_cib")) &&
@@ -1871,7 +1895,7 @@ async function quotePack(req: Request, res: Response, next: NextFunction) {
 const createPackOrderBodySchema = z.object({
   duration: z.enum(["1m", "3m", "1y"]),
   facultySlug: z.string().trim().min(1).max(60).optional(),
-  paymentMethod: z.enum(["baridimob", "ccp", "edahabia_cib", "activation_code", "promo_100"]),
+  paymentMethod: z.enum(["baridimob", "ccp", "edahabia_cib", "slickpay", "activation_code", "promo_100"]),
   promoCode: z.string().trim().max(64).optional(),
   groupMemberEmails: z.array(z.string().trim().email().max(160)).max(25).optional(),
   receiptBase64: z.string().min(16).max(Math.ceil((RECEIPT_MAX_BYTES * 4) / 3) + 64).optional(),
@@ -2220,6 +2244,100 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
         console.error("[packs] chargily checkout error:", err instanceof Error ? err.message : err);
         await prisma.packOrder.update({ where: { id: order.id }, data: { status: "rejected", decisionNote: "Provider error" } });
         throw new ApiError(502, "PAYMENT_PROVIDER_ERROR", "Le prestataire de paiement est temporairement indisponible.");
+      }
+    }
+
+    // Slick-Pay API v2 (SATIM CIB / Edahabia card checkout)
+    if (body.paymentMethod === "slickpay") {
+      if (!isSlickPayConfigured()) {
+        throw new ApiError(
+          503,
+          "SLICKPAY_NOT_CONFIGURED",
+          "Le paiement par carte (CIB / Edahabia) n'est pas encore configuré sur cet environnement."
+        );
+      }
+      if (quote.finalPriceDzd <= 0) {
+        throw new ApiError(
+          400,
+          "ONLINE_PAYMENT_AMOUNT_TOO_LOW",
+          "Le montant de la commande doit être supérieur à 0 DA."
+        );
+      }
+      const orderRef = generateOrderRef();
+      const order = await prisma.packOrder.create({
+        data: {
+          orderRef,
+          userId,
+          packSlug: effectivePackKey,
+          facultyId: target.facultyId,
+          yearId: target.yearId,
+          duration: quote.duration,
+          paymentMethod: "slickpay",
+          originalPriceDzd: quote.originalPriceDzd,
+          discountDzd: quote.discountDzd,
+          finalPriceDzd: quote.finalPriceDzd,
+          discountReason: quote.discountReason,
+          promoCodeId: quote.promoCodeId,
+          referralUserId: quote.referralUserId,
+          groupMemberIds: groupMemberIds ?? Prisma.JsonNull,
+          groupMemberEmails: groupMemberEmails ?? Prisma.JsonNull,
+          status: "pending",
+        },
+      });
+
+      const buyer = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { fullName: true, email: true, phone: true, wilaya: true },
+      });
+      const nameParts = (buyer?.fullName ?? "").trim().split(/\s+/).filter(Boolean);
+      const firstname = nameParts[0] || "Etudiant";
+      const lastname = nameParts.slice(1).join(" ") || "Hamame";
+      const returnUrl = `${frontendUrl()}/qcm/packs/${encodeURIComponent(scope.packKey)}/acheter?orderId=${order.id}&provider=slickpay`;
+      const packLabel = `Hamame Pack ${target.facultyName ? `${target.facultyName} — ` : ""}${target.yearLabel || effectivePackKey} (${quote.duration})`;
+
+      try {
+        const invoice = await createSlickPayInvoice({
+          amount: quote.finalPriceDzd,
+          url: returnUrl,
+          orderId: order.id,
+          userId,
+          packName: packLabel,
+          firstname,
+          lastname,
+          phone: buyer?.phone ?? null,
+          email: buyer?.email ?? null,
+          address: buyer?.wilaya ? `${buyer.wilaya}, Algerie` : null,
+        });
+        await prisma.packOrder.update({
+          where: { id: order.id },
+          data: {
+            providerCheckoutId: invoice.invoiceId,
+            checkoutUrl: invoice.paymentUrl,
+          },
+        });
+        return res.status(201).json({
+          order: {
+            ...order,
+            providerCheckoutId: invoice.invoiceId,
+            checkoutUrl: invoice.paymentUrl,
+            facultyName: target.facultyName,
+            yearLabel: target.yearLabel,
+          },
+          invoiceId: invoice.invoiceId,
+          paymentUrl: invoice.paymentUrl,
+          checkoutUrl: invoice.paymentUrl,
+        });
+      } catch (err) {
+        console.error("[packs] slickpay checkout error:", err instanceof Error ? err.message : err);
+        await prisma.packOrder.update({
+          where: { id: order.id },
+          data: { status: "rejected", decisionNote: "Slick-Pay provider error" },
+        });
+        throw new ApiError(
+          502,
+          "PAYMENT_PROVIDER_ERROR",
+          "Le prestataire de paiement est temporairement indisponible."
+        );
       }
     }
 

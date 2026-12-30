@@ -42,7 +42,7 @@ interface MyOrdersResponse {
 }
 
 type CheckoutStep = 1 | 2 | 3;
-type PaymentTab = "transfer" | "online" | "code";
+type PaymentTab = "transfer" | "online" | "slickpay" | "code";
 type TransferChannel = "baridimob" | "ccp";
 
 const EXTERNAT_TITLE_KEYS: Record<number, I18nKey> = {
@@ -136,10 +136,12 @@ export default function PackCheckoutClient({
   packSlug,
   initialFacultySlug,
   returnOrderId,
+  returnProvider,
 }: {
   packSlug: string;
   initialFacultySlug: string | null;
   returnOrderId: string | null;
+  returnProvider?: string | null;
 }) {
   const { user, isHydrated, handleLogout } = useAuthedPage();
   const { lang, t } = useLanguage();
@@ -199,9 +201,11 @@ export default function PackCheckoutClient({
   // Step 3 confirmation state
   const [confirmedOrder, setConfirmedOrder] = useState<PackOrderSummary | null>(null);
 
-  // Chargily return (?orderId=...) verification state
+  // Chargily / Slick-Pay return (?orderId=...) verification state
   const [returnCheck, setReturnCheck] = useState<
-    { state: "idle" | "checking" | "failed" } | { state: "error"; message: string | null }
+    | { state: "idle" | "checking" | "failed" }
+    | { state: "pending"; order: PackOrderSummary }
+    | { state: "error"; message: string | null }
   >(returnOrderId ? { state: "checking" } : { state: "idle" });
   const [returnCheckAttempt, setReturnCheckAttempt] = useState(0);
 
@@ -209,8 +213,14 @@ export default function PackCheckoutClient({
   const settings = packRes.data?.pricingSettings ?? catalogRes.data?.pricingSettings;
   const paymentMethods = packRes.data?.paymentMethods;
   const showOnlineTab = !paymentMethods || paymentMethods.online;
+  const showSlickPayTab = Boolean(paymentMethods?.slickpay?.isConfigured);
   const activePaymentTab: PaymentTab =
-    paymentTab === "online" && paymentMethods && !paymentMethods.online ? "transfer" : paymentTab;
+    (paymentTab === "online" && paymentMethods && !paymentMethods.online) ||
+    (paymentTab === "slickpay" && !showSlickPayTab)
+      ? "transfer"
+      : paymentTab;
+  const visiblePaymentTabsCount =
+    2 + (showOnlineTab ? 1 : 0) + (showSlickPayTab ? 1 : 0);
   const baridimobRip = paymentMethods?.baridimob.isConfigured ? paymentMethods.baridimob.rip : null;
   const ccpAccount = paymentMethods?.ccp.isConfigured ? paymentMethods.ccp.account : null;
   const ccpKey = paymentMethods?.ccp.key ?? null;
@@ -249,19 +259,35 @@ export default function PackCheckoutClient({
   }, [needsFacultySelection, selectedFacultySlug, pack?.kind, pack?.facultySlug, user?.facultyId, faculties]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
-  // Handle return from Chargily hosted checkout (?orderId=...)
+  // Handle return from Chargily or Slick-Pay hosted checkout (?orderId=...)
   useEffect(() => {
     if (!canFetch || !returnOrderId) return;
     let cancelled = false;
-    apiFetch<{ order: PackOrderSummary }>(`/packs/orders/${encodeURIComponent(returnOrderId)}/confirm`, {
-      method: "POST",
-    })
+    const isSlickPayReturn = returnProvider === "slickpay";
+    const verifyPromise = isSlickPayReturn
+      ? apiFetch<{ status: string; order: PackOrderSummary }>(
+          `/payments/slickpay/verify/${encodeURIComponent(returnOrderId)}`
+        )
+      : apiFetch<{ order: PackOrderSummary }>(
+          `/packs/orders/${encodeURIComponent(returnOrderId)}/confirm`,
+          { method: "POST" }
+        );
+
+    verifyPromise
       .then((res) => {
         if (cancelled) return;
         if (res.order.status === "rejected") {
           setDuration(res.order.duration);
           setReturnCheck({ state: "failed" });
           return;
+        }
+        if (isSlickPayReturn && res.order.status === "pending") {
+          setReturnCheck({ state: "pending", order: res.order });
+          return;
+        }
+        if (res.order.status === "approved") {
+          invalidateApiResourceCache("/packs");
+          invalidateApiResourceCache("/subscriptions/me/entitlements");
         }
         trackPurchase({
           transactionId: res.order.orderRef,
@@ -287,7 +313,7 @@ export default function PackCheckoutClient({
     return () => {
       cancelled = true;
     };
-  }, [canFetch, returnOrderId, returnCheckAttempt]);
+  }, [canFetch, returnOrderId, returnProvider, returnCheckAttempt]);
 
   function retryReturnCheck() {
     setReturnCheck({ state: "checking" });
@@ -552,7 +578,7 @@ export default function PackCheckoutClient({
   }
 
   async function submitOrder(
-    method: "baridimob" | "ccp" | "edahabia_cib" | "activation_code" | "promo_100"
+    method: "baridimob" | "ccp" | "edahabia_cib" | "slickpay" | "activation_code" | "promo_100"
   ) {
     if (method === "promo_100" && needsFacultySelection && !effectiveFacultySlug) {
       setQuoteError(facultyHintText);
@@ -582,7 +608,11 @@ export default function PackCheckoutClient({
         payload.activationCode = activationCode.trim();
       }
 
-      const res = await apiFetch<{ order: PackOrderSummary; checkoutUrl?: string | null }>(
+      const res = await apiFetch<{
+        order: PackOrderSummary;
+        checkoutUrl?: string | null;
+        paymentUrl?: string | null;
+      }>(
         `/packs/${encodeURIComponent(effectivePackSlug)}/orders`,
         {
           method: "POST",
@@ -590,8 +620,9 @@ export default function PackCheckoutClient({
         }
       );
 
-      if (method === "edahabia_cib" && res.checkoutUrl) {
-        window.location.assign(res.checkoutUrl);
+      const redirectUrl = res.checkoutUrl ?? res.paymentUrl ?? null;
+      if ((method === "edahabia_cib" || method === "slickpay") && redirectUrl) {
+        window.location.assign(redirectUrl);
         return;
       }
 
@@ -828,13 +859,40 @@ export default function PackCheckoutClient({
           {t("checkout.onlineChecking")}
         </p>
       ) : null}
+      {returnCheck.state === "pending" ? (
+        <div role="status" className="mt-section-gap">
+          <Card className="border-warning/60 bg-warning/10" data-online-return-pending>
+            <h2 className="font-display text-h3 font-bold text-text-primary">
+              {t("checkout.slickPayPendingTitle")}
+            </h2>
+            <p className="mt-1 text-meta text-text-secondary">
+              {t("checkout.slickPayPendingDesc")}
+            </p>
+            <p className="mt-2 font-mono text-caption text-text-secondary">
+              {t("checkout.orderRefLabel")} : {returnCheck.order.orderRef}
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button type="button" size="sm" onClick={retryReturnCheck}>
+                {t("checkout.retryCheck")}
+              </Button>
+              <ButtonLink href="/dashboard" size="sm" variant="outline">
+                {t("checkout.goToDashboard")}
+              </ButtonLink>
+            </div>
+          </Card>
+        </div>
+      ) : null}
       {returnCheck.state === "failed" ? (
         <div role="alert" className="mt-section-gap">
           <Card className="border-danger/50 bg-danger/10" data-online-return-failed>
             <h2 className="font-display text-h3 font-bold text-text-primary">{t("checkout.onlineFailedTitle")}</h2>
             <p className="mt-1 text-meta text-text-secondary">{t("checkout.onlineFailedDesc")}</p>
             <div className="mt-4 flex flex-wrap gap-2">
-              {paymentMethods?.online ? (
+              {returnProvider === "slickpay" && showSlickPayTab ? (
+                <Button type="button" size="sm" onClick={() => retryAfterFailedOnline("slickpay")}>
+                  {t("checkout.retryOnline")}
+                </Button>
+              ) : paymentMethods?.online ? (
                 <Button type="button" size="sm" onClick={() => retryAfterFailedOnline("online")}>
                   {t("checkout.retryOnline")}
                 </Button>
@@ -1238,14 +1296,22 @@ export default function PackCheckoutClient({
             </p>
           </Card>
 
-          {/* Payment Method Tabs (auto-hides Online tab when Chargily is not configured) */}
+          {/* Payment Method Tabs (auto-hides Chargily / Slick-Pay when unconfigured) */}
           <div
             role="tablist"
-            className={cx("grid grid-cols-1 gap-2", showOnlineTab ? "sm:grid-cols-3" : "sm:grid-cols-2")}
+            className={cx(
+              "grid grid-cols-1 gap-2",
+              visiblePaymentTabsCount >= 4
+                ? "sm:grid-cols-4"
+                : visiblePaymentTabsCount === 3
+                  ? "sm:grid-cols-3"
+                  : "sm:grid-cols-2"
+            )}
           >
             {(
               [
                 { id: "transfer", label: t("checkout.tabTransfer") },
+                ...(showSlickPayTab ? [{ id: "slickpay", label: t("checkout.tabSlickPay") }] : []),
                 ...(showOnlineTab ? [{ id: "online", label: t("checkout.tabOnline") }] : []),
                 { id: "code", label: t("checkout.tabCode") },
               ] as Array<{ id: PaymentTab; label: string }>
@@ -1549,6 +1615,27 @@ export default function PackCheckoutClient({
             </div>
           ) : null}
 
+          {/* Tab 2b: Slick-Pay (SATIM CIB / Edahabia) */}
+          {activePaymentTab === "slickpay" && showSlickPayTab ? (
+            <Card className="flex flex-col gap-3" data-slickpay-panel>
+              <h3 className="font-display text-body font-semibold text-text-primary">
+                {t("checkout.tabSlickPay")}
+              </h3>
+              <p className="text-meta text-text-secondary">{t("checkout.slickPayNote")}</p>
+              <div>
+                <Button
+                  type="button"
+                  size="lg"
+                  data-pay-slickpay-btn
+                  disabled={submitBusy}
+                  onClick={() => void submitOrder("slickpay")}
+                >
+                  {submitBusy ? t("wal.paying") : t("checkout.paySlickPay")}
+                </Button>
+              </div>
+            </Card>
+          ) : null}
+
           {/* Tab 2: Edahabia / CIB (Chargily Pay) */}
           {activePaymentTab === "online" && showOnlineTab ? (
             <Card className="flex flex-col gap-3">
@@ -1728,7 +1815,12 @@ export default function PackCheckoutClient({
           ) : null}
 
           <div className="flex flex-wrap gap-3 pt-2">
-            <ButtonLink href={detailHref}>{t("checkout.goToPack")}</ButtonLink>
+            {confirmedOrder.status === "approved" ? (
+              <ButtonLink href="/dashboard">{t("checkout.goToDashboard")}</ButtonLink>
+            ) : null}
+            <ButtonLink href={detailHref} variant={confirmedOrder.status === "approved" ? "outline" : "primary"}>
+              {t("checkout.goToPack")}
+            </ButtonLink>
             {confirmedOrder.status !== "approved" ? (
               <ButtonLink href="/qcm" variant="outline">
                 {t("checkout.tryFreeAnnalesWhileWaiting")}

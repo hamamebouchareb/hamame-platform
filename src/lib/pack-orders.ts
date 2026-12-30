@@ -2,6 +2,11 @@ import { Prisma, PrismaClient } from "@prisma/client";
 import { ApiError } from "./errors";
 import type { ChargilyCheckoutStatus } from "./chargily";
 import {
+  extractSlickPayWebhookIds,
+  getSlickPayInvoice,
+  type SlickPayInvoiceStatus,
+} from "./slickpay";
+import {
   computeDurationEndDate,
   loadPricingSettings,
   resolvePackTarget,
@@ -290,6 +295,196 @@ export async function rejectFailedChargilyPackOrder(
   return flipped.count === 1;
 }
 
+export async function rejectFailedSlickPayPackOrder(
+  prisma: PrismaClient,
+  orderId: string,
+  status: string | null
+): Promise<boolean> {
+  const flipped = await prisma.packOrder.updateMany({
+    where: { id: orderId, status: "pending" },
+    data: {
+      status: "rejected",
+      rejectedAt: new Date(),
+      decisionNote: `Slick-Pay: ${status ?? "failed"}`,
+    },
+  });
+  return flipped.count === 1;
+}
+
+export const SLICKPAY_AMOUNT_TOLERANCE_DZD = 1;
+
+export interface SlickPayOrderVerificationResult {
+  status: "approved" | "pending" | "rejected" | "amount_mismatch";
+  order: {
+    id: string;
+    orderRef: string;
+    packSlug: string;
+    duration: string;
+    paymentMethod: string;
+    finalPriceDzd: number;
+    status: string;
+    providerCheckoutId: string | null;
+    [key: string]: unknown;
+  };
+  alreadyApproved: boolean;
+  paidAmount?: number | null;
+}
+
+export async function verifyAndFulfillSlickPayOrder<
+  TOrder extends {
+    id: string;
+    orderRef: string;
+    packSlug: string;
+    duration: string;
+    paymentMethod: string;
+    finalPriceDzd: number;
+    status: string;
+    providerCheckoutId: string | null;
+  }
+>(
+  prisma: PrismaClient,
+  order: TOrder,
+  deps: {
+    getInvoice?: (invoiceId: string) => Promise<SlickPayInvoiceStatus>;
+    approveOrder?: typeof approvePackOrder;
+    rejectOrder?: typeof rejectFailedSlickPayPackOrder;
+    decisionNote?: string;
+  } = {}
+): Promise<SlickPayOrderVerificationResult> {
+  if (order.status === "approved") {
+    return { status: "approved", order, alreadyApproved: true };
+  }
+  if (!order.providerCheckoutId) {
+    return { status: "pending", order, alreadyApproved: false };
+  }
+
+  const getInvoice = deps.getInvoice ?? getSlickPayInvoice;
+  const approveOrder = deps.approveOrder ?? approvePackOrder;
+  const rejectOrder = deps.rejectOrder ?? rejectFailedSlickPayPackOrder;
+
+  const invoice = await getInvoice(order.providerCheckoutId);
+
+  if (invoice.isPaid) {
+    const paidAmount = invoice.amount;
+    if (
+      paidAmount === null ||
+      !Number.isFinite(paidAmount) ||
+      Math.abs(paidAmount - order.finalPriceDzd) > SLICKPAY_AMOUNT_TOLERANCE_DZD
+    ) {
+      console.warn(
+        `[slickpay] amount mismatch blocked (order=${order.id}, expected=${order.finalPriceDzd}, got=${paidAmount})`
+      );
+      return {
+        status: "amount_mismatch",
+        order,
+        alreadyApproved: false,
+        paidAmount,
+      };
+    }
+
+    try {
+      const result = await approveOrder(prisma, {
+        orderId: order.id,
+        deciderId: null,
+        decisionNote: deps.decisionNote ?? "Paid via Slick-Pay (CIB / Edahabia)",
+        paymentCaptured: true,
+        idempotentIfApproved: true,
+      });
+      return {
+        status: "approved",
+        order: result.order as unknown as TOrder,
+        alreadyApproved: result.alreadyApproved,
+      };
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "ORDER_ALREADY_DECIDED") {
+        const latest = await prisma.packOrder.findUnique({ where: { id: order.id } });
+        if (latest?.status === "approved") {
+          return {
+            status: "approved",
+            order: latest as unknown as TOrder,
+            alreadyApproved: true,
+          };
+        }
+      }
+      throw err;
+    }
+  }
+
+  if (invoice.isFailed) {
+    if (order.status === "pending") {
+      await rejectOrder(prisma, order.id, invoice.status);
+    }
+    const latest = await prisma.packOrder.findUnique({ where: { id: order.id } });
+    return {
+      status: "rejected",
+      order: (latest ?? order) as unknown as TOrder,
+      alreadyApproved: false,
+    };
+  }
+
+  return { status: "pending", order, alreadyApproved: false };
+}
+
+export async function handleSlickPayWebhookPayload(
+  prisma: PrismaClient,
+  payload: unknown,
+  deps: {
+    getInvoice?: (invoiceId: string) => Promise<SlickPayInvoiceStatus>;
+    approveOrder?: typeof approvePackOrder;
+    rejectOrder?: typeof rejectFailedSlickPayPackOrder;
+  } = {}
+): Promise<{
+  received: true;
+  ignored?: boolean;
+  status?: "approved" | "pending" | "rejected" | "amount_mismatch";
+  alreadyApproved?: boolean;
+}> {
+  const { invoiceId, orderId } = extractSlickPayWebhookIds(payload);
+  if (!invoiceId && !orderId) {
+    return { received: true, ignored: true };
+  }
+
+  let order = invoiceId
+    ? await prisma.packOrder.findUnique({
+        where: { providerCheckoutId: invoiceId },
+      })
+    : null;
+
+  if (!order && orderId) {
+    order = await prisma.packOrder.findUnique({
+      where: { id: orderId },
+    });
+  }
+
+  if (!order || order.paymentMethod !== "slickpay") {
+    return { received: true, ignored: true };
+  }
+
+  // Prevent invoiceId spoofing if both are present and disagree.
+  if (invoiceId && order.providerCheckoutId && order.providerCheckoutId !== invoiceId) {
+    console.warn(
+      `[slickpay-webhook] invoiceId mismatch ignored (order=${order.id}, expected=${order.providerCheckoutId}, got=${invoiceId})`
+    );
+    return { received: true, ignored: true };
+  }
+
+  const effectiveOrder =
+    !order.providerCheckoutId && invoiceId
+      ? { ...order, providerCheckoutId: invoiceId }
+      : order;
+
+  const result = await verifyAndFulfillSlickPayOrder(prisma, effectiveOrder, {
+    ...deps,
+    decisionNote: "Paid via Slick-Pay webhook (CIB / Edahabia)",
+  });
+
+  return {
+    received: true,
+    status: result.status,
+    alreadyApproved: result.alreadyApproved,
+  };
+}
+
 export async function approvePackOrder(
   prisma: PrismaClient,
   opts: {
@@ -332,7 +527,8 @@ export async function approvePackOrder(
     };
   }
   const canRecoverRejectedOnline =
-    existing.paymentMethod === "edahabia_cib" && opts.paymentCaptured === true;
+    (existing.paymentMethod === "edahabia_cib" || existing.paymentMethod === "slickpay") &&
+    opts.paymentCaptured === true;
   if (existing.status !== "pending" && !(canRecoverRejectedOnline && existing.status === "rejected")) {
     throw new ApiError(409, "ORDER_ALREADY_DECIDED", "Cette commande a déjà été traitée.");
   }
@@ -422,7 +618,9 @@ export async function approvePackOrder(
           },
           data: { usedCount: { increment: 1 } },
         });
-        const paidOnline = opts.paymentCaptured === true && existing.paymentMethod === "edahabia_cib";
+        const paidOnline =
+          opts.paymentCaptured === true &&
+          (existing.paymentMethod === "edahabia_cib" || existing.paymentMethod === "slickpay");
         if (claimedPromo.count !== 1 && paidOnline) {
           console.warn(
             `[pack-orders] promo maxUses reached after Chargily payment was captured; approving anyway (order=${existing.id}, promoCode=${existing.promoCode?.code ?? existing.promoCodeId})`

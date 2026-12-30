@@ -130,6 +130,7 @@ export interface PricingSettings {
 
 export interface PackPaymentMethods {
   online: boolean;
+  slickpay?: { isConfigured: boolean; mode: "sandbox" | "live" };
   /** `rip` / `account` / `key` are null when the WALLET_* env vars are not configured. */
   baridimob: { enabled: boolean; rip: string | null; beneficiary: string; isConfigured: boolean };
   ccp: { enabled: boolean; account: string | null; key: string | null; beneficiary: string; isConfigured: boolean };
@@ -182,7 +183,7 @@ export interface PackOrderSummary {
   facultySlug: string | null;
   yearLabel: string | null;
   duration: PackDuration;
-  paymentMethod: "baridimob" | "ccp" | "edahabia_cib" | "activation_code";
+  paymentMethod: "baridimob" | "ccp" | "edahabia_cib" | "slickpay" | "activation_code";
   originalPriceDzd: number;
   discountDzd: number;
   finalPriceDzd: number;
