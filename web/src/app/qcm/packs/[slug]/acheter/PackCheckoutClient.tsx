@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useAuth } from "@/context/AuthContext";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useLanguage } from "@/context/LanguageContext";
 import { localeFor, type I18nKey, type UiLanguage } from "@/lib/i18n";
@@ -144,8 +145,20 @@ export default function PackCheckoutClient({
   returnProvider?: string | null;
 }) {
   const { user, isHydrated, handleLogout } = useAuthedPage();
+  const { refreshProfile } = useAuth();
   const { lang, t } = useLanguage();
   const canFetch = isHydrated && !!user;
+
+  const invalidatePostApprovalCaches = useCallback(() => {
+    invalidateApiResourceCache("/packs");
+    invalidateApiResourceCache("/packs/orders/me");
+    invalidateApiResourceCache("/packs/my-orders");
+    invalidateApiResourceCache("/subscriptions");
+    invalidateApiResourceCache("/progress");
+    invalidateApiResourceCache("/auth/me");
+    invalidateApiResourceCache("/users/me");
+    void refreshProfile();
+  }, [refreshProfile]);
 
   const [step, setStep] = useState<CheckoutStep>(1);
   const [selectedFacultySlug, setSelectedFacultySlug] = useState<string>(initialFacultySlug ?? "");
@@ -185,8 +198,8 @@ export default function PackCheckoutClient({
   const [quoteBusy, setQuoteBusy] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
 
-  // Step 2 payment state
-  const [paymentTab, setPaymentTab] = useState<PaymentTab>("transfer");
+  // Step 2 payment state (null = auto-select Slick-Pay when configured, else transfer)
+  const [paymentTab, setPaymentTab] = useState<PaymentTab | null>(null);
   const [transferChannel, setTransferChannel] = useState<TransferChannel>("baridimob");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [receiptName, setReceiptName] = useState<string | null>(null);
@@ -212,13 +225,16 @@ export default function PackCheckoutClient({
   const pack = packRes.data?.pack ?? null;
   const settings = packRes.data?.pricingSettings ?? catalogRes.data?.pricingSettings;
   const paymentMethods = packRes.data?.paymentMethods;
-  const showOnlineTab = !paymentMethods || paymentMethods.online;
   const showSlickPayTab = Boolean(paymentMethods?.slickpay?.isConfigured);
+  // Prevent duplicate CIB/Edahabia tabs and zero flicker while paymentMethods loads.
+  const showOnlineTab = Boolean(paymentMethods && paymentMethods.online && !showSlickPayTab);
+  const defaultPaymentTab: PaymentTab = showSlickPayTab ? "slickpay" : "transfer";
+  const resolvedTab: PaymentTab = paymentTab ?? defaultPaymentTab;
   const activePaymentTab: PaymentTab =
-    (paymentTab === "online" && paymentMethods && !paymentMethods.online) ||
-    (paymentTab === "slickpay" && !showSlickPayTab)
-      ? "transfer"
-      : paymentTab;
+    (resolvedTab === "online" && !showOnlineTab) ||
+    (resolvedTab === "slickpay" && !showSlickPayTab)
+      ? defaultPaymentTab
+      : resolvedTab;
   const visiblePaymentTabsCount =
     2 + (showOnlineTab ? 1 : 0) + (showSlickPayTab ? 1 : 0);
   const baridimobRip = paymentMethods?.baridimob.isConfigured ? paymentMethods.baridimob.rip : null;
@@ -259,22 +275,35 @@ export default function PackCheckoutClient({
   }, [needsFacultySelection, selectedFacultySlug, pack?.kind, pack?.facultySlug, user?.facultyId, faculties]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
+  // Scroll to top cleanly on every step transition or return verification state change.
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+  }, [step, returnCheck.state]);
+
   // Handle return from Chargily or Slick-Pay hosted checkout (?orderId=...)
+  // For Slick-Pay, auto-poll up to 4 retries (every 2s) if the first check returns "pending"
+  // so brief SATIM settlement delays resolve smoothly into Step 3 Success.
   useEffect(() => {
     if (!canFetch || !returnOrderId) return;
     let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
     const isSlickPayReturn = returnProvider === "slickpay";
-    const verifyPromise = isSlickPayReturn
-      ? apiFetch<{ status: string; order: PackOrderSummary }>(
-          `/payments/slickpay/verify/${encodeURIComponent(returnOrderId)}`
-        )
-      : apiFetch<{ order: PackOrderSummary }>(
-          `/packs/orders/${encodeURIComponent(returnOrderId)}/confirm`,
-          { method: "POST" }
-        );
+    const MAX_SLICKPAY_POLL_ATTEMPTS = 5; // initial call + 4 automatic retries
 
-    verifyPromise
-      .then((res) => {
+    async function runVerification(attempt: number) {
+      if (cancelled) return;
+      try {
+        const res = isSlickPayReturn
+          ? await apiFetch<{ status: string; order: PackOrderSummary }>(
+              `/payments/slickpay/verify/${encodeURIComponent(returnOrderId!)}`
+            )
+          : await apiFetch<{ order: PackOrderSummary }>(
+              `/packs/orders/${encodeURIComponent(returnOrderId!)}/confirm`,
+              { method: "POST" }
+            );
+
         if (cancelled) return;
         if (res.order.status === "rejected") {
           setDuration(res.order.duration);
@@ -282,12 +311,17 @@ export default function PackCheckoutClient({
           return;
         }
         if (isSlickPayReturn && res.order.status === "pending") {
+          if (attempt < MAX_SLICKPAY_POLL_ATTEMPTS) {
+            timerId = setTimeout(() => {
+              void runVerification(attempt + 1);
+            }, 2000);
+            return;
+          }
           setReturnCheck({ state: "pending", order: res.order });
           return;
         }
         if (res.order.status === "approved") {
-          invalidateApiResourceCache("/packs");
-          invalidateApiResourceCache("/subscriptions/me/entitlements");
+          invalidatePostApprovalCaches();
         }
         trackPurchase({
           transactionId: res.order.orderRef,
@@ -302,18 +336,22 @@ export default function PackCheckoutClient({
         setReturnCheck({ state: "idle" });
         setConfirmedOrder(res.order);
         setStep(3);
-      })
-      .catch((err: unknown) => {
+      } catch (err: unknown) {
         if (cancelled) return;
         setReturnCheck({
           state: "error",
           message: err instanceof ApiError ? err.message : null,
         });
-      });
+      }
+    }
+
+    void runVerification(1);
+
     return () => {
       cancelled = true;
+      if (timerId !== null) clearTimeout(timerId);
     };
-  }, [canFetch, returnOrderId, returnProvider, returnCheckAttempt]);
+  }, [canFetch, returnOrderId, returnProvider, returnCheckAttempt, invalidatePostApprovalCaches]);
 
   function retryReturnCheck() {
     setReturnCheck({ state: "checking" });
@@ -627,8 +665,7 @@ export default function PackCheckoutClient({
       }
 
       if (res.order.status === "approved") {
-        invalidateApiResourceCache("/packs");
-        invalidateApiResourceCache("/subscriptions/me/entitlements");
+        invalidatePostApprovalCaches();
       }
       trackPurchase({
         transactionId: res.order.orderRef,
@@ -731,6 +768,8 @@ export default function PackCheckoutClient({
     return (
       orders.find((o) => {
         if (o.status !== "pending") return false;
+        // Only show the pending-admin-validation warning for manual transfer orders.
+        if (o.paymentMethod !== "baridimob" && o.paymentMethod !== "ccp") return false;
         const slugMatches = o.packSlug === effectivePackSlug || o.packSlug === packSlug;
         if (!slugMatches) return false;
         if (effectiveFacultySlug && o.facultySlug && o.facultySlug !== effectiveFacultySlug) {
@@ -740,6 +779,57 @@ export default function PackCheckoutClient({
       }) ?? null
     );
   }, [myOrdersRes.data?.orders, effectivePackSlug, packSlug, effectiveFacultySlug]);
+
+  const isFocusedReturnView = Boolean(
+    returnOrderId && step !== 3 && returnCheck.state !== "idle"
+  );
+
+  function formatConfirmedPackTitle(order: PackOrderSummary): string {
+    if (order.packSlug.startsWith("residanat-")) {
+      return order.facultyName
+        ? t("packs.residanatFaculty", { faculty: order.facultyName })
+        : packTitle;
+    }
+    if (order.packSlug.startsWith("externat-y")) {
+      const yrNum = Number(order.packSlug.replace("externat-y", ""));
+      const base =
+        Number.isFinite(yrNum) && EXTERNAT_TITLE_KEYS[yrNum]
+          ? t(EXTERNAT_TITLE_KEYS[yrNum])
+          : order.yearLabel || packTitle;
+      return order.facultyName ? `${base} · ${order.facultyName}` : base;
+    }
+    if (order.facultyName && order.yearLabel) {
+      return `${order.yearLabel} · ${order.facultyName}`;
+    }
+    return order.facultyName ? `${packTitle} · ${order.facultyName}` : packTitle;
+  }
+
+  function formatConfirmedPaymentMethod(order: PackOrderSummary): string {
+    if (
+      order.finalPriceDzd === 0 ||
+      order.paymentMethod === "promo_100" ||
+      order.discountReason === "free"
+    ) {
+      return t("sub.paymentFreeOffer");
+    }
+    if (order.paymentMethod === "slickpay" || order.paymentMethod === "edahabia_cib") {
+      return t("checkout.methodCard");
+    }
+    if (order.paymentMethod === "baridimob") return "BaridiMob";
+    if (order.paymentMethod === "ccp") return "CCP";
+    if (order.paymentMethod === "activation_code") return t("sub.paymentActivationCode");
+    return order.paymentMethod;
+  }
+
+  const confirmedStudyHref = useMemo(() => {
+    if (!confirmedOrder) return directStudyHref;
+    const slug = confirmedOrder.packSlug || effectivePackSlug;
+    const fac = confirmedOrder.facultySlug ?? effectiveFacultySlug;
+    if (slug.startsWith("externat-") && fac) {
+      return `/qcm/packs/${encodeURIComponent(slug)}?faculty=${encodeURIComponent(fac)}`;
+    }
+    return `/qcm/packs/${encodeURIComponent(slug)}`;
+  }, [confirmedOrder, directStudyHref, effectivePackSlug, effectiveFacultySlug]);
 
   if (isGloballyFreePack && step !== 3) {
     return (
@@ -813,7 +903,7 @@ export default function PackCheckoutClient({
         </ol>
       </nav>
 
-      {matchingPendingOrder && step !== 3 ? (
+      {matchingPendingOrder && step !== 3 && returnCheck.state === "idle" ? (
         <div role="status" className="mt-section-gap">
           <Card
             data-checkout-pending-order-banner
@@ -853,16 +943,23 @@ export default function PackCheckoutClient({
       ) : null}
 
       {returnCheck.state === "checking" ? (
-        <p
-          role="status"
-          data-online-return-checking
-          className="mt-section-gap rounded-control border border-border bg-surface-1 px-4 py-3 text-meta text-text-secondary"
-        >
-          {t("checkout.onlineChecking")}
-        </p>
+        <div role="status" className="mx-auto mt-section-gap max-w-lg" data-online-return-checking>
+          <Card className="flex flex-col items-center gap-3 py-8 text-center">
+            <span
+              aria-hidden
+              className="inline-flex h-12 w-12 items-center justify-center rounded-full border-2 border-accent-primary/30 border-t-accent-primary animate-spin"
+            />
+            <h2 className="font-display text-h3 font-bold text-text-primary">
+              {t("checkout.onlineChecking")}
+            </h2>
+            <p className="text-meta text-text-secondary">
+              {t("checkout.onlineCheckingHint")}
+            </p>
+          </Card>
+        </div>
       ) : null}
       {returnCheck.state === "pending" ? (
-        <div role="status" className="mt-section-gap">
+        <div role="status" className="mx-auto mt-section-gap max-w-lg">
           <Card className="border-warning/60 bg-warning/10" data-online-return-pending>
             <h2 className="font-display text-h3 font-bold text-text-primary">
               {t("checkout.slickPayPendingTitle")}
@@ -877,15 +974,20 @@ export default function PackCheckoutClient({
               <Button type="button" size="sm" onClick={retryReturnCheck}>
                 {t("checkout.retryCheck")}
               </Button>
-              <ButtonLink href="/dashboard" size="sm" variant="outline">
-                {t("checkout.goToDashboard")}
-              </ButtonLink>
+              {showSlickPayTab ? (
+                <Button type="button" size="sm" variant="outline" onClick={() => retryAfterFailedOnline("slickpay")}>
+                  {t("checkout.retryOnline")}
+                </Button>
+              ) : null}
+              <Button type="button" size="sm" variant="outline" onClick={() => retryAfterFailedOnline("transfer")}>
+                {t("checkout.switchToTransfer")}
+              </Button>
             </div>
           </Card>
         </div>
       ) : null}
       {returnCheck.state === "failed" ? (
-        <div role="alert" className="mt-section-gap">
+        <div role="alert" className="mx-auto mt-section-gap max-w-lg">
           <Card className="border-danger/50 bg-danger/10" data-online-return-failed>
             <h2 className="font-display text-h3 font-bold text-text-primary">{t("checkout.onlineFailedTitle")}</h2>
             <p className="mt-1 text-meta text-text-secondary">{t("checkout.onlineFailedDesc")}</p>
@@ -894,7 +996,7 @@ export default function PackCheckoutClient({
                 <Button type="button" size="sm" onClick={() => retryAfterFailedOnline("slickpay")}>
                   {t("checkout.retryOnline")}
                 </Button>
-              ) : paymentMethods?.online ? (
+              ) : showOnlineTab ? (
                 <Button type="button" size="sm" onClick={() => retryAfterFailedOnline("online")}>
                   {t("checkout.retryOnline")}
                 </Button>
@@ -907,7 +1009,7 @@ export default function PackCheckoutClient({
         </div>
       ) : null}
       {returnCheck.state === "error" ? (
-        <div role="alert" className="mt-section-gap">
+        <div role="alert" className="mx-auto mt-section-gap max-w-lg">
           <Card className="border-danger/50 bg-danger/10" data-online-return-error>
             <h2 className="font-display text-h3 font-bold text-text-primary">{t("checkout.onlineCheckErrorTitle")}</h2>
             <p className="mt-1 text-meta text-text-secondary">{returnCheck.message ?? t("auth.genericError")}</p>
@@ -923,15 +1025,15 @@ export default function PackCheckoutClient({
         </div>
       ) : null}
 
-      {packRes.isLoading && !pack ? (
+      {!isFocusedReturnView && packRes.isLoading && !pack ? (
         <LoadingSkeleton className="mt-section-gap h-64 w-full rounded-card" />
       ) : null}
-      {packRes.error ? (
+      {!isFocusedReturnView && packRes.error ? (
         <ErrorState message={packRes.error} onRetry={packRes.refetch} className="mt-section-gap" />
       ) : null}
 
       {/* STEP 1: DÉTAILS */}
-      {pack && step === 1 ? (
+      {!isFocusedReturnView && pack && step === 1 ? (
         <div className="mt-section-gap flex flex-col gap-section-gap overflow-x-clip pb-24" data-checkout-step="1">
           {/* Pack Summary Card */}
           <Card className="flex flex-col gap-3">
@@ -1263,7 +1365,7 @@ export default function PackCheckoutClient({
       ) : null}
 
       {/* STEP 2: PAIEMENT */}
-      {pack && step === 2 && (isSelectedFacultyFree || (displayFinalDzd === 0 && !isPromo100Free)) ? (
+      {!isFocusedReturnView && pack && step === 2 && (isSelectedFacultyFree || (displayFinalDzd === 0 && !isPromo100Free)) ? (
         <Card className="mt-section-gap flex flex-col gap-4 border-success/45 bg-success/[0.08]" data-checkout-step="2">
           <span className="w-fit rounded-pill border border-success/40 bg-success/15 px-3 py-1 text-caption font-bold text-success">
             {t("freeMode.badge")}
@@ -1278,7 +1380,7 @@ export default function PackCheckoutClient({
             </ButtonLink>
           </div>
         </Card>
-      ) : pack && step === 2 ? (
+      ) : !isFocusedReturnView && pack && step === 2 ? (
         <div className="mt-section-gap flex flex-col gap-section-gap overflow-x-clip pb-24" data-checkout-step="2">
           <Card className="border-accent-primary/40 bg-accent-primary/5">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1290,15 +1392,17 @@ export default function PackCheckoutClient({
                   <p className="font-display text-h1 font-bold text-text-primary tabular-nums">
                     {fmtDzd(displayFinalDzd, lang)}
                   </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-copy-amount-btn
-                    onClick={() => void copyValue("amount", String(displayFinalDzd))}
-                  >
-                    {copiedKey === "amount" ? t("wal.copied") : t("checkout.copyAmount")}
-                  </Button>
+                  {activePaymentTab === "transfer" ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-copy-amount-btn
+                      onClick={() => void copyValue("amount", String(displayFinalDzd))}
+                    >
+                      {copiedKey === "amount" ? t("wal.copied") : t("checkout.copyAmount")}
+                    </Button>
+                  ) : null}
                 </div>
                 {quote?.appliedLabel ? (
                   <p className="text-meta font-medium text-success">{quote.appliedLabel}</p>
@@ -1308,12 +1412,22 @@ export default function PackCheckoutClient({
                 {t("checkout.backToStep1")}
               </Button>
             </div>
-            <p className="mt-3 rounded-control border border-border bg-surface-1 px-3 py-2 text-meta text-text-secondary">
-              {t("checkout.step2DelayNotice")}
-            </p>
+            {activePaymentTab === "transfer" ? (
+              <p className="mt-3 rounded-control border border-border bg-surface-1 px-3 py-2 text-meta text-text-secondary">
+                {t("checkout.step2DelayNotice")}
+              </p>
+            ) : activePaymentTab === "slickpay" || activePaymentTab === "online" ? (
+              <p
+                data-instant-activation-notice
+                className="mt-3 flex items-center gap-2 rounded-control border border-success/40 bg-success/10 px-3 py-2 text-meta font-medium text-success"
+              >
+                <Icon name="check" size={16} className="shrink-0" />
+                <span>{t("checkout.step2InstantNotice")}</span>
+              </p>
+            ) : null}
           </Card>
 
-          {/* Payment Method Tabs (auto-hides Chargily / Slick-Pay when unconfigured) */}
+          {/* Payment Method Tabs (Slick-Pay first when configured; hides duplicate Chargily tab) */}
           <div
             role="tablist"
             className={cx(
@@ -1327,8 +1441,8 @@ export default function PackCheckoutClient({
           >
             {(
               [
-                { id: "transfer", label: t("checkout.tabTransfer") },
                 ...(showSlickPayTab ? [{ id: "slickpay", label: t("checkout.tabSlickPay") }] : []),
+                { id: "transfer", label: t("checkout.tabTransfer") },
                 ...(showOnlineTab ? [{ id: "online", label: t("checkout.tabOnline") }] : []),
                 { id: "code", label: t("checkout.tabCode") },
               ] as Array<{ id: PaymentTab; label: string }>
@@ -1722,30 +1836,82 @@ export default function PackCheckoutClient({
 
       {/* STEP 3: CONFIRMATION */}
       {step === 3 && confirmedOrder ? (
-        <Card className="mt-section-gap flex flex-col gap-4 border-success/50" data-checkout-step="3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-h2 font-bold text-text-primary">
-              {confirmedOrder.status === "approved"
-                ? t("checkout.confirmApprovedTitle")
-                : t("checkout.confirmPendingTitle")}
-            </h2>
-            <span
-              data-order-status-badge
-              className={cx(
-                "rounded-pill px-3 py-1 text-caption font-semibold",
-                confirmedOrder.status === "approved"
-                  ? "bg-success/15 text-success"
-                  : "bg-accent-primary/15 text-accent-primary"
-              )}
-            >
-              {confirmedOrder.status === "approved"
-                ? t("checkout.confirmApprovedBadge")
-                : t("checkout.confirmPendingBadge")}
-            </span>
-          </div>
+        <Card className="mt-section-gap flex flex-col gap-5 border-success/50" data-checkout-step="3">
+          {confirmedOrder.status === "approved" ? (
+            <div className="flex flex-col items-center gap-3 text-center pt-2" data-checkout-success-header>
+              <span
+                aria-hidden
+                className="hamame-success-pop inline-flex h-16 w-16 items-center justify-center rounded-full border-2 border-success/40 bg-success/15 text-success"
+              >
+                <Icon name="check" size={32} />
+              </span>
+              <span
+                data-order-status-badge
+                className="rounded-pill bg-success/15 px-3 py-1 text-caption font-semibold text-success"
+              >
+                {t("checkout.confirmApprovedBadge")}
+              </span>
+              <h2 className="font-display text-h2 font-bold text-text-primary">
+                {t("checkout.successTitle")}
+              </h2>
+              <p className="max-w-lg text-body text-text-secondary">
+                {t("checkout.successSubtitle")}
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-h2 font-bold text-text-primary">
+                {t("checkout.confirmPendingTitle")}
+              </h2>
+              <span
+                data-order-status-badge
+                className="rounded-pill bg-accent-primary/15 px-3 py-1 text-caption font-semibold text-accent-primary"
+              >
+                {t("checkout.confirmPendingBadge")}
+              </span>
+            </div>
+          )}
 
           <dl className="grid grid-cols-1 gap-3 rounded-control border border-border bg-surface-2/60 p-4 text-meta sm:grid-cols-2">
             <div>
+              <dt className="text-caption text-text-tertiary">Pack</dt>
+              <dd className="font-semibold text-text-primary" data-confirmed-pack-title>
+                {formatConfirmedPackTitle(confirmedOrder)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-caption text-text-tertiary">Durée</dt>
+              <dd className="font-semibold text-text-primary">
+                {confirmedOrder.duration === "1y"
+                  ? t("checkout.dur1y")
+                  : confirmedOrder.duration === "3m"
+                    ? t("checkout.dur3m")
+                    : t("checkout.dur1m")}
+                {confirmedOrder.currentPeriodEnd ?? confirmedOrder.subscriptionEndDate ? (
+                  <span className="ml-1.5 text-caption font-normal text-text-secondary">
+                    ({t("checkout.accessUntilLabel", {
+                      date: fmtDate(
+                        (confirmedOrder.currentPeriodEnd ?? confirmedOrder.subscriptionEndDate)!,
+                        lang
+                      ),
+                    })})
+                  </span>
+                ) : null}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-caption text-text-tertiary">{t("checkout.paidAmountLabel")}</dt>
+              <dd className="font-bold text-text-primary tabular-nums">
+                {fmtDzd(confirmedOrder.finalPriceDzd, lang)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-caption text-text-tertiary">{t("checkout.paymentMethodLabel")}</dt>
+              <dd className="font-semibold text-text-primary" data-confirmed-payment-method>
+                {formatConfirmedPaymentMethod(confirmedOrder)}
+              </dd>
+            </div>
+            <div className="sm:col-span-2">
               <dt className="text-caption text-text-tertiary">{t("checkout.orderRefLabel")}</dt>
               <dd className="mt-0.5 flex flex-wrap items-center gap-2">
                 <span className="font-mono font-bold text-text-primary" data-order-ref>
@@ -1760,29 +1926,6 @@ export default function PackCheckoutClient({
                 >
                   {copiedKey === "orderRef" ? t("wal.copied") : t("wal.copy")}
                 </Button>
-              </dd>
-            </div>
-            <div>
-              <dt className="text-caption text-text-tertiary">Pack</dt>
-              <dd className="font-semibold text-text-primary">
-                {confirmedOrder.packSlug}
-                {confirmedOrder.facultyName ? ` · ${confirmedOrder.facultyName}` : ""}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-caption text-text-tertiary">Durée</dt>
-              <dd className="font-semibold text-text-primary">
-                {confirmedOrder.duration === "1y"
-                  ? t("checkout.dur1y")
-                  : confirmedOrder.duration === "3m"
-                    ? t("checkout.dur3m")
-                    : t("checkout.dur1m")}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-caption text-text-tertiary">Montant</dt>
-              <dd className="font-bold text-text-primary tabular-nums">
-                {fmtDzd(confirmedOrder.finalPriceDzd, lang)}
               </dd>
             </div>
           </dl>
@@ -1831,21 +1974,30 @@ export default function PackCheckoutClient({
             </ol>
           ) : null}
 
-          <div className="flex flex-wrap gap-3 pt-2">
+          <div className="flex flex-col gap-2.5 pt-2 sm:flex-row sm:flex-wrap sm:items-center">
             {confirmedOrder.status === "approved" ? (
-              <ButtonLink href="/dashboard">{t("checkout.goToDashboard")}</ButtonLink>
-            ) : null}
-            <ButtonLink href={detailHref} variant={confirmedOrder.status === "approved" ? "outline" : "primary"}>
-              {t("checkout.goToPack")}
-            </ButtonLink>
-            {confirmedOrder.status !== "approved" ? (
-              <ButtonLink href="/qcm" variant="outline">
-                {t("checkout.tryFreeAnnalesWhileWaiting")}
-              </ButtonLink>
-            ) : null}
-            <ButtonLink href="/subscription" variant="outline">
-              {t("checkout.goToSub")}
-            </ButtonLink>
+              <>
+                <ButtonLink href={confirmedStudyHref} size="lg" className="w-full sm:w-auto">
+                  {t("checkout.openPackStart")}
+                </ButtonLink>
+                <ButtonLink href="/offres?tab=mine" variant="outline" className="w-full sm:w-auto">
+                  {t("checkout.viewMyPacksAndSubs")}
+                </ButtonLink>
+                <ButtonLink href="/dashboard" variant="ghost" className="w-full sm:w-auto">
+                  {t("checkout.goToDashboardShort")}
+                </ButtonLink>
+              </>
+            ) : (
+              <>
+                <ButtonLink href={detailHref}>{t("checkout.goToPack")}</ButtonLink>
+                <ButtonLink href="/qcm" variant="outline">
+                  {t("checkout.tryFreeAnnalesWhileWaiting")}
+                </ButtonLink>
+                <ButtonLink href="/offres?tab=mine" variant="outline">
+                  {t("checkout.viewMyPacksAndSubs")}
+                </ButtonLink>
+              </>
+            )}
           </div>
         </Card>
       ) : null}

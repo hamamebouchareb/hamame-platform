@@ -9,6 +9,7 @@ import { createHmac } from "crypto";
 const SANDBOX_BASE = "https://devapi.slick-pay.com/api/v2";
 const LIVE_BASE = "https://prodapi.slick-pay.com/api/v2";
 const TIMEOUT_MS = 15000;
+export const SLICKPAY_MIN_AMOUNT_DZD = 100;
 
 export type SlickPayMode = "sandbox" | "live";
 
@@ -118,7 +119,8 @@ function parseFiniteAmount(value: unknown): number | null {
     return value;
   }
   if (typeof value === "string" && value.trim().length > 0) {
-    const parsed = Number(value.trim());
+    const cleaned = value.trim().replace(/\s+/g, "").replace(/,(?=\d{1,2}$)/, ".");
+    const parsed = Number(cleaned);
     return Number.isFinite(parsed) ? parsed : null;
   }
   return null;
@@ -128,7 +130,7 @@ function parseCompletedFlag(value: unknown): boolean {
   if (value === true || value === 1) return true;
   if (typeof value === "string") {
     const normalized = value.trim().toLowerCase();
-    return normalized === "1" || normalized === "true";
+    return normalized === "1" || normalized === "true" || normalized === "yes";
   }
   return false;
 }
@@ -258,7 +260,17 @@ export async function createSlickPayInvoice(
   return { invoiceId, paymentUrl };
 }
 
-const PAID_STATUSES = new Set(["paid", "completed", "succeeded", "success"]);
+const PAID_STATUSES = new Set([
+  "paid",
+  "payed",
+  "completed",
+  "succeeded",
+  "success",
+  "payé",
+  "payée",
+  "paye",
+  "payee",
+]);
 const FAILED_STATUSES = new Set(["failed", "canceled", "cancelled", "expired", "rejected"]);
 
 export async function getSlickPayInvoice(invoiceId: string): Promise<SlickPayInvoiceStatus> {
@@ -267,19 +279,43 @@ export async function getSlickPayInvoice(invoiceId: string): Promise<SlickPayInv
   });
 
   const data = isRecord(body.data) ? body.data : body;
+  const invoice = isRecord(data.invoice)
+    ? data.invoice
+    : isRecord(body.invoice)
+      ? body.invoice
+      : null;
+
   const rawStatus =
+    nonEmptyString(invoice?.status) ??
     nonEmptyString(data.status) ??
     nonEmptyString(body.status);
   const normalizedStatus = rawStatus ? rawStatus.toLowerCase() : null;
 
   const completed =
-    parseCompletedFlag(data.completed) || parseCompletedFlag(body.completed);
+    parseCompletedFlag(invoice?.completed) ||
+    parseCompletedFlag(invoice?.payed) ||
+    parseCompletedFlag(invoice?.is_paid) ||
+    parseCompletedFlag(invoice?.isPaid) ||
+    parseCompletedFlag(invoice?.paid) ||
+    parseCompletedFlag(data.completed) ||
+    parseCompletedFlag(data.payed) ||
+    parseCompletedFlag(data.is_paid) ||
+    parseCompletedFlag(data.isPaid) ||
+    parseCompletedFlag(data.paid) ||
+    parseCompletedFlag(body.completed) ||
+    parseCompletedFlag(body.payed) ||
+    parseCompletedFlag(body.is_paid) ||
+    parseCompletedFlag(body.isPaid) ||
+    parseCompletedFlag(body.paid);
+
   const isPaid =
     completed || (normalizedStatus !== null && PAID_STATUSES.has(normalizedStatus));
   const isFailed =
     !isPaid && normalizedStatus !== null && FAILED_STATUSES.has(normalizedStatus);
 
   const amount =
+    parseFiniteAmount(invoice?.amount) ??
+    parseFiniteAmount(invoice?.total) ??
     parseFiniteAmount(data.amount) ??
     parseFiniteAmount(data.total) ??
     parseFiniteAmount(body.amount) ??
@@ -287,6 +323,8 @@ export async function getSlickPayInvoice(invoiceId: string): Promise<SlickPayInv
 
   return {
     invoiceId:
+      nonEmptyString(invoice?.id) ??
+      nonEmptyString(invoice?.invoice_id) ??
       nonEmptyString(data.id) ??
       nonEmptyString(data.invoice_id) ??
       nonEmptyString(body.id) ??

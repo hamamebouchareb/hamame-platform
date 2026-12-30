@@ -2,6 +2,7 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import type { PrismaClient } from "@prisma/client";
 import {
+  SLICKPAY_MIN_AMOUNT_DZD,
   SlickPayError,
   computeSlickPayWebhookSignature,
   createSlickPayInvoice,
@@ -11,7 +12,7 @@ import {
   getSlickPayMode,
   isSlickPayConfigured,
 } from "./slickpay";
-import { handleSlickPayWebhookPayload } from "./pack-orders";
+import { enrichPackOrderForResponse, handleSlickPayWebhookPayload } from "./pack-orders";
 
 const ENV_KEYS = [
   "SLICKPAY_PUBLIC_KEY",
@@ -238,6 +239,74 @@ describe("getSlickPayInvoice", () => {
     const failed = await getSlickPayInvoice("inv-3");
     assert.equal(failed.isPaid, false);
     assert.equal(failed.isFailed, true);
+
+    // French "payée" status + nested invoice object + space/comma formatted amount
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          success: 1,
+          data: { invoice: { id: "inv-4", status: "Payée", amount: "1 200,00" } },
+        }),
+        { status: 200 }
+      )) as typeof fetch;
+    const frenchPaid = await getSlickPayInvoice("inv-4");
+    assert.equal(frenchPaid.isPaid, true);
+    assert.equal(frenchPaid.amount, 1200);
+
+    // payed / is_paid flags
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ success: 1, data: { id: "inv-5", payed: 1, total: "500" } }),
+        { status: 200 }
+      )) as typeof fetch;
+    const payedFlag = await getSlickPayInvoice("inv-5");
+    assert.equal(payedFlag.isPaid, true);
+    assert.equal(payedFlag.amount, 500);
+  });
+});
+
+describe("SLICKPAY_MIN_AMOUNT_DZD and order response enrichment", () => {
+  it("enforces SLICKPAY_MIN_AMOUNT_DZD = 100", () => {
+    assert.equal(SLICKPAY_MIN_AMOUNT_DZD, 100);
+  });
+
+  it("enrichPackOrderForResponse attaches facultyName, facultySlug, yearLabel, and subscription end date when approved", async () => {
+    const endDate = new Date("2027-03-30T00:00:00.000Z");
+    const fakePrisma = {
+      packOrder: {
+        findUnique: async () => ({
+          id: "ord-enrich-1",
+          userId: "u-1",
+          orderRef: "HM-ENRICH-1",
+          packSlug: "residanat-fac-alger",
+          facultyId: "fac-1",
+          yearId: "yr-1",
+          duration: "3m",
+          paymentMethod: "slickpay",
+          finalPriceDzd: 1700,
+          status: "approved",
+          faculty: { name: "Faculté de Médecine d'Alger", slug: "fac-alger" },
+          year: { label: "Résidanat" },
+        }),
+      },
+      subscription: {
+        findFirst: async () => ({ currentPeriodEnd: endDate }),
+      },
+    } as unknown as PrismaClient;
+
+    const enriched = await enrichPackOrderForResponse(fakePrisma, {
+      id: "ord-enrich-1",
+      userId: "u-1",
+      facultyId: "fac-1",
+      yearId: "yr-1",
+      status: "approved",
+    });
+
+    assert.equal(enriched.facultyName, "Faculté de Médecine d'Alger");
+    assert.equal(enriched.facultySlug, "fac-alger");
+    assert.equal(enriched.yearLabel, "Résidanat");
+    assert.equal(enriched.currentPeriodEnd, endDate);
+    assert.equal(enriched.subscriptionEndDate, endDate);
   });
 });
 

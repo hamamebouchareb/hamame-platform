@@ -1891,7 +1891,22 @@ export default function AdminPacksPage() {
                           {order.yearLabel ? ` (${order.yearLabel})` : ""}
                         </span>
                         <span>Durée : {order.duration}</span>
-                        <span>Méthode : {order.paymentMethod}</span>
+                        <span>
+                          Méthode :{" "}
+                          {order.paymentMethod === "slickpay"
+                            ? "Carte CIB / Edahabia (Slick-Pay)"
+                            : order.paymentMethod === "edahabia_cib"
+                              ? "Edahabia / CIB (Chargily)"
+                              : order.paymentMethod === "baridimob"
+                                ? "BaridiMob"
+                                : order.paymentMethod === "ccp"
+                                  ? "CCP"
+                                  : order.paymentMethod === "activation_code"
+                                    ? "Code d'activation"
+                                    : order.paymentMethod === "promo_100"
+                                      ? "Offre gratuite (0 DA)"
+                                      : order.paymentMethod}
+                        </span>
                         {order.discountDzd > 0 ? (
                           <span className="text-success">
                             Remise : -{order.discountDzd} DA ({order.discountReason}

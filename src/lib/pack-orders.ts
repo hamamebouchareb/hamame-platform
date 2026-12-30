@@ -313,6 +313,58 @@ export async function rejectFailedSlickPayPackOrder(
 
 export const SLICKPAY_AMOUNT_TOLERANCE_DZD = 1;
 
+/**
+ * Enriches a PackOrder with human-readable faculty/year labels and (when approved)
+ * the student's active subscription end date so Step 3 never renders raw slugs.
+ */
+export async function enrichPackOrderForResponse<
+  TOrder extends {
+    id: string;
+    userId?: string;
+    facultyId?: string | null;
+    yearId?: string | null;
+    status: string;
+    [key: string]: unknown;
+  }
+>(prisma: PrismaClient, order: TOrder) {
+  const withRelations = await prisma.packOrder.findUnique({
+    where: { id: order.id },
+    include: {
+      faculty: { select: { name: true, slug: true } },
+      year: { select: { label: true } },
+    },
+  });
+
+  const base = withRelations ?? order;
+  const facultyName = withRelations?.faculty?.name ?? null;
+  const facultySlug = withRelations?.faculty?.slug ?? null;
+  const yearLabel = withRelations?.year?.label ?? null;
+
+  let currentPeriodEnd: Date | null = null;
+  if (base.status === "approved" && base.userId) {
+    const sub = await prisma.subscription.findFirst({
+      where: {
+        userId: String(base.userId),
+        status: "active",
+        ...(base.facultyId ? { facultyId: String(base.facultyId) } : {}),
+        ...(base.yearId ? { yearId: String(base.yearId) } : {}),
+      },
+      orderBy: { currentPeriodEnd: "desc" },
+      select: { currentPeriodEnd: true },
+    });
+    currentPeriodEnd = sub?.currentPeriodEnd ?? null;
+  }
+
+  return {
+    ...base,
+    facultyName,
+    facultySlug,
+    yearLabel,
+    currentPeriodEnd,
+    subscriptionEndDate: currentPeriodEnd,
+  };
+}
+
 export interface SlickPayOrderVerificationResult {
   status: "approved" | "pending" | "rejected" | "amount_mismatch";
   order: {

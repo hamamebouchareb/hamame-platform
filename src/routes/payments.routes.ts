@@ -10,6 +10,7 @@ import { prisma } from "../lib/prisma";
 import { isChargilyConfigured } from "../lib/chargily";
 import { getSlickPayMode, isSlickPayConfigured } from "../lib/slickpay";
 import {
+  enrichPackOrderForResponse,
   handleSlickPayWebhookPayload,
   verifyAndFulfillSlickPayOrder,
 } from "../lib/pack-orders";
@@ -86,7 +87,8 @@ async function verifySlickPayOrder(req: Request, res: Response, next: NextFuncti
       throw new ApiError(400, "INVALID_PAYMENT_METHOD", "Cette commande n'utilise pas Slick-Pay.");
     }
     if (order.status === "approved") {
-      return res.status(200).json({ status: "approved", order });
+      const enriched = await enrichPackOrderForResponse(prisma, order);
+      return res.status(200).json({ status: "approved", order: enriched });
     }
     if (!isSlickPayConfigured()) {
       throw new ApiError(
@@ -104,7 +106,8 @@ async function verifySlickPayOrder(req: Request, res: Response, next: NextFuncti
         "Le montant payé ne correspond pas au montant de la commande."
       );
     }
-    res.status(200).json({ status: result.status, order: result.order });
+    const enriched = await enrichPackOrderForResponse(prisma, result.order);
+    res.status(200).json({ status: result.status, order: enriched });
   } catch (err) {
     next(err);
   }

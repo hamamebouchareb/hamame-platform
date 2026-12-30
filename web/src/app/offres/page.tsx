@@ -253,7 +253,10 @@ function OffersPageContent() {
 
   const pastOrders = useMemo(() => ordersRes.data?.orders ?? [], [ordersRes.data]);
   const pendingOrders = useMemo(
-    () => pastOrders.filter((o) => o.status === "pending"),
+    () =>
+      pastOrders.filter(
+        (o) => o.status === "pending" && (o.paymentMethod === "baridimob" || o.paymentMethod === "ccp")
+      ),
     [pastOrders]
   );
   const pendingOrdersCount = pendingOrders.length;
@@ -987,7 +990,7 @@ function OffersPageContent() {
                           : order.paymentMethod === "ccp"
                             ? "CCP"
                             : order.paymentMethod === "slickpay"
-                              ? t("sub.paymentCard")
+                              ? t("checkout.methodSlickPay")
                               : order.paymentMethod === "edahabia_cib"
                                 ? "Edahabia / CIB (Chargily)"
                                 : order.paymentMethod === "activation_code"

@@ -196,6 +196,7 @@ export interface PackOrderSummary {
   approvedAt?: string | null;
   rejectedAt?: string | null;
   currentPeriodEnd?: string | null;
+  subscriptionEndDate?: string | null;
   appliedLabel?: string | null;
 }
 

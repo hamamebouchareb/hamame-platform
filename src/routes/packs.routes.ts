@@ -43,6 +43,7 @@ import {
 } from "../lib/pack-pricing";
 import {
   approvePackOrder,
+  enrichPackOrderForResponse,
   grantStrictPackSubscriptionTx,
   isChargilyTerminalFailure,
   redeemActivationCodeGrantTx,
@@ -58,6 +59,7 @@ import {
   createSlickPayInvoice,
   getSlickPayMode,
   isSlickPayConfigured,
+  SLICKPAY_MIN_AMOUNT_DZD,
 } from "../lib/slickpay";
 import {
   deleteReceipt,
@@ -1723,7 +1725,15 @@ async function listMyPackOrders(req: Request, res: Response, next: NextFunction)
     const pricingSettings = await loadPricingSettings(prisma);
 
     const rows = await prisma.packOrder.findMany({
-      where: { userId },
+      where: {
+        userId,
+        // Keep manual transfers and completed/rejected orders visible, while excluding
+        // abandoned unpaid online checkout attempts that were never completed.
+        NOT: {
+          status: "pending",
+          paymentMethod: { in: ["slickpay", "edahabia_cib"] },
+        },
+      },
       orderBy: { createdAt: "desc" },
       take: 30,
       include: {
@@ -1789,9 +1799,11 @@ async function confirmPackOrder(req: Request, res: Response, next: NextFunction)
             "Le montant payé ne correspond pas au montant de la commande."
           );
         }
-        return res.status(200).json({ order: result.order });
+        const enriched = await enrichPackOrderForResponse(prisma, result.order);
+        return res.status(200).json({ order: enriched });
       }
-      return res.status(200).json({ order });
+      const enriched = await enrichPackOrderForResponse(prisma, order);
+      return res.status(200).json({ order: enriched });
     }
     if (
       (order.status === "pending" ||
@@ -1819,11 +1831,13 @@ async function confirmPackOrder(req: Request, res: Response, next: NextFunction)
             paymentCaptured: true,
             idempotentIfApproved: true,
           });
-          return res.status(200).json({ order: result.order });
+          const enriched = await enrichPackOrderForResponse(prisma, result.order);
+          return res.status(200).json({ order: enriched });
         } catch (err) {
           if (err instanceof ApiError && err.code === "ORDER_ALREADY_DECIDED") {
             const latest = await prisma.packOrder.findUnique({ where: { id: order.id } });
-            return res.status(200).json({ order: latest ?? order });
+            const enriched = await enrichPackOrderForResponse(prisma, latest ?? order);
+            return res.status(200).json({ order: enriched });
           }
           throw err;
         }
@@ -1832,10 +1846,12 @@ async function confirmPackOrder(req: Request, res: Response, next: NextFunction)
         // Re-read even when the webhook won the race and already rejected it.
         await rejectFailedChargilyPackOrder(prisma, order.id, checkout.status);
         const rejected = await prisma.packOrder.findUnique({ where: { id: order.id } });
-        return res.status(200).json({ order: rejected ?? order });
+        const enriched = await enrichPackOrderForResponse(prisma, rejected ?? order);
+        return res.status(200).json({ order: enriched });
       }
     }
-    res.status(200).json({ order });
+    const enriched = await enrichPackOrderForResponse(prisma, order);
+    res.status(200).json({ order: enriched });
   } catch (err) {
     next(err);
   }
@@ -2256,11 +2272,11 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
           "Le paiement par carte (CIB / Edahabia) n'est pas encore configuré sur cet environnement."
         );
       }
-      if (quote.finalPriceDzd <= 0) {
+      if (quote.finalPriceDzd < SLICKPAY_MIN_AMOUNT_DZD) {
         throw new ApiError(
           400,
           "ONLINE_PAYMENT_AMOUNT_TOO_LOW",
-          "Le montant de la commande doit être supérieur à 0 DA."
+          `Le montant minimum pour le paiement par carte CIB / Edahabia est de ${SLICKPAY_MIN_AMOUNT_DZD} DA.`
         );
       }
       const orderRef = generateOrderRef();
@@ -2639,6 +2655,7 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
 }
 
 router.get("/orders/me", requireAuth, listMyPackOrders);
+router.get("/my-orders", requireAuth, listMyPackOrders);
 router.post("/orders/:orderId/confirm", requireAuth, validateParams(uuidParam("orderId")), confirmPackOrder);
 router.post("/:packKey/quote", requireAuth, validateBody(packQuoteBodySchema), quotePack);
 router.post("/:packKey/orders", requireAuth, requireVerifiedEmail, limitWalletActions, validateBody(createPackOrderBodySchema), createPackOrder);
