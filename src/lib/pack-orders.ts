@@ -6,6 +6,7 @@ import {
   getSlickPayInvoice,
   type SlickPayInvoiceStatus,
 } from "./slickpay";
+import { sendPackOrderReceiptEmail } from "./email";
 import {
   computeDurationEndDate,
   loadPricingSettings,
@@ -537,6 +538,22 @@ export async function handleSlickPayWebhookPayload(
   };
 }
 
+export function formatPaymentMethodFrench(
+  method: string,
+  finalPriceDzd?: number,
+  discountReason?: string | null
+): string {
+  if (finalPriceDzd === 0 || method === "promo_100" || discountReason === "free") {
+    return "Offre gratuite (0 DA)";
+  }
+  if (method === "slickpay") return "Carte CIB / Edahabia (Slick-Pay)";
+  if (method === "edahabia_cib") return "Edahabia / CIB (Chargily)";
+  if (method === "baridimob") return "BaridiMob";
+  if (method === "ccp") return "CCP";
+  if (method === "activation_code") return "Code d'activation";
+  return method;
+}
+
 export async function approvePackOrder(
   prisma: PrismaClient,
   opts: {
@@ -555,9 +572,13 @@ export async function approvePackOrder(
      */
     idempotentIfApproved?: boolean;
   },
-  deps: { notify?: typeof createNotificationBestEffort } = {}
+  deps: {
+    notify?: typeof createNotificationBestEffort;
+    sendReceiptEmail?: typeof sendPackOrderReceiptEmail;
+  } = {}
 ) {
   const notify = deps.notify ?? createNotificationBestEffort;
+  const sendReceiptEmail = deps.sendReceiptEmail ?? sendPackOrderReceiptEmail;
   const existing = await prisma.packOrder.findUnique({
     where: { id: opts.orderId },
     include: {
@@ -798,6 +819,45 @@ export async function approvePackOrder(
         aiCredits: settings.referralRewardAiCredits,
       }),
     });
+  }
+
+  // Best-effort confirmation receipt email (outside transaction — never fails approval)
+  try {
+    if (typeof prisma.user?.findUnique === "function") {
+      const buyer = await prisma.user.findUnique({
+        where: { id: existing.userId },
+        select: { email: true, fullName: true },
+      });
+      if (buyer?.email) {
+        const buyerGrant =
+          txResult.grantedSubscriptions.find((g) => g.userId === existing.userId) ??
+          txResult.grantedSubscriptions[0] ??
+          null;
+        const packLabel = facultyName
+          ? `${facultyName} — ${yearLabel || existing.packSlug}`
+          : yearLabel || existing.packSlug;
+        await sendReceiptEmail({
+          to: buyer.email,
+          fullName: buyer.fullName ?? null,
+          orderRef: existing.orderRef,
+          packLabel,
+          duration: existing.duration,
+          expiresAt: buyerGrant?.currentPeriodEnd ?? null,
+          amountDzd: existing.finalPriceDzd,
+          paymentMethodLabel: formatPaymentMethodFrench(
+            existing.paymentMethod,
+            existing.finalPriceDzd,
+            existing.discountReason
+          ),
+          providerCheckoutId: existing.providerCheckoutId ?? null,
+        });
+      }
+    }
+  } catch (err) {
+    console.warn(
+      `[pack-orders] best-effort receipt email failed (order=${existing.id}):`,
+      err instanceof Error ? err.message : err
+    );
   }
 
   const updated = await prisma.packOrder.findUnique({ where: { id: existing.id } });

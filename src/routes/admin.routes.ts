@@ -326,8 +326,33 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
             currentPeriodEnd: { gt: now },
           },
           orderBy: { currentPeriodEnd: "desc" },
+          take: 5,
+          select: {
+            currentPeriodEnd: true,
+            plan: { select: { name: true } },
+            faculty: { select: { name: true, slug: true } },
+            year: { select: { label: true } },
+          },
+        },
+        packOrders: {
+          where: {
+            NOT: {
+              status: "pending",
+              paymentMethod: { in: ["slickpay", "edahabia_cib"] },
+            },
+          },
+          orderBy: { createdAt: "desc" },
           take: 1,
-          select: { plan: { select: { name: true } } },
+          select: {
+            orderRef: true,
+            packSlug: true,
+            paymentMethod: true,
+            finalPriceDzd: true,
+            status: true,
+            approvedAt: true,
+            providerCheckoutId: true,
+            faculty: { select: { name: true } },
+          },
         },
         userPacks: {
           where: {
@@ -390,6 +415,7 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
       const openedQuestions24h = openedQuestions24hByUser.get(row.id) ?? 0;
       const answeredQuestions24h = answeredQuestions24hByUser.get(row.id) ?? 0;
       const activePlanName = row.subscriptions[0]?.plan.name ?? row.userPacks[0]?.pack.title ?? null;
+      const latestOrder = row.packOrders[0] ?? null;
       return {
         id: row.id,
         name: row.fullName,
@@ -403,6 +429,25 @@ async function listUsersForAdmin(req: Request, res: Response, next: NextFunction
         role,
         roles,
         plan: activePlanName,
+        activeSubscriptions: row.subscriptions.map((s) => ({
+          planName: s.plan.name,
+          facultyName: s.faculty?.name ?? null,
+          facultySlug: s.faculty?.slug ?? null,
+          yearLabel: s.year?.label ?? null,
+          currentPeriodEnd: s.currentPeriodEnd,
+        })),
+        latestPackOrder: latestOrder
+          ? {
+              orderRef: latestOrder.orderRef,
+              packSlug: latestOrder.packSlug,
+              facultyName: latestOrder.faculty?.name ?? null,
+              paymentMethod: latestOrder.paymentMethod,
+              finalPriceDzd: latestOrder.finalPriceDzd,
+              status: latestOrder.status,
+              approvedAt: latestOrder.approvedAt,
+              providerCheckoutId: latestOrder.providerCheckoutId ?? null,
+            }
+          : null,
         points: row.pointsAccount?.balance ?? 0,
         facultyName: row.faculty?.name ?? null,
         yearLabel: row.year?.label ?? null,
@@ -2791,22 +2836,88 @@ router.delete("/promos/:id", requireAdmin, validateParams(uuidParam("id")), dele
 
 const listAdminOrdersQuerySchema = z.object({
   status: z.enum(["pending", "approved", "rejected"]).optional(),
+  method: z
+    .enum(["all", "slickpay", "baridimob", "ccp", "edahabia_cib", "activation_code", "promo_100"])
+    .optional(),
+  q: z.string().trim().max(120).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(25),
 });
 
+const ABANDONED_ONLINE_ORDER_MINUTES = 30;
+
+export function buildAdminOrdersWhere(
+  params: {
+    status?: "pending" | "approved" | "rejected";
+    method?: "all" | "slickpay" | "baridimob" | "ccp" | "edahabia_cib" | "activation_code" | "promo_100";
+    q?: string;
+  },
+  now: Date = new Date()
+): Prisma.PackOrderWhereInput {
+  const clauses: Prisma.PackOrderWhereInput[] = [];
+  const searchTerm = params.q?.trim() ?? "";
+
+  if (params.status) {
+    clauses.push({ status: params.status });
+  }
+
+  if (params.method && params.method !== "all") {
+    clauses.push({ paymentMethod: params.method });
+  }
+
+  // Exclude abandoned unpaid online checkout attempts (>30 min old) from the default
+  // pending queue when not explicitly searching, so manual BaridiMob/CCP receipts
+  // waiting for admin approval never get buried.
+  if (
+    params.status === "pending" &&
+    searchTerm.length === 0 &&
+    (!params.method || params.method === "all")
+  ) {
+    const cutoff = new Date(now.getTime() - ABANDONED_ONLINE_ORDER_MINUTES * 60 * 1000);
+    clauses.push({
+      NOT: {
+        status: "pending",
+        paymentMethod: { in: ["slickpay", "edahabia_cib"] },
+        createdAt: { lt: cutoff },
+      },
+    });
+  }
+
+  if (searchTerm.length > 0) {
+    clauses.push({
+      OR: [
+        { orderRef: { contains: searchTerm, mode: "insensitive" } },
+        { providerCheckoutId: { contains: searchTerm, mode: "insensitive" } },
+        { packSlug: { contains: searchTerm, mode: "insensitive" } },
+        { user: { fullName: { contains: searchTerm, mode: "insensitive" } } },
+        { user: { email: { contains: searchTerm, mode: "insensitive" } } },
+      ],
+    });
+  }
+
+  if (clauses.length === 0) return {};
+  if (clauses.length === 1) return clauses[0];
+  return { AND: clauses };
+}
+
 async function listAdminOrders(req: Request, res: Response, next: NextFunction) {
   try {
-    const { status, page, limit } = req.query as unknown as z.infer<typeof listAdminOrdersQuerySchema>;
-    const where = status ? { status } : {};
+    const { status, method, q, page, limit } = req.query as unknown as z.infer<
+      typeof listAdminOrdersQuerySchema
+    >;
+    const where = buildAdminOrdersWhere({ status, method, q });
     const total = await prisma.packOrder.count({ where });
+    const approvedSumAgg = await prisma.packOrder.aggregate({
+      where: { AND: [where, { status: "approved" }] },
+      _sum: { finalPriceDzd: true },
+    });
     const rows = await prisma.packOrder.findMany({
       where,
       orderBy: { createdAt: "desc" },
       skip: (page - 1) * limit,
       take: limit,
       include: {
-        user: { select: { id: true, email: true, fullName: true } },
+        user: { select: { id: true, email: true, fullName: true, phone: true } },
         faculty: { select: { id: true, name: true, slug: true } },
         year: { select: { id: true, label: true } },
         promoCode: { select: { id: true, code: true } },
@@ -2821,12 +2932,14 @@ async function listAdminOrders(req: Request, res: Response, next: NextFunction) 
         userId: o.userId,
         userName: o.user.fullName,
         userEmail: o.user.email,
+        userPhone: o.user.phone ?? null,
         packSlug: o.packSlug,
         facultyName: o.faculty?.name ?? null,
         facultySlug: o.faculty?.slug ?? null,
         yearLabel: o.year?.label ?? null,
         duration: o.duration,
         paymentMethod: o.paymentMethod,
+        providerCheckoutId: o.providerCheckoutId ?? null,
         originalPriceDzd: o.originalPriceDzd,
         discountDzd: o.discountDzd,
         finalPriceDzd: o.finalPriceDzd,
@@ -2846,6 +2959,10 @@ async function listAdminOrders(req: Request, res: Response, next: NextFunction) 
         approvedAt: o.approvedAt,
         rejectedAt: o.rejectedAt,
       })),
+      summary: {
+        totalMatchingOrders: total,
+        totalApprovedDzd: approvedSumAgg._sum.finalPriceDzd ?? 0,
+      },
       pagination: { page, limit, total },
     });
   } catch (err) {

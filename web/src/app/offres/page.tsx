@@ -1044,6 +1044,18 @@ function OffersPageContent() {
                             <span className="text-caption text-text-secondary" data-order-payment-method>
                               {paymentMethodLabel}
                             </span>
+                            {order.providerCheckoutId ? (
+                              <>
+                                <span aria-hidden className="text-text-tertiary">·</span>
+                                <code
+                                  data-order-provider-id
+                                  className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-text-secondary"
+                                >
+                                  {order.paymentMethod === "slickpay" ? "ID Slick-Pay" : "ID"} :{" "}
+                                  {order.providerCheckoutId}
+                                </code>
+                              </>
+                            ) : null}
                           </div>
                           <span className="text-caption text-text-tertiary">
                             {formatDate(order.createdAt, lang)}

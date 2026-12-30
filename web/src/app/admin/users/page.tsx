@@ -36,6 +36,23 @@ interface AdminUserRow {
   role: string;
   roles: string[];
   plan: string | null;
+  activeSubscriptions?: Array<{
+    planName: string;
+    facultyName: string | null;
+    facultySlug: string | null;
+    yearLabel: string | null;
+    currentPeriodEnd: string;
+  }>;
+  latestPackOrder?: {
+    orderRef: string;
+    packSlug: string;
+    facultyName: string | null;
+    paymentMethod: string;
+    finalPriceDzd: number;
+    status: string;
+    approvedAt: string | null;
+    providerCheckoutId?: string | null;
+  } | null;
   facultyName: string | null;
   yearLabel: string | null;
   emailVerifiedAt: string | null;
@@ -1224,16 +1241,40 @@ function AdminUsersPageContent() {
                               </td>
 
                               <td className="px-4 py-3.5 align-top">
-                                <span
-                                  className={cx(
-                                    "inline-block rounded-pill border px-2.5 py-0.5 text-caption font-medium",
-                                    row.plan
-                                      ? "border-success/40 bg-success/15 text-success"
-                                      : "border-border bg-surface-2 text-text-secondary"
-                                  )}
-                                >
-                                  {row.plan ?? t("adminUsers.planFree")}
-                                </span>
+                                <div className="flex flex-col items-start gap-1">
+                                  <span
+                                    className={cx(
+                                      "inline-block rounded-pill border px-2.5 py-0.5 text-caption font-medium",
+                                      row.plan
+                                        ? "border-success/40 bg-success/15 text-success"
+                                        : "border-border bg-surface-2 text-text-secondary"
+                                    )}
+                                  >
+                                    {row.plan ?? t("adminUsers.planFree")}
+                                  </span>
+                                  {row.latestPackOrder ? (
+                                    <Link
+                                      href={`/admin/packs?tab=orders&status=${encodeURIComponent(
+                                        row.latestPackOrder.status
+                                      )}&q=${encodeURIComponent(row.email ?? row.latestPackOrder.orderRef)}`}
+                                      className="text-[11px] font-medium text-accent-soft hover:underline"
+                                      data-user-orders-link
+                                    >
+                                      {row.latestPackOrder.orderRef} ·{" "}
+                                      {row.latestPackOrder.paymentMethod === "slickpay"
+                                        ? "Slick-Pay"
+                                        : row.latestPackOrder.paymentMethod}{" "}
+                                      ({row.latestPackOrder.finalPriceDzd.toLocaleString("fr-FR")} DA) →
+                                    </Link>
+                                  ) : row.email ? (
+                                    <Link
+                                      href={`/admin/packs?tab=orders&status=approved&q=${encodeURIComponent(row.email)}`}
+                                      className="text-[11px] text-text-tertiary hover:text-accent-soft hover:underline"
+                                    >
+                                      Commandes →
+                                    </Link>
+                                  ) : null}
+                                </div>
                               </td>
 
                               <td className="whitespace-nowrap px-4 py-3.5 text-right align-top tabular-nums">

@@ -113,11 +113,13 @@ interface AdminOrderRow {
   userId: string;
   userName: string | null;
   userEmail: string | null;
+  userPhone?: string | null;
   packSlug: string;
   facultyName: string | null;
   yearLabel: string | null;
   duration: string;
   paymentMethod: string;
+  providerCheckoutId?: string | null;
   originalPriceDzd: number;
   discountDzd: number;
   finalPriceDzd: number;
@@ -133,6 +135,33 @@ interface AdminOrderRow {
   createdAt: string;
   approvedAt: string | null;
   rejectedAt?: string | null;
+}
+
+type AdminOrderMethodFilter =
+  | "all"
+  | "slickpay"
+  | "baridimob"
+  | "ccp"
+  | "edahabia_cib"
+  | "activation_code"
+  | "promo_100";
+
+function formatAdminPaymentMethod(method: string): string {
+  if (method === "slickpay") return "Carte CIB / Edahabia (Slick-Pay)";
+  if (method === "edahabia_cib") return "Edahabia / CIB (Chargily)";
+  if (method === "baridimob") return "BaridiMob";
+  if (method === "ccp") return "CCP";
+  if (method === "activation_code") return "Code d'activation";
+  if (method === "promo_100") return "Offre gratuite (0 DA)";
+  return method;
+}
+
+function escapeCsvCell(value: string | number | null | undefined): string {
+  const str = value === null || value === undefined ? "" : String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
 }
 
 interface DraftRow {
@@ -268,11 +297,56 @@ export default function AdminPacksPage() {
   const [newOnePerUser, setNewOnePerUser] = useState(true);
   const [promoBusy, setPromoBusy] = useState(false);
 
-  // 4. Orders Approval
+  // 4. Orders Approval & Traceability
   const [orderStatusFilter, setOrderStatusFilter] = useState<"pending" | "approved" | "rejected">("pending");
-  const ordersRes = useApiResource<{ orders: AdminOrderRow[]; pagination?: { total: number } }>(
-    canFetch && allowed ? `/admin/orders?status=${orderStatusFilter}` : null
-  );
+  const [orderMethodFilter, setOrderMethodFilter] = useState<AdminOrderMethodFilter>("all");
+  const [orderSearchInput, setOrderSearchInput] = useState("");
+  const [orderSearchQuery, setOrderSearchQuery] = useState("");
+  const [copiedTxId, setCopiedTxId] = useState<string | null>(null);
+
+  // Honor deep-links from /admin/users (?tab=orders&status=approved&q=...)
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get("tab");
+    if (tabParam === "orders" || tabParam === "packs" || tabParam === "settings" || tabParam === "promos") {
+      setTab(tabParam);
+    }
+    const statusParam = params.get("status");
+    if (statusParam === "pending" || statusParam === "approved" || statusParam === "rejected") {
+      setOrderStatusFilter(statusParam);
+    }
+    const qParam = params.get("q")?.trim();
+    if (qParam) {
+      setOrderSearchInput(qParam);
+      setOrderSearchQuery(qParam);
+    }
+  }, []);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setOrderSearchQuery(orderSearchInput.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [orderSearchInput]);
+
+  const ordersApiPath = useMemo(() => {
+    if (!canFetch || !allowed) return null;
+    const sp = new URLSearchParams();
+    sp.set("status", orderStatusFilter);
+    sp.set("limit", "100");
+    if (orderMethodFilter !== "all") sp.set("method", orderMethodFilter);
+    if (orderSearchQuery) sp.set("q", orderSearchQuery);
+    return `/admin/orders?${sp.toString()}`;
+  }, [canFetch, allowed, orderStatusFilter, orderMethodFilter, orderSearchQuery]);
+
+  const ordersRes = useApiResource<{
+    orders: AdminOrderRow[];
+    summary?: { totalMatchingOrders: number; totalApprovedDzd: number };
+    pagination?: { total: number };
+  }>(ordersApiPath);
   const pendingOrdersRes = useApiResource<{ orders: AdminOrderRow[]; pagination?: { total: number } }>(
     canFetch && allowed ? "/admin/orders?status=pending&limit=1" : null
   );
@@ -1773,30 +1847,156 @@ export default function AdminPacksPage() {
             </div>
           ) : null}
 
-          {/* TAB 4: PAYMENT ORDERS APPROVAL */}
+          {/* TAB 4: PAYMENT ORDERS APPROVAL & TRACEABILITY */}
           {tab === "orders" ? (
             <div className="flex flex-col gap-card-gap" data-admin-orders>
-              <div className="flex flex-wrap gap-2">
-                {(["pending", "approved", "rejected"] as const).map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    aria-pressed={orderStatusFilter === st}
-                    onClick={() => setOrderStatusFilter(st)}
-                    className={cx(
-                      "min-h-touch-target rounded-pill border px-4 text-meta font-semibold transition",
-                      orderStatusFilter === st
-                        ? "border-accent-primary bg-accent-primary text-on-accent"
-                        : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
-                    )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-2">
+                  {(["pending", "approved", "rejected"] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      aria-pressed={orderStatusFilter === st}
+                      onClick={() => setOrderStatusFilter(st)}
+                      className={cx(
+                        "min-h-touch-target rounded-pill border px-4 text-meta font-semibold transition",
+                        orderStatusFilter === st
+                          ? "border-accent-primary bg-accent-primary text-on-accent"
+                          : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                      )}
+                    >
+                      {st === "pending"
+                        ? t("sub.statusPending")
+                        : st === "approved"
+                          ? t("sub.statusApproved")
+                          : t("sub.statusRejected")}
+                    </button>
+                  ))}
+                </div>
+                {ordersRes.data ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      data-admin-orders-summary
+                      className="rounded-pill border border-border bg-surface-2 px-3 py-1 text-caption font-semibold tabular-nums text-text-primary"
+                    >
+                      {(ordersRes.data.summary?.totalMatchingOrders ?? ordersRes.data.orders.length).toLocaleString("fr-FR")}{" "}
+                      commande(s) ·{" "}
+                      {(
+                        orderStatusFilter === "approved"
+                          ? ordersRes.data.summary?.totalApprovedDzd ?? 0
+                          : ordersRes.data.orders.reduce((acc, o) => acc + o.finalPriceDzd, 0)
+                      ).toLocaleString("fr-FR")}{" "}
+                      DA
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-export-orders-csv
+                      disabled={(ordersRes.data.orders ?? []).length === 0}
+                      onClick={() => {
+                        const visible = (ordersRes.data?.orders ?? []).filter(
+                          (o) => o.status === orderStatusFilter
+                        );
+                        const headers = [
+                          "Date",
+                          "Référence",
+                          "Statut",
+                          "Étudiant",
+                          "Email",
+                          "Pack",
+                          "Faculté",
+                          "Durée",
+                          "Montant DA",
+                          "Méthode",
+                          "ID Slick-Pay",
+                          "Validé par",
+                          "Note",
+                        ];
+                        const lines = [
+                          headers.map(escapeCsvCell).join(","),
+                          ...visible.map((o) => {
+                            const validatedBy = o.decidedBy
+                              ? o.decidedBy
+                              : o.status === "approved" && o.paymentMethod === "slickpay"
+                                ? "Automatique (Slick-Pay)"
+                                : o.status === "approved" && o.paymentMethod === "edahabia_cib"
+                                  ? "Automatique (Chargily)"
+                                  : "";
+                            return [
+                              new Date(o.createdAt).toISOString(),
+                              o.orderRef,
+                              o.status,
+                              o.userName ?? "",
+                              o.userEmail ?? "",
+                              o.packSlug,
+                              o.facultyName ?? "",
+                              o.duration,
+                              o.finalPriceDzd,
+                              formatAdminPaymentMethod(o.paymentMethod),
+                              o.providerCheckoutId ?? "",
+                              validatedBy,
+                              o.decisionNote ?? "",
+                            ]
+                              .map(escapeCsvCell)
+                              .join(",");
+                          }),
+                        ];
+                        const blob = new Blob(["\uFEFF" + lines.join("\r\n")], {
+                          type: "text/csv;charset=utf-8;",
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `hamame-commandes-${orderStatusFilter}-${new Date().toISOString().slice(0, 10)}.csv`;
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        URL.revokeObjectURL(url);
+                      }}
+                    >
+                      Exporter CSV
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Traceability Search & Payment Method Filter */}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                <div className="sm:col-span-7">
+                  <label htmlFor="admin-orders-search" className="sr-only">
+                    Rechercher une commande
+                  </label>
+                  <input
+                    id="admin-orders-search"
+                    type="search"
+                    data-admin-orders-search
+                    value={orderSearchInput}
+                    onChange={(e) => setOrderSearchInput(e.target.value)}
+                    placeholder="Rechercher : étudiant, e-mail, référence ou ID Slick-Pay…"
+                    className="min-h-touch-target w-full rounded-input border border-border bg-surface-1 px-3.5 py-2 text-base text-text-primary placeholder:text-text-tertiary focus:border-accent-primary focus:outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-5">
+                  <label htmlFor="admin-orders-method" className="sr-only">
+                    Filtrer par méthode de paiement
+                  </label>
+                  <select
+                    id="admin-orders-method"
+                    data-admin-orders-method
+                    value={orderMethodFilter}
+                    onChange={(e) => setOrderMethodFilter(e.target.value as AdminOrderMethodFilter)}
+                    className="min-h-touch-target w-full rounded-input border border-border bg-surface-1 px-3 py-2 text-base text-text-primary focus:border-accent-primary focus:outline-none"
                   >
-                    {st === "pending"
-                      ? t("sub.statusPending")
-                      : st === "approved"
-                        ? t("sub.statusApproved")
-                        : t("sub.statusRejected")}
-                  </button>
-                ))}
+                    <option value="all">Toutes les méthodes</option>
+                    <option value="slickpay">Carte CIB / Edahabia (Slick-Pay)</option>
+                    <option value="baridimob">BaridiMob</option>
+                    <option value="ccp">CCP</option>
+                    <option value="edahabia_cib">Edahabia / CIB (Chargily)</option>
+                    <option value="activation_code">Code d&apos;activation</option>
+                    <option value="promo_100">Offre gratuite (0 DA)</option>
+                  </select>
+                </div>
               </div>
 
               {ordersRes.isLoading ? (
@@ -1892,21 +2092,43 @@ export default function AdminPacksPage() {
                         </span>
                         <span>Durée : {order.duration}</span>
                         <span>
-                          Méthode :{" "}
-                          {order.paymentMethod === "slickpay"
-                            ? "Carte CIB / Edahabia (Slick-Pay)"
-                            : order.paymentMethod === "edahabia_cib"
-                              ? "Edahabia / CIB (Chargily)"
-                              : order.paymentMethod === "baridimob"
-                                ? "BaridiMob"
-                                : order.paymentMethod === "ccp"
-                                  ? "CCP"
-                                  : order.paymentMethod === "activation_code"
-                                    ? "Code d'activation"
-                                    : order.paymentMethod === "promo_100"
-                                      ? "Offre gratuite (0 DA)"
-                                      : order.paymentMethod}
+                          Méthode : {formatAdminPaymentMethod(order.paymentMethod)}
                         </span>
+                        {order.providerCheckoutId ? (
+                          <span className="inline-flex items-center gap-1.5" data-order-provider-id>
+                            <span className="rounded bg-surface-2 px-2 py-0.5 font-mono text-caption text-text-primary">
+                              {order.paymentMethod === "slickpay" ? "ID Slick-Pay" : "ID Transaction"} :{" "}
+                              {order.providerCheckoutId}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                                  void navigator.clipboard.writeText(order.providerCheckoutId!);
+                                  setCopiedTxId(order.id);
+                                  setTimeout(
+                                    () => setCopiedTxId((prev) => (prev === order.id ? null : prev)),
+                                    2000
+                                  );
+                                }
+                              }}
+                              className="rounded-pill border border-border bg-surface-1 px-2 py-0.5 text-[11px] font-medium text-text-secondary hover:border-border-strong hover:text-text-primary"
+                            >
+                              {copiedTxId === order.id ? "Copié ✓" : "Copier"}
+                            </button>
+                          </span>
+                        ) : null}
+                        {order.status === "approved" ? (
+                          <span className="text-caption text-text-tertiary" data-order-validated-by>
+                            {order.decidedBy
+                              ? `Validé par : ${order.decidedBy}`
+                              : order.paymentMethod === "slickpay"
+                                ? "Validé automatiquement (Slick-Pay)"
+                                : order.paymentMethod === "edahabia_cib"
+                                  ? "Validé automatiquement (Chargily)"
+                                  : null}
+                          </span>
+                        ) : null}
                         {order.discountDzd > 0 ? (
                           <span className="text-success">
                             Remise : -{order.discountDzd} DA ({order.discountReason}

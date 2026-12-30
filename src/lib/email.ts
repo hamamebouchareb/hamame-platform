@@ -162,3 +162,82 @@ export async function sendPasswordResetEmail(input: PasswordResetEmailInput): Pr
     `${greeting}\n\nVous avez demandé la réinitialisation de votre mot de passe Hamame. Cliquez sur ce lien (valable 1 heure) :\n\n${link}\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez simplement cet email.\nBesoin d'aide ? Contactez-nous à support@hamame.app.`
   );
 }
+
+export interface PackOrderReceiptEmailInput {
+  to: string;
+  fullName: string | null;
+  orderRef: string;
+  packLabel: string;
+  duration: string;
+  expiresAt: Date | null;
+  amountDzd: number;
+  paymentMethodLabel: string;
+  providerCheckoutId?: string | null;
+}
+
+function formatDurationFr(duration: string): string {
+  if (duration === "1y") return "1 an";
+  if (duration === "3m") return "3 mois";
+  return "1 mois";
+}
+
+export async function sendPackOrderReceiptEmail(
+  input: PackOrderReceiptEmailInput
+): Promise<boolean> {
+  const greeting = input.fullName ? `Bonjour ${input.fullName},` : "Bonjour,";
+  const durationLabel = formatDurationFr(input.duration);
+  const expiryLabel = input.expiresAt
+    ? input.expiresAt.toLocaleDateString("fr-FR", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      })
+    : null;
+  const amountLabel = `${new Intl.NumberFormat("fr-FR").format(input.amountDzd)} DA`;
+  const base = (process.env.FRONTEND_URL ?? "http://localhost:3001").replace(/\/+$/, "");
+  const offersLink = `${base}/offres?tab=mine`;
+
+  const subject = `Reçu de confirmation ${input.orderRef} — Pack activé sur Hamame`;
+  const textLines = [
+    greeting,
+    "",
+    "Votre paiement a été confirmé et votre pack est désormais actif sur Hamame.",
+    "",
+    `Référence commande : ${input.orderRef}`,
+    `Pack : ${input.packLabel}`,
+    `Durée : ${durationLabel}${expiryLabel ? ` (actif jusqu'au ${expiryLabel})` : ""}`,
+    `Montant : ${amountLabel}`,
+    `Méthode de paiement : ${input.paymentMethodLabel}`,
+    ...(input.providerCheckoutId ? [`ID Transaction : ${input.providerCheckoutId}`] : []),
+    "",
+    `Retrouvez vos packs et reçus : ${offersLink}`,
+    "",
+    "Bon courage pour vos révisions !",
+    "L'équipe Hamame — support@hamame.app",
+  ];
+
+  const html = `<!doctype html>
+<html lang="fr">
+  <body style="margin:0;padding:24px;background-color:#f4f6fb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+    <div style="max-width:540px;margin:0 auto;background:#ffffff;border:1px solid #d7deea;border-radius:16px;padding:32px;">
+      <p style="margin:0 0 8px;font-size:13px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#10b981;">Hamame · Reçu de confirmation</p>
+      <h1 style="margin:0 0 12px;font-size:22px;line-height:1.3;color:#0f172a;">Votre pack est activé !</h1>
+      <p style="margin:0 0 20px;font-size:15px;line-height:1.5;color:#475569;">${escapeHtml(greeting)}<br />Votre commande a bien été validée. Voici votre récapitulatif :</p>
+      <table style="width:100%;border-collapse:collapse;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:24px;">
+        <tr><td style="padding:10px 14px;font-size:13px;color:#64748b;">Référence</td><td style="padding:10px 14px;font-size:13px;font-weight:700;font-family:monospace;color:#0f172a;text-align:right;">${escapeHtml(input.orderRef)}</td></tr>
+        <tr><td style="padding:10px 14px;font-size:13px;color:#64748b;border-top:1px solid #e2e8f0;">Pack</td><td style="padding:10px 14px;font-size:13px;font-weight:600;color:#0f172a;text-align:right;border-top:1px solid #e2e8f0;">${escapeHtml(input.packLabel)}</td></tr>
+        <tr><td style="padding:10px 14px;font-size:13px;color:#64748b;border-top:1px solid #e2e8f0;">Durée</td><td style="padding:10px 14px;font-size:13px;font-weight:600;color:#0f172a;text-align:right;border-top:1px solid #e2e8f0;">${escapeHtml(durationLabel)}${expiryLabel ? ` (jusqu'au ${escapeHtml(expiryLabel)})` : ""}</td></tr>
+        <tr><td style="padding:10px 14px;font-size:13px;color:#64748b;border-top:1px solid #e2e8f0;">Montant</td><td style="padding:10px 14px;font-size:14px;font-weight:700;color:#0f172a;text-align:right;border-top:1px solid #e2e8f0;">${escapeHtml(amountLabel)}</td></tr>
+        <tr><td style="padding:10px 14px;font-size:13px;color:#64748b;border-top:1px solid #e2e8f0;">Méthode</td><td style="padding:10px 14px;font-size:13px;font-weight:600;color:#0f172a;text-align:right;border-top:1px solid #e2e8f0;">${escapeHtml(input.paymentMethodLabel)}</td></tr>
+        ${input.providerCheckoutId ? `<tr><td style="padding:10px 14px;font-size:13px;color:#64748b;border-top:1px solid #e2e8f0;">ID Transaction</td><td style="padding:10px 14px;font-size:12px;font-family:monospace;color:#0f172a;text-align:right;border-top:1px solid #e2e8f0;">${escapeHtml(input.providerCheckoutId)}</td></tr>` : ""}
+      </table>
+      <p style="margin:0 0 24px;text-align:center;">
+        <a href="${escapeHtml(offersLink)}" style="display:inline-block;padding:12px 24px;background:#2563eb;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;border-radius:9999px;">Voir mes packs &amp; reçus</a>
+      </p>
+      <p style="margin:0;font-size:12px;line-height:1.5;color:#64748b;">Conservez cet e-mail comme justificatif. Besoin d'aide ? Contactez-nous à support@hamame.app.</p>
+    </div>
+  </body>
+</html>`;
+
+  return sendViaResend(input.to, "pack-order-receipt", subject, textLines.join("\n"), html);
+}

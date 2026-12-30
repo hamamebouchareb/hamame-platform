@@ -191,6 +191,7 @@ export interface PackOrderSummary {
   promoCode?: string | null;
   groupMemberEmails?: PackQuoteMember[] | null;
   status: "pending" | "approved" | "rejected";
+  providerCheckoutId?: string | null;
   decisionNote?: string | null;
   createdAt: string;
   approvedAt?: string | null;

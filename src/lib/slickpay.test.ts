@@ -12,7 +12,12 @@ import {
   getSlickPayMode,
   isSlickPayConfigured,
 } from "./slickpay";
-import { enrichPackOrderForResponse, handleSlickPayWebhookPayload } from "./pack-orders";
+import {
+  approvePackOrder,
+  enrichPackOrderForResponse,
+  handleSlickPayWebhookPayload,
+} from "./pack-orders";
+import { buildAdminOrdersWhere } from "../routes/admin.routes";
 
 const ENV_KEYS = [
   "SLICKPAY_PUBLIC_KEY",
@@ -307,6 +312,128 @@ describe("SLICKPAY_MIN_AMOUNT_DZD and order response enrichment", () => {
     assert.equal(enriched.yearLabel, "Résidanat");
     assert.equal(enriched.currentPeriodEnd, endDate);
     assert.equal(enriched.subscriptionEndDate, endDate);
+  });
+});
+
+describe("Admin orders traceability filtering & best-effort receipt email", () => {
+  it("buildAdminOrdersWhere excludes abandoned >30m online pending orders by default, and applies method + q filters", () => {
+    const now = new Date("2026-12-30T12:00:00.000Z");
+
+    const defaultPending = buildAdminOrdersWhere({ status: "pending" }, now);
+    assert.ok(Array.isArray(defaultPending.AND));
+    assert.equal(defaultPending.AND.length, 2);
+    const notClause = defaultPending.AND[1] as {
+      NOT?: { status: string; paymentMethod: { in: string[] }; createdAt: { lt: Date } };
+    };
+    assert.equal(notClause.NOT?.status, "pending");
+    assert.deepEqual(notClause.NOT?.paymentMethod.in, ["slickpay", "edahabia_cib"]);
+    assert.equal(
+      notClause.NOT?.createdAt.lt.toISOString(),
+      new Date(now.getTime() - 30 * 60 * 1000).toISOString()
+    );
+
+    const filtered = buildAdminOrdersWhere(
+      { status: "approved", method: "slickpay", q: "INV-99" },
+      now
+    );
+    assert.ok(Array.isArray(filtered.AND));
+    assert.equal(filtered.AND.length, 3);
+    assert.deepEqual(filtered.AND[0], { status: "approved" });
+    assert.deepEqual(filtered.AND[1], { paymentMethod: "slickpay" });
+    const orClause = (filtered.AND[2] as { OR?: unknown[] }).OR;
+    assert.ok(Array.isArray(orClause) && orClause.length === 5);
+  });
+
+  it("approvePackOrder sends a best-effort receipt email and never rolls back approval if email fails", async () => {
+    const baseOrder = {
+      id: "ord-email-1",
+      orderRef: "HM-EMAIL-1",
+      userId: "u-email-1",
+      packSlug: "residanat-fac-alger",
+      facultyId: "fac-1",
+      yearId: "yr-1",
+      duration: "3m",
+      paymentMethod: "slickpay",
+      providerCheckoutId: "sp_inv_777",
+      originalPriceDzd: 1700,
+      discountDzd: 0,
+      finalPriceDzd: 1700,
+      discountReason: null,
+      promoCodeId: null,
+      referralUserId: null,
+      groupMemberIds: null,
+      status: "pending",
+      faculty: { id: "fac-1", name: "Faculté de Médecine d'Alger", slug: "fac-alger" },
+      year: { id: "yr-1", label: "Résidanat" },
+      promoCode: null,
+    };
+
+    const currentOrder = { ...baseOrder };
+    const fakePrisma = {
+      packOrder: {
+        findUnique: async () => ({ ...currentOrder }),
+      },
+      plan: {
+        findFirst: async () => ({ id: "plan-prem", name: "premium", isActive: true }),
+      },
+      pricingSettings: {
+        findUnique: async () => null,
+      },
+      user: {
+        findUnique: async () => ({ email: "student@hamame.dz", fullName: "Amina Benali" }),
+      },
+      $transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
+        const tx = {
+          $executeRaw: async () => 0,
+          packOrder: {
+            updateMany: async () => {
+              currentOrder.status = "approved";
+              return { count: 1 };
+            },
+          },
+          subscription: {
+            findMany: async () => [],
+            create: async ({ data }: { data: { currentPeriodEnd: Date } }) => ({
+              id: "sub-1",
+              currentPeriodEnd: data.currentPeriodEnd,
+            }),
+          },
+          payment: {
+            create: async () => ({ id: "pay-1" }),
+          },
+        };
+        return fn(tx);
+      },
+    } as unknown as PrismaClient;
+
+    let capturedEmail: Record<string, unknown> | null = null;
+    const result = await approvePackOrder(
+      fakePrisma,
+      {
+        orderId: "ord-email-1",
+        deciderId: null,
+        paymentCaptured: true,
+        idempotentIfApproved: true,
+      },
+      {
+        notify: async () => {},
+        sendReceiptEmail: async (input) => {
+          capturedEmail = input as unknown as Record<string, unknown>;
+          throw new Error("Simulated Resend outage");
+        },
+      }
+    );
+
+    assert.equal(result.order.status, "approved");
+    assert.equal(result.grantedCount, 1);
+    assert.ok(capturedEmail !== null);
+    assert.equal((capturedEmail as Record<string, unknown>).to, "student@hamame.dz");
+    assert.equal((capturedEmail as Record<string, unknown>).orderRef, "HM-EMAIL-1");
+    assert.equal((capturedEmail as Record<string, unknown>).providerCheckoutId, "sp_inv_777");
+    assert.equal(
+      (capturedEmail as Record<string, unknown>).paymentMethodLabel,
+      "Carte CIB / Edahabia (Slick-Pay)"
+    );
   });
 });
 

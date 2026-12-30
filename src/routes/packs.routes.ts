@@ -1769,6 +1769,7 @@ async function listMyPackOrders(req: Request, res: Response, next: NextFunction)
         promoCode: o.promoCode?.code ?? null,
         groupMemberEmails: Array.isArray(o.groupMemberEmails) ? o.groupMemberEmails : null,
         status: o.status,
+        providerCheckoutId: o.providerCheckoutId ?? null,
         decisionNote: o.decisionNote,
         createdAt: o.createdAt,
         approvedAt: o.approvedAt,
