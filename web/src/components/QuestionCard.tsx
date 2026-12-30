@@ -3,7 +3,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { cx } from "@/lib/cx";
+import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
+import { useAllPaidPacksFree } from "@/lib/pack-free-mode";
 import { AnswerOption } from "@/components/AnswerOption";
 import { AiExplainPanel } from "@/components/AiExplainPanel";
 import { ExplanationBody } from "@/components/ExplanationBody";
@@ -141,6 +143,9 @@ export function QuestionCard({
   // M8 elimination state: per-option, pre-submit only. The parent remounts this
   // card per question (key), and submit clears the set — struck never survives
   // navigation or grading, and never reaches the backend.
+  const { user } = useAuth();
+  const isAdmin = Boolean(user?.roles?.some((r) => r === "admin" || r === "super_admin"));
+  const allPaidPacksFree = useAllPaidPacksFree(Boolean(answer.explanationLocked)) && !isAdmin;
   const [struckIds, setStruckIds] = useState<ReadonlySet<string>>(new Set());
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
@@ -412,12 +417,14 @@ export function QuestionCard({
                 <p className="text-meta font-semibold text-text-primary">
                   🔒 {t("qcard.explanationLockedTitle")}
                 </p>
-                <p className="mt-1 text-caption text-text-secondary">{t("qcard.explanationLockedDesc")}</p>
+                <p className="mt-1 text-caption text-text-secondary">
+                  {allPaidPacksFree ? t("qcard.explanationLockedDescFreeMode") : t("qcard.explanationLockedDesc")}
+                </p>
                 <Link
                   href="/offres"
                   className="mt-2 inline-flex text-meta font-semibold text-accent-soft hover:underline"
                 >
-                  {t("qcard.unlockExplanations")}
+                  {allPaidPacksFree ? t("freeMode.claimFreePackCta") : t("qcard.unlockExplanations")}
                 </Link>
               </section>
             ) : type === "QROC" && questionId && sessionId ? (

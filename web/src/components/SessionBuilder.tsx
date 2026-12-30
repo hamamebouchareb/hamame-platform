@@ -3,8 +3,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { cx } from "@/lib/cx";
+import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import type { I18nKey } from "@/lib/i18n";
+import { useAllPaidPacksFree } from "@/lib/pack-free-mode";
 import { useApiResource } from "@/lib/useApiResource";
 import { Button } from "@/components/Button";
 import { ErrorState } from "@/components/ErrorState";
@@ -305,6 +307,9 @@ export function SessionBuilder({
   const effectiveLockedFacultyId = !allowAllFaculties && lockedFacultyId ? lockedFacultyId : null;
   const isYearLocked = Boolean(lockedYearLabel);
   const { t } = useLanguage();
+  const { user } = useAuth();
+  const isAdmin = Boolean(user?.roles?.some((r) => r === "admin" || r === "super_admin"));
+  const allPaidPacksFree = useAllPaidPacksFree() && !isAdmin;
   const [tab, setTab] = useState<BuilderTab>(
     lockedYearLabel
       ? lockedYearLabel === RESIDANAT_YEAR_LABEL
@@ -917,7 +922,7 @@ export function SessionBuilder({
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-input border border-border bg-surface-2 px-3 py-2 text-caption text-text-secondary">
           <span>🔒 {t("rb.freeMultiModuleHint")}</span>
           <Link href="/offres" className="font-semibold text-accent-soft hover:underline">
-            {t("rb.unlockPackCta")}
+            {allPaidPacksFree ? t("freeMode.claimFreePackCta") : t("rb.unlockPackCta")}
           </Link>
         </div>
       ) : null}
@@ -1052,7 +1057,7 @@ export function SessionBuilder({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-input border border-border bg-surface-2 px-3 py-2 text-caption text-text-secondary">
           <span>🔒 {t("rb.unlockOtherFacultiesHint")}</span>
           <Link href="/offres" className="font-semibold text-accent-soft hover:underline">
-            {t("rb.unlockPackCta")}
+            {allPaidPacksFree ? t("freeMode.claimFreePackCta") : t("rb.unlockPackCta")}
           </Link>
         </div>
       ) : null}
@@ -1152,13 +1157,15 @@ export function SessionBuilder({
           <h2 className="font-display text-body font-semibold text-text-primary">
             🔒 {t("packs.lockedPackTitle")}
           </h2>
-          <p className="mt-1.5 text-meta text-text-secondary">{t("packs.lockedPackDesc")}</p>
+          <p className="mt-1.5 text-meta text-text-secondary">
+            {allPaidPacksFree ? t("packs.lockedPackDescFreeMode") : t("packs.lockedPackDesc")}
+          </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <Link
               href="/offres"
               className="inline-flex min-h-touch-target items-center justify-center rounded-pill bg-accent-qcm px-4 text-meta font-semibold text-white transition hover:opacity-95"
             >
-              {t("rb.unlockPackCta")}
+              {allPaidPacksFree ? t("freeMode.claimFreePackCta") : t("rb.unlockPackCta")}
             </Link>
             <Link
               href="/qcm/packs/annales-national"
@@ -1664,7 +1671,7 @@ export function SessionBuilder({
         <p className="rounded-panel border border-danger/40 bg-danger/10 px-3 py-2 text-meta text-danger">
           {t("qcmBuilder.quotaZeroNote")}{" "}
           <Link href="/offres" className="font-semibold underline">
-            {t("qcmBuilder.quotaUpgradeLink")}
+            {allPaidPacksFree ? t("freeMode.claimFreePackCta") : t("qcmBuilder.quotaUpgradeLink")}
           </Link>
         </p>
       ) : null}

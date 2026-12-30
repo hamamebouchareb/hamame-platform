@@ -183,7 +183,7 @@ export interface PackOrderSummary {
   facultySlug: string | null;
   yearLabel: string | null;
   duration: PackDuration;
-  paymentMethod: "baridimob" | "ccp" | "edahabia_cib" | "slickpay" | "activation_code";
+  paymentMethod: "baridimob" | "ccp" | "edahabia_cib" | "slickpay" | "activation_code" | "promo_100";
   originalPriceDzd: number;
   discountDzd: number;
   finalPriceDzd: number;

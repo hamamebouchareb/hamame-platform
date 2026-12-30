@@ -976,6 +976,23 @@ function OffersPageContent() {
                         : order.status === "rejected"
                           ? t("sub.statusRejected")
                           : t("sub.statusPending");
+                    const paymentMethodLabel =
+                      order.finalPriceDzd === 0 ||
+                      order.paymentMethod === "promo_100" ||
+                      order.discountReason === "free" ||
+                      !order.paymentMethod
+                        ? t("sub.paymentFreeOffer")
+                        : order.paymentMethod === "baridimob"
+                          ? "BaridiMob"
+                          : order.paymentMethod === "ccp"
+                            ? "CCP"
+                            : order.paymentMethod === "slickpay"
+                              ? t("sub.paymentCard")
+                              : order.paymentMethod === "edahabia_cib"
+                                ? "Edahabia / CIB (Chargily)"
+                                : order.paymentMethod === "activation_code"
+                                  ? t("sub.paymentActivationCode")
+                                  : order.paymentMethod;
                     return (
                       <Card as="li" key={order.id} className="flex flex-col gap-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1011,14 +1028,20 @@ function OffersPageContent() {
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2 text-meta text-text-secondary">
-                          <span className="font-semibold tabular-nums text-text-primary">
-                            {formatNumber(order.finalPriceDzd, lang)} DA
-                            {order.discountDzd > 0 ? (
-                              <span className="ml-2 text-caption font-normal text-success">
-                                (-{formatNumber(order.discountDzd, lang)} DA)
-                              </span>
-                            ) : null}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold tabular-nums text-text-primary">
+                              {formatNumber(order.finalPriceDzd, lang)} DA
+                              {order.discountDzd > 0 ? (
+                                <span className="ml-2 text-caption font-normal text-success">
+                                  (-{formatNumber(order.discountDzd, lang)} DA)
+                                </span>
+                              ) : null}
+                            </span>
+                            <span aria-hidden className="text-text-tertiary">·</span>
+                            <span className="text-caption text-text-secondary" data-order-payment-method>
+                              {paymentMethodLabel}
+                            </span>
+                          </div>
                           <span className="text-caption text-text-tertiary">
                             {formatDate(order.createdAt, lang)}
                           </span>

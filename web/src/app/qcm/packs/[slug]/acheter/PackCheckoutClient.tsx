@@ -718,7 +718,9 @@ export default function PackCheckoutClient({
     );
   }, [pack, ownedPackAccesses, effectiveFacultySlug, entitlementsRes.data?.premium?.allResidanatFaculties]);
 
-  const isSelectedFacultyFree = Boolean(quote?.isFree);
+  const isSelectedFacultyFree = Boolean(
+    quote?.isFree || (quote && quote.finalPriceDzd === 0 && !appliedPromoCode)
+  );
   const isPromo100Free = Boolean(
     quote && quote.finalPriceDzd === 0 && !quote.isFree && appliedPromoCode
   );
@@ -760,7 +762,7 @@ export default function PackCheckoutClient({
           <p className="text-body text-text-secondary">{t("checkout.packFreeNoticeDesc")}</p>
           <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
             <ButtonLink href={directStudyHref} variant="primary" className="w-full sm:w-auto">
-              {t("dashboard.packLaunchQcm")}
+              {t("checkout.activateFreeZeroDzd")}
             </ButtonLink>
             <ButtonLink href="/offres" variant="outline" className="w-full sm:w-auto">
               {t("offers.tabCatalog")}
@@ -990,7 +992,7 @@ export default function PackCheckoutClient({
               <p className="text-body text-text-secondary">{t("checkout.packFreeNoticeDesc")}</p>
               <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
                 <ButtonLink href={directStudyHref} variant="primary" className="w-full sm:w-auto">
-                  {t("packs.accessPack")} →
+                  {t("checkout.activateFreeZeroDzd")}
                 </ButtonLink>
               </div>
             </Card>
@@ -1261,7 +1263,22 @@ export default function PackCheckoutClient({
       ) : null}
 
       {/* STEP 2: PAIEMENT */}
-      {pack && step === 2 ? (
+      {pack && step === 2 && (isSelectedFacultyFree || (displayFinalDzd === 0 && !isPromo100Free)) ? (
+        <Card className="mt-section-gap flex flex-col gap-4 border-success/45 bg-success/[0.08]" data-checkout-step="2">
+          <span className="w-fit rounded-pill border border-success/40 bg-success/15 px-3 py-1 text-caption font-bold text-success">
+            {t("freeMode.badge")}
+          </span>
+          <h2 className="font-display text-h3 font-bold text-text-primary">
+            {t("checkout.packFreeNoticeTitle")}
+          </h2>
+          <p className="text-body text-text-secondary">{t("checkout.packFreeNoticeDesc")}</p>
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+            <ButtonLink href={directStudyHref} variant="primary" className="w-full sm:w-auto">
+              {t("checkout.activateFreeZeroDzd")}
+            </ButtonLink>
+          </div>
+        </Card>
+      ) : pack && step === 2 ? (
         <div className="mt-section-gap flex flex-col gap-section-gap overflow-x-clip pb-24" data-checkout-step="2">
           <Card className="border-accent-primary/40 bg-accent-primary/5">
             <div className="flex flex-wrap items-center justify-between gap-3">

@@ -3,8 +3,10 @@
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { cx } from "@/lib/cx";
+import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { useResetCountdown, type LiveAiCredits } from "@/lib/ai-credits-ui";
+import { useAllPaidPacksFree } from "@/lib/pack-free-mode";
 import { ButtonLink } from "@/components/Button";
 
 /**
@@ -22,6 +24,9 @@ export function AiUpgradePrompt({
   credits?: LiveAiCredits | null;
 }) {
   const { t, lang } = useLanguage();
+  const { user } = useAuth();
+  const isAdmin = Boolean(user?.roles?.some((r) => r === "admin" || r === "super_admin"));
+  const allPaidPacksFree = useAllPaidPacksFree() && !isAdmin;
   const knownResetAt = resetAt ?? credits?.resetAt ?? null;
   const [fetchedResetAt, setFetchedResetAt] = useState<string | null>(null);
 
@@ -50,9 +55,11 @@ export function AiUpgradePrompt({
           {t("aiUpgrade.resetsIn", { time: countdown })}
         </p>
       ) : null}
-      <p className="mt-1 text-meta text-text-secondary">{t("aiUpgrade.packsDesc")}</p>
+      <p className="mt-1 text-meta text-text-secondary">
+        {allPaidPacksFree ? t("aiUpgrade.packsDescFreeMode") : t("aiUpgrade.packsDesc")}
+      </p>
       <ButtonLink href="/offres" accent="secondary" width="full" className="mt-3">
-        {t("aiUpgrade.viewPacks")}
+        {allPaidPacksFree ? t("freeMode.claimFreePackCta") : t("aiUpgrade.viewPacks")}
       </ButtonLink>
     </div>
   );

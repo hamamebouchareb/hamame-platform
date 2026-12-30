@@ -849,7 +849,9 @@ export default function DashboardPage() {
                       href="/offres"
                       className="mt-3 inline-flex min-h-touch-target items-center justify-center rounded-control bg-danger px-3 text-meta font-medium text-background transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                     >
-                      {t("aiUpgrade.viewPacks")}
+                      {allPacksFree && !isStaff && !hasActivePack
+                        ? t("freeMode.claimFreePackCta")
+                        : t("aiUpgrade.viewPacks")}
                     </Link>
                   </div>
                 )}
@@ -962,12 +964,22 @@ export default function DashboardPage() {
                 <p className="mt-1 text-meta text-text-secondary">
                   {t("freeMode.sidebarDesc")}
                 </p>
-                <Link
-                  href="/qcm"
-                  className="mt-3 inline-flex min-h-touch-target items-center justify-center rounded-pill bg-accent-primary px-4 text-meta font-semibold text-on-accent transition hover:brightness-110"
-                >
-                  {t("dashboard.packLaunchQcm")}
-                </Link>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Link
+                    href="/qcm"
+                    className="inline-flex min-h-touch-target items-center justify-center rounded-pill bg-accent-primary px-4 text-meta font-semibold text-on-accent transition hover:brightness-110"
+                  >
+                    {t("dashboard.packLaunchQcm")}
+                  </Link>
+                  {!isStaff && !hasActivePack ? (
+                    <Link
+                      href="/offres"
+                      className="inline-flex min-h-touch-target items-center justify-center rounded-pill border border-border bg-surface-1 px-4 text-meta font-semibold text-text-primary transition hover:bg-surface-2"
+                    >
+                      {t("freeMode.claimFreePackCta")}
+                    </Link>
+                  ) : null}
+                </div>
               </article>
             ) : (
               <>

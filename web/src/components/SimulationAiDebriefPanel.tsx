@@ -2,8 +2,10 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { apiFetch, ApiError } from "@/lib/api";
+import { useAllPaidPacksFree } from "@/lib/pack-free-mode";
 import { cx } from "@/lib/cx";
 import { Button, LoadingSkeleton, Modal } from "@/components";
 
@@ -50,6 +52,9 @@ export function SimulationAiDebriefPanel({
   className?: string;
 }) {
   const { lang, t } = useLanguage();
+  const { user } = useAuth();
+  const isAdmin = Boolean(user?.roles?.some((r) => r === "admin" || r === "super_admin"));
+  const allPaidPacksFree = useAllPaidPacksFree() && !isAdmin;
   const [loading, setLoading] = useState(autoLoad);
   const [debrief, setDebrief] = useState<SimulationAiDebriefData | null>(null);
   const [cached, setCached] = useState(false);
@@ -169,7 +174,9 @@ export function SimulationAiDebriefPanel({
             {isEmailUnverified
               ? t("sims.debrief.verifyEmailDesc")
               : isQuotaExhausted
-                ? t("sims.debrief.quotaDesc")
+                ? allPaidPacksFree
+                  ? t("sims.debrief.quotaDescFreeMode")
+                  : t("sims.debrief.quotaDesc")
                 : t("sims.debrief.retryHint")}
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
@@ -185,7 +192,7 @@ export function SimulationAiDebriefPanel({
                 href="/offres"
                 className="inline-flex min-h-touch-target items-center justify-center rounded-pill bg-accent-secondary px-4 text-sm font-semibold text-on-accent transition hover:brightness-110"
               >
-                {t("sims.debrief.upgradeCta")}
+                {allPaidPacksFree ? t("freeMode.claimFreePackCta") : t("sims.debrief.upgradeCta")}
               </Link>
             ) : (
               <Button type="button" variant="outline" onClick={() => void fetchDebrief()}>

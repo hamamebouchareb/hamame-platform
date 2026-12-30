@@ -298,7 +298,9 @@ export function PackCard({
                 isFree ? "bg-success" : tone === "secondary" ? "bg-accent-secondary" : "bg-accent-qcm"
               )}
             >
-              {t("packs.accessPack")} →
+              {!isAlwaysFree && isTotalDiscount && !hasStarted
+                ? t("packs.activateFreeCta")
+                : `${t("packs.accessPack")} →`}
             </Link>
           ) : (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">

@@ -9,6 +9,7 @@ import { useTheme, type ThemeChoice } from "@/context/ThemeContext";
 import { apiFetch } from "@/lib/api";
 import { cx } from "@/lib/cx";
 import { localeFor, type I18nKey } from "@/lib/i18n";
+import { computeLandingAllPaidPacksFree } from "@/lib/pack-free-mode";
 import { BrandLockup, ButtonLink, Card, Footer, LanguageToggle, LoadingSkeleton } from "@/components";
 import { HeroMiniSimulator } from "@/components/landing/HeroMiniSimulator";
 import { FacultyExplorer } from "@/components/landing/FacultyExplorer";
@@ -83,10 +84,10 @@ const STEPS: { titleKey: I18nKey; bodyKey: I18nKey }[] = [
   { titleKey: "landing.how3Title", bodyKey: "landing.how3Body" },
 ];
 
-const FAQS: { qKey: I18nKey; aKey: I18nKey }[] = [
-  { qKey: "landing.faq1Q", aKey: "landing.faq1A" },
+const FAQS: { qKey: I18nKey; aKey: I18nKey; freeModeAKey?: I18nKey }[] = [
+  { qKey: "landing.faq1Q", aKey: "landing.faq1A", freeModeAKey: "landing.faq1AFreeMode" },
   { qKey: "landing.faq2Q", aKey: "landing.faq2A" },
-  { qKey: "landing.faq3Q", aKey: "landing.faq3A" },
+  { qKey: "landing.faq3Q", aKey: "landing.faq3A", freeModeAKey: "landing.faq3AFreeMode" },
   { qKey: "landing.faq4Q", aKey: "landing.faq4A" },
 ];
 
@@ -178,12 +179,7 @@ export default function Home() {
     () => (summary?.packs ?? []).filter((p) => p.category !== "annales"),
     [summary]
   );
-  const allPacksFree = Boolean(
-    summary &&
-      (summary.freeModeActive ||
-        (paidCategoryPacks.length > 0 &&
-          paidCategoryPacks.every((p) => p.isFree || p.priceDzd === 0)))
-  );
+  const allPacksFree = computeLandingAllPaidPacksFree(summary?.packs, summary?.freeModeActive);
   const minPaidPriceDzd = useMemo(() => {
     const paid = paidCategoryPacks
       .filter((p) => !p.isFree && p.priceDzd > 0)
@@ -276,6 +272,14 @@ export default function Home() {
               <p className="rounded-pill border border-border bg-surface-1 px-4 py-1.5 text-meta font-medium text-accent-soft">
                 {t("landing.badge")}
               </p>
+              {allPacksFree ? (
+                <p
+                  data-landing-free-mode-note
+                  className="rounded-pill border border-success/40 bg-success/10 px-3.5 py-1 text-caption font-semibold text-success"
+                >
+                  {t("landing.freeModeHeroNote")}
+                </p>
+              ) : null}
               <h1 className="font-display text-h1 font-bold leading-tight text-text-primary md:text-hero">
                 {t("landing.heroTitle")}
               </h1>
@@ -575,7 +579,7 @@ export default function Home() {
                   </ul>
                 </div>
                 <ButtonLink href={allPacksFree ? "/register" : "/offres"} size="sm" width="full">
-                  {allPacksFree ? t("landing.packCtaFree") : t("landing.packsViewAll")}
+                  {allPacksFree ? t("landing.packCtaClaimFree") : t("landing.packsViewAll")}
                 </ButtonLink>
               </Card>
             </div>
@@ -681,7 +685,11 @@ export default function Home() {
                         size="sm"
                         width="full"
                       >
-                        {isFree ? t("landing.packCtaFree") : t("landing.packCtaPremium")}
+                        {isTempFree
+                          ? t("landing.packCtaClaimFree")
+                          : isAlwaysFree
+                            ? t("landing.packCtaFree")
+                            : t("landing.packCtaPremium")}
                       </ButtonLink>
                     </Card>
                   );
@@ -727,7 +735,9 @@ export default function Home() {
                     +
                   </span>
                 </summary>
-                <p className="mt-2.5 text-meta text-text-secondary">{t(faq.aKey)}</p>
+                <p className="mt-2.5 text-meta text-text-secondary">
+                  {t(allPacksFree && faq.freeModeAKey ? faq.freeModeAKey : faq.aKey)}
+                </p>
               </details>
             ))}
           </div>

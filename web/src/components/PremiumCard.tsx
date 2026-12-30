@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { cx } from "@/lib/cx";
 import { useIsNativeApp } from "@/lib/capacitor";
+import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/context/LanguageContext";
+import { useAllPaidPacksFree } from "@/lib/pack-free-mode";
 import { LoadingSkeleton } from "@/components/LoadingSkeleton";
 
 export interface PremiumCardProps {
@@ -25,6 +27,7 @@ export interface PremiumCardProps {
   successMessage?: string | null;
   freeDailyAiCredits?: number | null;
   isUnlimitedAiCredits?: boolean;
+  allPaidPacksFree?: boolean;
   className?: string;
 }
 
@@ -51,10 +54,15 @@ export function PremiumCard({
   successMessage,
   freeDailyAiCredits,
   isUnlimitedAiCredits,
+  allPaidPacksFree,
   className,
 }: PremiumCardProps) {
   const { t } = useLanguage();
+  const { user } = useAuth();
   const isNative = useIsNativeApp();
+  const isAdmin = Boolean(user?.roles?.some((r) => r === "admin" || r === "super_admin"));
+  const liveAllPaidPacksFree = useAllPaidPacksFree(status === "free" && allPaidPacksFree === undefined);
+  const showFreeModeUpgrade = (allPaidPacksFree ?? liveAllPaidPacksFree) && !isAdmin;
   if (status === "loading") {
     return (
       <article className={cx("rounded-card border border-border bg-surface-1 p-card-padding shadow-card", className)}>
@@ -110,7 +118,7 @@ export function PremiumCard({
               href={upgradeHref}
               className="mt-3 inline-flex min-h-touch-target w-full items-center justify-center rounded-control bg-accent-secondary px-4 text-body font-medium text-on-accent transition hover:brightness-110 active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
-              {t("premium.upgrade")}
+              {showFreeModeUpgrade ? t("freeMode.claimFreePackCta") : t("premium.upgrade")}
             </Link>
           ) : !isNative && onUpgrade ? (
             <button
@@ -118,7 +126,7 @@ export function PremiumCard({
               onClick={onUpgrade}
               className="mt-3 inline-flex min-h-touch-target w-full items-center justify-center rounded-control bg-accent-secondary px-4 text-body font-medium text-on-accent transition hover:brightness-110 active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
             >
-              {t("premium.upgrade")}
+              {showFreeModeUpgrade ? t("freeMode.claimFreePackCta") : t("premium.upgrade")}
             </button>
           ) : null}
         </>
