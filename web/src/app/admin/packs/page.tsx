@@ -7,6 +7,13 @@ import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource
 import { apiFetch, ApiError } from "@/lib/api";
 import { cx } from "@/lib/cx";
 import {
+  formatOrderDecisionNote,
+  formatOrderDuration,
+  formatOrderStatusLabel,
+  formatPackDisplayName,
+  formatPaymentMethodLabel,
+} from "@/lib/order-labels";
+import {
   Button,
   Card,
   EmptyState,
@@ -145,16 +152,6 @@ type AdminOrderMethodFilter =
   | "edahabia_cib"
   | "activation_code"
   | "promo_100";
-
-function formatAdminPaymentMethod(method: string): string {
-  if (method === "slickpay") return "Carte CIB / Edahabia (Slick-Pay)";
-  if (method === "edahabia_cib") return "Edahabia / CIB (Chargily)";
-  if (method === "baridimob") return "BaridiMob";
-  if (method === "ccp") return "CCP";
-  if (method === "activation_code") return "Code d'activation";
-  if (method === "promo_100") return "Offre gratuite (0 DA)";
-  return method;
-}
 
 function escapeCsvCell(value: string | number | null | undefined): string {
   const str = value === null || value === undefined ? "" : String(value);
@@ -1926,17 +1923,27 @@ export default function AdminPacksPage() {
                             return [
                               new Date(o.createdAt).toISOString(),
                               o.orderRef,
-                              o.status,
+                              formatOrderStatusLabel(o.status, lang),
                               o.userName ?? "",
                               o.userEmail ?? "",
-                              o.packSlug,
+                              formatPackDisplayName({
+                                packSlug: o.packSlug,
+                                facultyName: o.facultyName,
+                                yearLabel: o.yearLabel,
+                                lang,
+                              }),
                               o.facultyName ?? "",
-                              o.duration,
+                              formatOrderDuration(o.duration, lang),
                               o.finalPriceDzd,
-                              formatAdminPaymentMethod(o.paymentMethod),
+                              formatPaymentMethodLabel(
+                                o.paymentMethod,
+                                o.finalPriceDzd,
+                                o.discountReason,
+                                lang
+                              ),
                               o.providerCheckoutId ?? "",
                               validatedBy,
-                              o.decisionNote ?? "",
+                              formatOrderDecisionNote(o.decisionNote, lang),
                             ]
                               .map(escapeCsvCell)
                               .join(",");
@@ -2086,13 +2093,25 @@ export default function AdminPacksPage() {
 
                       <div className="flex flex-wrap gap-x-4 gap-y-1 text-meta text-text-secondary">
                         <span>
-                          Pack : <strong className="text-text-primary">{order.packSlug}</strong>
-                          {order.facultyName ? ` · ${order.facultyName}` : ""}
-                          {order.yearLabel ? ` (${order.yearLabel})` : ""}
+                          Pack :{" "}
+                          <strong className="text-text-primary">
+                            {formatPackDisplayName({
+                              packSlug: order.packSlug,
+                              facultyName: order.facultyName,
+                              yearLabel: order.yearLabel,
+                              lang,
+                            })}
+                          </strong>
                         </span>
-                        <span>Durée : {order.duration}</span>
+                        <span>Durée : {formatOrderDuration(order.duration, lang)}</span>
                         <span>
-                          Méthode : {formatAdminPaymentMethod(order.paymentMethod)}
+                          Méthode :{" "}
+                          {formatPaymentMethodLabel(
+                            order.paymentMethod,
+                            order.finalPriceDzd,
+                            order.discountReason,
+                            lang
+                          )}
                         </span>
                         {order.providerCheckoutId ? (
                           <span className="inline-flex items-center gap-1.5" data-order-provider-id>
@@ -2151,7 +2170,9 @@ export default function AdminPacksPage() {
 
                       {order.status !== "pending" && order.decisionNote ? (
                         <p data-order-decision-note className="text-meta text-text-secondary">
-                          {t("adminPacks.decisionNoteShown", { note: order.decisionNote })}
+                          {t("adminPacks.decisionNoteShown", {
+                            note: formatOrderDecisionNote(order.decisionNote, lang),
+                          })}
                         </p>
                       ) : null}
 

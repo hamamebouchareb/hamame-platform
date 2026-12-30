@@ -11,6 +11,11 @@ import { apiFetch, ApiError } from "@/lib/api";
 import { trackPurchase } from "@/lib/analytics";
 import { cx } from "@/lib/cx";
 import {
+  formatOrderDuration,
+  formatPackDisplayName,
+  formatPaymentMethodLabel,
+} from "@/lib/order-labels";
+import {
   Button,
   ButtonLink,
   Card,
@@ -785,40 +790,22 @@ export default function PackCheckoutClient({
   );
 
   function formatConfirmedPackTitle(order: PackOrderSummary): string {
-    if (order.packSlug.startsWith("residanat-")) {
-      return order.facultyName
-        ? t("packs.residanatFaculty", { faculty: order.facultyName })
-        : packTitle;
-    }
-    if (order.packSlug.startsWith("externat-y")) {
-      const yrNum = Number(order.packSlug.replace("externat-y", ""));
-      const base =
-        Number.isFinite(yrNum) && EXTERNAT_TITLE_KEYS[yrNum]
-          ? t(EXTERNAT_TITLE_KEYS[yrNum])
-          : order.yearLabel || packTitle;
-      return order.facultyName ? `${base} · ${order.facultyName}` : base;
-    }
-    if (order.facultyName && order.yearLabel) {
-      return `${order.yearLabel} · ${order.facultyName}`;
-    }
-    return order.facultyName ? `${packTitle} · ${order.facultyName}` : packTitle;
+    const formatted = formatPackDisplayName({
+      packSlug: order.packSlug,
+      facultyName: order.facultyName,
+      yearLabel: order.yearLabel,
+      lang,
+    });
+    return formatted !== "-" ? formatted : packTitle;
   }
 
   function formatConfirmedPaymentMethod(order: PackOrderSummary): string {
-    if (
-      order.finalPriceDzd === 0 ||
-      order.paymentMethod === "promo_100" ||
-      order.discountReason === "free"
-    ) {
-      return t("sub.paymentFreeOffer");
-    }
-    if (order.paymentMethod === "slickpay" || order.paymentMethod === "edahabia_cib") {
-      return t("checkout.methodCard");
-    }
-    if (order.paymentMethod === "baridimob") return "BaridiMob";
-    if (order.paymentMethod === "ccp") return "CCP";
-    if (order.paymentMethod === "activation_code") return t("sub.paymentActivationCode");
-    return order.paymentMethod;
+    return formatPaymentMethodLabel(
+      order.paymentMethod,
+      order.finalPriceDzd,
+      order.discountReason,
+      lang
+    );
   }
 
   const confirmedStudyHref = useMemo(() => {
@@ -924,9 +911,12 @@ export default function PackCheckoutClient({
               <p className="mt-0.5 text-meta text-text-secondary">
                 {t("checkout.pendingOrderBannerDesc", {
                   ref: matchingPendingOrder.orderRef,
-                  pack: matchingPendingOrder.facultyName
-                    ? `${matchingPendingOrder.packSlug} · ${matchingPendingOrder.facultyName}`
-                    : matchingPendingOrder.packSlug,
+                  pack: formatPackDisplayName({
+                    packSlug: matchingPendingOrder.packSlug,
+                    facultyName: matchingPendingOrder.facultyName,
+                    yearLabel: matchingPendingOrder.yearLabel,
+                    lang,
+                  }),
                 })}
               </p>
             </div>
@@ -1882,11 +1872,7 @@ export default function PackCheckoutClient({
             <div>
               <dt className="text-caption text-text-tertiary">Durée</dt>
               <dd className="font-semibold text-text-primary">
-                {confirmedOrder.duration === "1y"
-                  ? t("checkout.dur1y")
-                  : confirmedOrder.duration === "3m"
-                    ? t("checkout.dur3m")
-                    : t("checkout.dur1m")}
+                {formatOrderDuration(confirmedOrder.duration, lang)}
                 {confirmedOrder.currentPeriodEnd ?? confirmedOrder.subscriptionEndDate ? (
                   <span className="ml-1.5 text-caption font-normal text-text-secondary">
                     ({t("checkout.accessUntilLabel", {

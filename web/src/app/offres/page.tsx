@@ -9,6 +9,13 @@ import { localeFor, type I18nKey, type UiLanguage } from "@/lib/i18n";
 import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { useIsNativeApp } from "@/lib/capacitor";
 import { isAllPacksFree } from "@/lib/pack-free-mode";
+import {
+  formatOrderDecisionNote,
+  formatOrderDuration,
+  formatPackDisplayName,
+  formatPaymentMethodLabel,
+  formatYearLabel,
+} from "@/lib/order-labels";
 import { cx } from "@/lib/cx";
 import {
   ActivationCodeCard,
@@ -887,11 +894,14 @@ function OffersPageContent() {
                       ? activePackAccess.kind === "residanat"
                         ? t("prem.previewResidanatTitle", { faculty: activePackAccess.facultyName })
                         : t("prem.previewExternatTitle", {
-                            year: premium.year ?? activePackAccess.yearLabel,
+                            year: formatYearLabel(premium.year ?? activePackAccess.yearLabel, lang),
                             faculty: activePackAccess.facultyName,
                           })
                       : premium.year
-                        ? t("prem.statusPremium", { faculty: premium.faculty ?? "", year: premium.year })
+                        ? t("prem.statusPremium", {
+                            faculty: premium.faculty ?? "",
+                            year: formatYearLabel(premium.year, lang),
+                          })
                         : t("prem.statusPremiumNoYear")}
                   </p>
                   <p className="mt-1 text-meta text-text-secondary">
@@ -979,23 +989,12 @@ function OffersPageContent() {
                         : order.status === "rejected"
                           ? t("sub.statusRejected")
                           : t("sub.statusPending");
-                    const paymentMethodLabel =
-                      order.finalPriceDzd === 0 ||
-                      order.paymentMethod === "promo_100" ||
-                      order.discountReason === "free" ||
-                      !order.paymentMethod
-                        ? t("sub.paymentFreeOffer")
-                        : order.paymentMethod === "baridimob"
-                          ? "BaridiMob"
-                          : order.paymentMethod === "ccp"
-                            ? "CCP"
-                            : order.paymentMethod === "slickpay"
-                              ? t("checkout.methodSlickPay")
-                              : order.paymentMethod === "edahabia_cib"
-                                ? "Edahabia / CIB (Chargily)"
-                                : order.paymentMethod === "activation_code"
-                                  ? t("sub.paymentActivationCode")
-                                  : order.paymentMethod;
+                    const paymentMethodLabel = formatPaymentMethodLabel(
+                      order.paymentMethod,
+                      order.finalPriceDzd,
+                      order.discountReason,
+                      lang
+                    );
                     return (
                       <Card as="li" key={order.id} className="flex flex-col gap-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1004,17 +1003,15 @@ function OffersPageContent() {
                               {order.orderRef}
                             </code>
                             <span className="font-semibold text-text-primary">
-                              {order.packSlug}
-                              {order.facultyName ? ` · ${order.facultyName}` : ""}
+                              {formatPackDisplayName({
+                                packSlug: order.packSlug,
+                                facultyName: order.facultyName,
+                                yearLabel: order.yearLabel,
+                                lang,
+                              })}
                             </span>
                             <span className="text-caption text-text-secondary">
-                              (
-                              {order.duration === "1y"
-                                ? t("checkout.dur1y")
-                                : order.duration === "3m"
-                                  ? t("checkout.dur3m")
-                                  : t("checkout.dur1m")}
-                              )
+                              ({formatOrderDuration(order.duration, lang)})
                             </span>
                           </div>
                           <span
@@ -1062,7 +1059,9 @@ function OffersPageContent() {
                           </span>
                         </div>
                         {order.decisionNote ? (
-                          <p className="text-caption text-text-tertiary">{order.decisionNote}</p>
+                          <p className="text-caption text-text-tertiary">
+                            {formatOrderDecisionNote(order.decisionNote, lang)}
+                          </p>
                         ) : null}
                       </Card>
                     );

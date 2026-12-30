@@ -15,6 +15,7 @@ import {
 import {
   approvePackOrder,
   enrichPackOrderForResponse,
+  formatFrenchPackLabel,
   handleSlickPayWebhookPayload,
 } from "./pack-orders";
 import { buildAdminOrdersWhere } from "../routes/admin.routes";
@@ -431,8 +432,37 @@ describe("Admin orders traceability filtering & best-effort receipt email", () =
     assert.equal((capturedEmail as Record<string, unknown>).orderRef, "HM-EMAIL-1");
     assert.equal((capturedEmail as Record<string, unknown>).providerCheckoutId, "sp_inv_777");
     assert.equal(
+      (capturedEmail as Record<string, unknown>).packLabel,
+      "Résidanat · Faculté de Médecine d'Alger"
+    );
+    assert.equal(
       (capturedEmail as Record<string, unknown>).paymentMethodLabel,
       "Carte CIB / Edahabia (Slick-Pay)"
+    );
+  });
+
+  it("formatFrenchPackLabel normalizes raw slugs and Year 1..6 into clean French labels", () => {
+    assert.equal(
+      formatFrenchPackLabel({
+        packSlug: "externat-y2",
+        facultyName: "Faculté de Médecine d'Alger",
+        yearLabel: "Year 2",
+      }),
+      "Externat 2ème année · Faculté de Médecine d'Alger"
+    );
+    assert.equal(
+      formatFrenchPackLabel({
+        packSlug: "residanat-fac-oran",
+        facultyName: "Faculté de Médecine d'Oran",
+        yearLabel: "Résidanat",
+      }),
+      "Résidanat · Faculté de Médecine d'Oran"
+    );
+    assert.equal(
+      formatFrenchPackLabel({
+        packSlug: "annales-national",
+      }),
+      "Annales Officielles"
     );
   });
 });

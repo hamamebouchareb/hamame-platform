@@ -225,7 +225,7 @@ async function chargilyWebhook(req: Request, res: Response, next: NextFunction) 
                 await approvePackOrder(prisma, {
                   orderId: packOrder.id,
                   deciderId: null,
-                  decisionNote: "Paid via Chargily webhook (Edahabia/CIB)",
+                  decisionNote: "Payé automatiquement via webhook Chargily (Edahabia / CIB)",
                   paymentCaptured: true,
                   idempotentIfApproved: true,
                 });

@@ -44,6 +44,7 @@ import {
 import {
   approvePackOrder,
   enrichPackOrderForResponse,
+  formatFrenchPackLabel,
   grantStrictPackSubscriptionTx,
   isChargilyTerminalFailure,
   redeemActivationCodeGrantTx,
@@ -1828,7 +1829,7 @@ async function confirmPackOrder(req: Request, res: Response, next: NextFunction)
           const result = await approvePackOrder(prisma, {
             orderId: order.id,
             deciderId: null,
-            decisionNote: "Paid via Chargily (Edahabia/CIB)",
+            decisionNote: "Payé via Chargily (Edahabia / CIB)",
             paymentCaptured: true,
             idempotentIfApproved: true,
           });
@@ -2133,7 +2134,7 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
               groupMemberEmails: groupMemberEmails ?? Prisma.JsonNull,
               status: "approved",
               approvedAt: now,
-              decisionNote: "100% promo code instant unlock",
+              decisionNote: "Activation instantanée (code promo 100 %)",
             },
           });
 
@@ -2310,7 +2311,12 @@ async function createPackOrder(req: Request, res: Response, next: NextFunction) 
       const firstname = nameParts[0] || "Etudiant";
       const lastname = nameParts.slice(1).join(" ") || "Hamame";
       const returnUrl = `${frontendUrl()}/qcm/packs/${encodeURIComponent(scope.packKey)}/acheter?orderId=${order.id}&provider=slickpay`;
-      const packLabel = `Hamame Pack ${target.facultyName ? `${target.facultyName} — ` : ""}${target.yearLabel || effectivePackKey} (${quote.duration})`;
+      const durFr = quote.duration === "1y" ? "1 an" : quote.duration === "3m" ? "3 mois" : "1 mois";
+      const packLabel = `Hamame — ${formatFrenchPackLabel({
+        packSlug: effectivePackKey,
+        facultyName: target.facultyName,
+        yearLabel: target.yearLabel,
+      })} (${durFr})`;
 
       try {
         const invoice = await createSlickPayInvoice({

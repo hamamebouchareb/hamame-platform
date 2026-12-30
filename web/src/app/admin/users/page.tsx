@@ -9,6 +9,7 @@ import { localeFor, type UiLanguage } from "@/lib/i18n";
 import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { cx } from "@/lib/cx";
+import { formatPaymentMethodLabel, formatYearLabel } from "@/lib/order-labels";
 import {
   Button,
   Card,
@@ -1155,7 +1156,7 @@ function AdminUsersPageContent() {
                                     </p>
                                     {row.facultyName || row.yearLabel ? (
                                       <p className="mt-0.5 text-caption text-text-tertiary">
-                                        {[row.facultyName, row.yearLabel]
+                                        {[row.facultyName, formatYearLabel(row.yearLabel, lang)]
                                           .filter(Boolean)
                                           .join(" · ")}
                                       </p>
@@ -1261,9 +1262,12 @@ function AdminUsersPageContent() {
                                       data-user-orders-link
                                     >
                                       {row.latestPackOrder.orderRef} ·{" "}
-                                      {row.latestPackOrder.paymentMethod === "slickpay"
-                                        ? "Slick-Pay"
-                                        : row.latestPackOrder.paymentMethod}{" "}
+                                      {formatPaymentMethodLabel(
+                                        row.latestPackOrder.paymentMethod,
+                                        row.latestPackOrder.finalPriceDzd,
+                                        null,
+                                        lang
+                                      )}{" "}
                                       ({row.latestPackOrder.finalPriceDzd.toLocaleString("fr-FR")} DA) →
                                     </Link>
                                   ) : row.email ? (

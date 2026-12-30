@@ -279,6 +279,55 @@ export function isChargilyTerminalFailure(status: ChargilyCheckoutStatus): boole
  * checkout ended in failed / canceled / expired, so it never lingers in the admin queue.
  * Returns true when this call performed the flip.
  */
+const FRENCH_YEAR_ORDINALS: Record<number, string> = {
+  1: "1ère année",
+  2: "2ème année",
+  3: "3ème année",
+  4: "4ème année",
+  5: "5ème année",
+  6: "6ème année",
+};
+
+export function formatFrenchYearLabel(yearLabel: string | null | undefined): string {
+  const trimmed = yearLabel?.trim() ?? "";
+  if (!trimmed) return "";
+  const match = trimmed.match(/^year\s*([1-6])$/i);
+  if (match) {
+    return FRENCH_YEAR_ORDINALS[Number(match[1])] ?? trimmed;
+  }
+  return trimmed;
+}
+
+export function formatFrenchPackLabel(opts: {
+  packSlug?: string | null;
+  facultyName?: string | null;
+  yearLabel?: string | null;
+}): string {
+  const slug = opts.packSlug?.trim() ?? "";
+  const facultyName = opts.facultyName?.trim() || null;
+  const normalizedYear = formatFrenchYearLabel(opts.yearLabel);
+
+  let base = "";
+  const extMatch = slug.match(/^externat-y([1-6])$/i);
+  if (extMatch) {
+    const n = Number(extMatch[1]);
+    base = `Externat ${FRENCH_YEAR_ORDINALS[n] ?? `${n}ème année`}`;
+  } else if (/^residanat(?:-[a-z0-9-]+)?$/i.test(slug)) {
+    base = "Résidanat";
+  } else if (/^annales(?:-[a-z0-9-]+)?$/i.test(slug)) {
+    base = "Annales Officielles";
+  } else if (normalizedYear) {
+    base = normalizedYear;
+  } else {
+    base = slug;
+  }
+
+  if (facultyName) {
+    return base ? `${base} · ${facultyName}` : facultyName;
+  }
+  return base || slug;
+}
+
 export async function rejectFailedChargilyPackOrder(
   prisma: PrismaClient,
   orderId: string,
@@ -290,7 +339,7 @@ export async function rejectFailedChargilyPackOrder(
     data: {
       status: "rejected",
       rejectedAt: new Date(),
-      decisionNote: `Chargily: ${status}`,
+      decisionNote: "Paiement Chargily échoué ou annulé",
     },
   });
   return flipped.count === 1;
@@ -299,14 +348,14 @@ export async function rejectFailedChargilyPackOrder(
 export async function rejectFailedSlickPayPackOrder(
   prisma: PrismaClient,
   orderId: string,
-  status: string | null
+  _status: string | null
 ): Promise<boolean> {
   const flipped = await prisma.packOrder.updateMany({
     where: { id: orderId, status: "pending" },
     data: {
       status: "rejected",
       rejectedAt: new Date(),
-      decisionNote: `Slick-Pay: ${status ?? "failed"}`,
+      decisionNote: "Paiement Slick-Pay échoué ou annulé",
     },
   });
   return flipped.count === 1;
@@ -439,7 +488,7 @@ export async function verifyAndFulfillSlickPayOrder<
       const result = await approveOrder(prisma, {
         orderId: order.id,
         deciderId: null,
-        decisionNote: deps.decisionNote ?? "Paid via Slick-Pay (CIB / Edahabia)",
+        decisionNote: deps.decisionNote ?? "Payé via Slick-Pay (CIB / Edahabia)",
         paymentCaptured: true,
         idempotentIfApproved: true,
       });
@@ -528,7 +577,7 @@ export async function handleSlickPayWebhookPayload(
 
   const result = await verifyAndFulfillSlickPayOrder(prisma, effectiveOrder, {
     ...deps,
-    decisionNote: "Paid via Slick-Pay webhook (CIB / Edahabia)",
+    decisionNote: "Payé automatiquement via webhook Slick-Pay (CIB / Edahabia)",
   });
 
   return {
@@ -801,12 +850,17 @@ export async function approvePackOrder(
   }
 
   // Best-effort notifications (outside transaction)
+  const humanPackLabel = formatFrenchPackLabel({
+    packSlug: existing.packSlug,
+    facultyName,
+    yearLabel,
+  });
   for (const granted of txResult.grantedSubscriptions) {
     await notify({
       userId: granted.userId,
       category: "prix",
       title: "Pack activé !",
-      body: `Votre pack ${facultyName ? `${facultyName} — ` : ""}${yearLabel || existing.packSlug} est actif jusqu'au ${granted.currentPeriodEnd.toLocaleDateString("fr-FR")}.`,
+      body: `Votre pack ${humanPackLabel} est actif jusqu'au ${granted.currentPeriodEnd.toLocaleDateString("fr-FR")}.`,
     });
   }
   if (txResult.referrerRewarded && existing.referralUserId) {
@@ -833,14 +887,11 @@ export async function approvePackOrder(
           txResult.grantedSubscriptions.find((g) => g.userId === existing.userId) ??
           txResult.grantedSubscriptions[0] ??
           null;
-        const packLabel = facultyName
-          ? `${facultyName} — ${yearLabel || existing.packSlug}`
-          : yearLabel || existing.packSlug;
         await sendReceiptEmail({
           to: buyer.email,
           fullName: buyer.fullName ?? null,
           orderRef: existing.orderRef,
-          packLabel,
+          packLabel: humanPackLabel,
           duration: existing.duration,
           expiresAt: buyerGrant?.currentPeriodEnd ?? null,
           amountDzd: existing.finalPriceDzd,
@@ -991,10 +1042,11 @@ export async function revokePackOrder(
     decisionNote: formattedNote,
   });
 
-  const packLabel =
-    existing.faculty?.name && existing.year?.label
-      ? `${existing.faculty.name} — ${existing.year.label}`
-      : existing.packSlug;
+  const packLabel = formatFrenchPackLabel({
+    packSlug: existing.packSlug,
+    facultyName: existing.faculty?.name,
+    yearLabel: existing.year?.label,
+  });
 
   for (const memberId of memberIds) {
     await notify({

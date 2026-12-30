@@ -176,9 +176,11 @@ export interface PackOrderReceiptEmailInput {
 }
 
 function formatDurationFr(duration: string): string {
-  if (duration === "1y") return "1 an";
-  if (duration === "3m") return "3 mois";
-  return "1 mois";
+  const normalized = duration.trim().toLowerCase();
+  if (normalized === "1y") return "1 an";
+  if (normalized === "3m") return "3 mois";
+  if (normalized === "1m") return "1 mois";
+  return duration.trim() || "1 mois";
 }
 
 export async function sendPackOrderReceiptEmail(
