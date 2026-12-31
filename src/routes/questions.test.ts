@@ -1,7 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { NextFunction, Request, Response } from "express";
-import { buildCoverageSql, getCoverage } from "./questions.routes";
+import {
+  buildCoverageSql,
+  computeQuestionCounts,
+  countsQuerySchema,
+  getCoverage,
+} from "./questions.routes";
 import { prisma } from "../lib/prisma";
 import { invalidateResponseCache } from "../lib/response-cache";
 
@@ -121,5 +126,128 @@ test("getCoverage uses a single $queryRaw pass, sums total in memory, and preser
   } finally {
     (prisma as unknown as Record<string, unknown>).$queryRaw = origQueryRaw;
     invalidateResponseCache("counts:");
+  }
+});
+
+test("countsQuerySchema parses optional Smart Study Filter booleans and defaults to undefined", () => {
+  const omitted = countsQuerySchema.parse({});
+  assert.equal(omitted.onlyUnanswered, undefined);
+  assert.equal(omitted.onlyIncorrect, undefined);
+  assert.equal(omitted.onlyFavorites, undefined);
+  assert.equal(omitted.withImagesOnly, undefined);
+
+  const enabled = countsQuerySchema.parse({
+    onlyUnanswered: "true",
+    onlyIncorrect: "1",
+    onlyFavorites: "false",
+    withImagesOnly: "0",
+  });
+  assert.equal(enabled.onlyUnanswered, true);
+  assert.equal(enabled.onlyIncorrect, true);
+  assert.equal(enabled.onlyFavorites, false);
+  assert.equal(enabled.withImagesOnly, false);
+});
+
+test("computeQuestionCounts returns empty payload immediately for guest with onlyIncorrect or onlyFavorites", async () => {
+  const origQueryRaw = prisma.$queryRaw;
+  let rawCalls = 0;
+  (prisma as unknown as Record<string, unknown>).$queryRaw = async () => {
+    rawCalls += 1;
+    return [];
+  };
+
+  try {
+    const emptyExpected = {
+      total: 0,
+      byType: [],
+      byUnit: [],
+      byModule: [],
+      sittings: [],
+      byPeriod: [],
+      byCategory: [],
+      bySubcategory: [],
+      byExamYear: [],
+      byFaculty: [],
+      bySittingFaculty: [],
+    };
+
+    const guestIncorrect = await computeQuestionCounts({ onlyIncorrect: true }, null, null, null);
+    assert.deepEqual(guestIncorrect, emptyExpected);
+    assert.equal(rawCalls, 0);
+
+    const guestFavorites = await computeQuestionCounts({ onlyFavorites: true }, null, null, null);
+    assert.deepEqual(guestFavorites, emptyExpected);
+    assert.equal(rawCalls, 0);
+
+    // Guest with onlyUnanswered treats as no-op and queries normally
+    const guestUnanswered = await computeQuestionCounts({ onlyUnanswered: true }, null, null, null);
+    assert.equal(guestUnanswered.total, 0);
+    assert.equal(rawCalls, 1);
+  } finally {
+    (prisma as unknown as Record<string, unknown>).$queryRaw = origQueryRaw;
+  }
+});
+
+test("computeQuestionCounts short-circuits when authenticated user has no incorrect or favorite questions", async () => {
+  const origQueryRaw = prisma.$queryRaw;
+  const target = prisma as unknown as Record<string, unknown>;
+  const origNoteDesc = Object.getOwnPropertyDescriptor(target, "note");
+
+  let rawCalls = 0;
+  let noteCalls = 0;
+  target.$queryRaw = async () => {
+    rawCalls += 1;
+    // All latest attempts are correct -> 0 incorrect IDs
+    return [{ question_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", is_correct: true }];
+  };
+  Object.defineProperty(target, "note", {
+    value: {
+      findMany: async () => {
+        noteCalls += 1;
+        return [];
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    const userId = "44444444-4444-4444-8444-444444444444";
+    const resIncorrect = await computeQuestionCounts({ onlyIncorrect: true }, null, null, userId);
+    assert.equal(resIncorrect.total, 0);
+    assert.equal(rawCalls, 1); // Only the DISTINCT ON attempt query ran; main counts CTE was skipped.
+
+    const resFavorites = await computeQuestionCounts({ onlyFavorites: true }, null, null, userId);
+    assert.equal(resFavorites.total, 0);
+    assert.equal(noteCalls, 1);
+    assert.equal(rawCalls, 1); // Main counts CTE was skipped.
+  } finally {
+    target.$queryRaw = origQueryRaw;
+    if (origNoteDesc) Object.defineProperty(target, "note", origNoteDesc);
+    else delete target.note;
+  }
+});
+
+test("computeQuestionCounts includes QUESTION_HAS_IMAGE_SQL and NOT EXISTS for withImagesOnly + onlyUnanswered", async () => {
+  const origQueryRaw = prisma.$queryRaw;
+  let capturedSql = "";
+  (prisma as unknown as Record<string, unknown>).$queryRaw = async (query: { sql?: string }) => {
+    capturedSql = query?.sql ?? "";
+    return [{ kind: "total", k1: null, k2: null, y: null, cnt: 42 }];
+  };
+
+  try {
+    const userId = "44444444-4444-4444-8444-444444444444";
+    const res = await computeQuestionCounts(
+      { withImagesOnly: true, onlyUnanswered: true },
+      null,
+      null,
+      userId
+    );
+    assert.equal(res.total, 42);
+    assert.match(capturedSql, /body_richtext->'images'/);
+    assert.match(capturedSql, /NOT EXISTS\s*\(/);
+  } finally {
+    (prisma as unknown as Record<string, unknown>).$queryRaw = origQueryRaw;
   }
 });

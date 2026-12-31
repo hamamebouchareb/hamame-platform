@@ -8,7 +8,11 @@ import { limitQuestionReads } from "../middleware/rateLimit";
 import { limitQcmBurst, requireQcmAccess, triggerQcmAbuseCheck } from "../middleware/qcmGuard";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { buildQuestionWhere, UNSPECIFIED_SITTING_FACULTY } from "../lib/question-filters";
+import {
+  buildQuestionWhere,
+  QUESTION_HAS_IMAGE_SQL,
+  UNSPECIFIED_SITTING_FACULTY,
+} from "../lib/question-filters";
 import {
   buildEntitledCountsSqlClause,
   buildEntitledQuestionPrismaFilter,
@@ -281,7 +285,7 @@ const optionalBooleanQueryParam = z.preprocess((value) => {
   return value;
 }, z.boolean().optional());
 
-const countsQuerySchema = z.object({
+export const countsQuerySchema = z.object({
   facultyId: z.string().uuid().optional(),
   facultyIds: uuidArrayQueryParam,
   yearId: z.string().uuid().optional(),
@@ -314,6 +318,11 @@ const countsQuerySchema = z.object({
   subcategories: facetArrayQueryParam,
   period: z.string().min(1).max(120).optional(),
   periods: facetArrayQueryParam,
+  // Smart Study Filters (all optional, default false/undefined).
+  onlyUnanswered: optionalBooleanQueryParam,
+  onlyIncorrect: optionalBooleanQueryParam,
+  onlyFavorites: optionalBooleanQueryParam,
+  withImagesOnly: optionalBooleanQueryParam,
 });
 
 // Stale-While-Revalidate (SWR) in-memory LRU cache (max 300 entries):
@@ -411,10 +420,27 @@ export function accumulateSittingFacultyRow(
   return count;
 }
 
-async function computeQuestionCounts(
+function emptyCountsPayload() {
+  return {
+    total: 0,
+    byType: [] as Array<{ type: string; count: number }>,
+    byUnit: [] as Array<{ unitId: string; count: number }>,
+    byModule: [] as Array<{ moduleId: string; count: number }>,
+    sittings: [] as Array<{ examYear: number | null; sittingLabel: string | null; count: number }>,
+    byPeriod: [] as Array<{ period: string; count: number }>,
+    byCategory: [] as Array<{ category: string; count: number }>,
+    bySubcategory: [] as Array<{ subcategory: string; count: number }>,
+    byExamYear: [] as Array<{ examYear: number; count: number }>,
+    byFaculty: [] as Array<{ facultyId: string; count: number }>,
+    bySittingFaculty: [] as Array<{ faculty: string; count: number }>,
+  };
+}
+
+export async function computeQuestionCounts(
   params: z.infer<typeof countsQuerySchema>,
   viewerUniversityId: string | null,
-  entitlementSqlClause: Prisma.Sql | null = null
+  entitlementSqlClause: Prisma.Sql | null = null,
+  userId: string | null = null
 ) {
   const {
     facultyId,
@@ -442,6 +468,10 @@ async function computeQuestionCounts(
     subcategories,
     period,
     periods,
+    onlyUnanswered,
+    onlyIncorrect,
+    onlyFavorites,
+    withImagesOnly,
   } = params;
 
   const typeList = type ? [type] : types;
@@ -464,6 +494,60 @@ async function computeQuestionCounts(
   if (source) baseClauses.push(Prisma.sql`q.source = ${source}`);
   if (hasExamYear) baseClauses.push(Prisma.sql`q.exam_year IS NOT NULL`);
   if (entitlementSqlClause) baseClauses.push(entitlementSqlClause);
+  if (withImagesOnly) baseClauses.push(QUESTION_HAS_IMAGE_SQL);
+
+  if (onlyUnanswered || onlyIncorrect || onlyFavorites) {
+    if (!userId) {
+      if (onlyIncorrect || onlyFavorites) {
+        return emptyCountsPayload();
+      }
+      // For guests, onlyUnanswered is a no-op (all questions are unseen).
+    } else {
+      if (onlyIncorrect) {
+        const latestRows = await prisma.$queryRaw<{ question_id: string; is_correct: boolean | null }[]>`
+          SELECT DISTINCT ON (sq.question_id)
+            sq.question_id,
+            a.is_correct
+          FROM attempts a
+          INNER JOIN session_questions sq ON sq.id = a.session_question_id
+          INNER JOIN study_sessions s ON s.id = sq.session_id
+          WHERE s.user_id = ${userId}::uuid
+          ORDER BY sq.question_id, a.answered_at DESC, a.id DESC`;
+        const incorrectIds = latestRows
+          .filter((r) => r.is_correct === false)
+          .map((r) => r.question_id);
+        if (incorrectIds.length === 0) {
+          return emptyCountsPayload();
+        }
+        baseClauses.push(Prisma.sql`q.id = ANY(${incorrectIds}::uuid[])`);
+      }
+
+      if (onlyFavorites) {
+        const favNotes = await prisma.note.findMany({
+          where: { userId, isFavorite: true, questionId: { not: null } },
+          select: { questionId: true },
+          distinct: ["questionId"],
+        });
+        const favoriteIds = favNotes
+          .map((n) => n.questionId)
+          .filter((qid): qid is string => typeof qid === "string" && qid.length > 0);
+        if (favoriteIds.length === 0) {
+          return emptyCountsPayload();
+        }
+        baseClauses.push(Prisma.sql`q.id = ANY(${favoriteIds}::uuid[])`);
+      }
+
+      if (onlyUnanswered && !onlyIncorrect) {
+        baseClauses.push(Prisma.sql`NOT EXISTS (
+          SELECT 1
+          FROM session_questions sq
+          INNER JOIN study_sessions s ON s.id = sq.session_id
+          INNER JOIN attempts a ON a.session_question_id = sq.id
+          WHERE sq.question_id = q.id AND s.user_id = ${userId}::uuid
+        )`);
+      }
+    }
+  }
   const enforcedSittingFac = lockedSittingFaculty ?? sittingFaculty;
   if (enforcedSittingFac) {
     baseClauses.push(
@@ -919,6 +1003,7 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
       parsed.subcategories ? [...parsed.subcategories].sort() : null,
       parsed.period ?? null,
       parsed.periods ? [...parsed.periods].sort() : null,
+      Boolean(parsed.withImagesOnly),
     ]);
 
     const lockScope = {
@@ -927,6 +1012,21 @@ async function getQuestionCounts(req: Request, res: Response, next: NextFunction
       packKey: parsed.packKey,
       hasExamYear: parsed.hasExamYear,
     };
+
+    const hasUserSmartFilter = Boolean(
+      parsed.onlyUnanswered || parsed.onlyIncorrect || parsed.onlyFavorites
+    );
+    if (hasUserSmartFilter) {
+      const payload = await computeQuestionCounts(
+        parsed,
+        viewerUniversityId,
+        entitlementSqlClause,
+        req.auth?.userId ?? null
+      );
+      res.status(200).json(attachEntitlementLocks(payload, entitlements, lockScope, configsMap));
+      return;
+    }
+
     const cached = getCachedCounts(cacheKey);
     if (cached !== undefined) {
       res

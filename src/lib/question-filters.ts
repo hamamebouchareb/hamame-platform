@@ -22,6 +22,15 @@ export const EXCLUDED_RESIDANAT_EXTERNAT_MODULES = [
   "Biostatistiques",
 ] as const;
 
+// Reusable SQL predicate matching questions that contain at least one image in
+// questions.body_richtext (JSONB): either a non-empty `images` array, a hosted
+// media URL, or an inline `[Image:...]` placeholder. Assumes table alias `q`.
+export const QUESTION_HAS_IMAGE_SQL: Prisma.Sql = Prisma.sql`(
+  (jsonb_typeof(q.body_richtext->'images') = 'array' AND jsonb_array_length(q.body_richtext->'images') > 0)
+  OR q.body_richtext::text LIKE '%https://media.hamame.app/%'
+  OR q.body_richtext::text LIKE '%[Image:%'
+)`;
+
 // Shared question-matching filter logic for GET /api/questions (single-id filters) and
 // POST /api/sessions (array filters for the session builder). Kept in one place so the
 // unit -> module -> year -> faculty traversal isn't duplicated/drifted between the two.

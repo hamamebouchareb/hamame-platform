@@ -358,3 +358,75 @@ test("explicit opt-out suppresses the queue without changing the score; opt-in r
     assert.equal(reviewWrites.length, isEnabled ? 1 : 0);
   }
 });
+
+test("buildSessionForUser with withImagesOnly: true throws 400 NO_MATCHING_QUESTIONS when no image questions match", async () => {
+  const target = prisma as unknown as Record<string, unknown>;
+  const origQueryRaw = prisma.$queryRaw;
+  target.$queryRaw = async () => [];
+  try {
+    await withPrismaModelStubs(
+      {
+        user: { findUnique: async () => ({ universityId: null }) },
+      },
+      async () => {
+        await assert.rejects(
+          () =>
+            buildSessionForUser("11111111-1111-4111-8111-111111111111", {
+              name: "Images only",
+              mode: "practice",
+              withImagesOnly: true,
+              size: 10,
+              enforceDailyLimit: false,
+            }),
+          (err: unknown) =>
+            err instanceof ApiError &&
+            err.statusCode === 400 &&
+            err.code === "NO_MATCHING_QUESTIONS" &&
+            err.message === "Aucune question avec image ne correspond à ce filtre."
+        );
+      }
+    );
+  } finally {
+    target.$queryRaw = origQueryRaw;
+  }
+});
+
+test("buildSessionForUser with withImagesOnly: true restricts candidate fetch to matching image questionIds", async () => {
+  const imgQid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const target = prisma as unknown as Record<string, unknown>;
+  const origQueryRaw = prisma.$queryRaw;
+  let capturedWhere: Record<string, unknown> | null = null;
+  target.$queryRaw = async () => [{ id: imgQid }];
+  try {
+    await withPrismaModelStubs(
+      {
+        user: { findUnique: async () => ({ universityId: null }) },
+        question: {
+          findMany: async ({ where }: { where: Record<string, unknown> }) => {
+            capturedWhere = where;
+            return [];
+          },
+        },
+      },
+      async () => {
+        await assert.rejects(
+          () =>
+            buildSessionForUser("11111111-1111-4111-8111-111111111111", {
+              name: "Images only",
+              mode: "practice",
+              withImagesOnly: true,
+              size: 10,
+              enforceDailyLimit: false,
+            }),
+          (err: unknown) =>
+            err instanceof ApiError &&
+            err.statusCode === 400 &&
+            err.code === "NO_MATCHING_QUESTIONS"
+        );
+        assert.deepEqual((capturedWhere as { id?: { in?: string[] } } | null)?.id?.in, [imgQid]);
+      }
+    );
+  } finally {
+    target.$queryRaw = origQueryRaw;
+  }
+});

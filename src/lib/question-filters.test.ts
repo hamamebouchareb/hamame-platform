@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildQuestionWhere,
   EXCLUDED_RESIDANAT_EXTERNAT_MODULES,
+  QUESTION_HAS_IMAGE_SQL,
   type QuestionFilterInput,
 } from "./question-filters";
 
@@ -112,5 +113,16 @@ describe("buildQuestionWhere (BR-2)", () => {
       },
     ]);
     assert.ok(!EXCLUDED_RESIDANAT_EXTERNAT_MODULES.includes("Cytologie" as never));
+  });
+});
+
+describe("QUESTION_HAS_IMAGE_SQL", () => {
+  it("exports a non-empty SQL predicate covering JSONB images array, media URL, and [Image: marker", () => {
+    assert.ok(QUESTION_HAS_IMAGE_SQL && typeof QUESTION_HAS_IMAGE_SQL.sql === "string");
+    assert.ok(QUESTION_HAS_IMAGE_SQL.sql.trim().length > 0);
+    assert.match(QUESTION_HAS_IMAGE_SQL.sql, /jsonb_typeof\(q\.body_richtext->'images'\)\s*=\s*'array'/);
+    assert.match(QUESTION_HAS_IMAGE_SQL.sql, /jsonb_array_length\(q\.body_richtext->'images'\)\s*>\s*0/);
+    assert.match(QUESTION_HAS_IMAGE_SQL.sql, /https:\/\/media\.hamame\.app\//);
+    assert.match(QUESTION_HAS_IMAGE_SQL.sql, /\[Image:%/);
   });
 });

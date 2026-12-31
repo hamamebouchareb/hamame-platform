@@ -14,7 +14,7 @@ import {
 } from "../middleware/qcmGuard";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { buildQuestionWhere } from "../lib/question-filters";
+import { buildQuestionWhere, QUESTION_HAS_IMAGE_SQL } from "../lib/question-filters";
 import { isExamAnswerExpired } from "../lib/exam-deadline";
 import { sortQuestionIdsByKey } from "../lib/session-sort";
 import {
@@ -361,6 +361,7 @@ const createSessionSchema = z.object({
   onlyUnanswered: z.boolean().optional().default(false),
   onlyIncorrect: z.boolean().optional().default(false),
   onlyFavorites: z.boolean().optional().default(false),
+  withImagesOnly: z.boolean().optional().default(false),
   size: z.number().int().min(1).max(5000),
   isOfficialMock: z.boolean().optional().default(false),
   timeLimitSeconds: z.number().int().min(1).optional(),
@@ -409,6 +410,7 @@ export interface BuildSessionParams {
   onlyUnanswered?: boolean;
   onlyIncorrect?: boolean;
   onlyFavorites?: boolean;
+  withImagesOnly?: boolean;
   size: number;
   isOfficialMock?: boolean;
   timeLimitSeconds?: number;
@@ -454,6 +456,7 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     onlyUnanswered = false,
     onlyIncorrect = false,
     onlyFavorites = false,
+    withImagesOnly = false,
     size,
     isOfficialMock = false,
     timeLimitSeconds,
@@ -624,6 +627,55 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     }
   }
 
+  if (withImagesOnly) {
+    const imgCategories = category ? [category] : categories ?? [];
+    const imgClauses: Prisma.Sql[] = [Prisma.sql`q.status = 'approved'`, QUESTION_HAS_IMAGE_SQL];
+    if (effectiveQuestionIds && effectiveQuestionIds.length > 0) {
+      imgClauses.push(Prisma.sql`q.id = ANY(${effectiveQuestionIds}::uuid[])`);
+    }
+    if (unitIds && unitIds.length > 0) {
+      imgClauses.push(Prisma.sql`q.unit_id = ANY(${unitIds}::uuid[])`);
+    }
+    if (moduleIds && moduleIds.length > 0) {
+      imgClauses.push(Prisma.sql`u.module_id = ANY(${moduleIds}::uuid[])`);
+    }
+    if (yearLabel) {
+      imgClauses.push(Prisma.sql`y.label = ${yearLabel}`);
+    }
+    if (imgCategories.length > 0) {
+      if (imgCategories.includes("Autre")) {
+        imgClauses.push(
+          Prisma.sql`(q.category = ANY(${imgCategories}::text[]) OR q.category IS NULL OR q.category = '')`
+        );
+      } else {
+        imgClauses.push(Prisma.sql`q.category = ANY(${imgCategories}::text[])`);
+      }
+    }
+    const imgJoinSql = yearLabel
+      ? Prisma.sql`INNER JOIN units u ON u.id = q.unit_id INNER JOIN modules m ON m.id = u.module_id INNER JOIN years y ON y.id = m.year_id`
+      : moduleIds && moduleIds.length > 0
+        ? Prisma.sql`INNER JOIN units u ON u.id = q.unit_id`
+        : Prisma.empty;
+    const imgRows = await prisma.$queryRaw<{ id: string }[]>`
+      SELECT q.id
+      FROM questions q
+      ${imgJoinSql}
+      WHERE ${Prisma.join(imgClauses, " AND ")}`;
+    const imgIds = new Set(imgRows.map((r) => r.id));
+    if (effectiveQuestionIds) {
+      effectiveQuestionIds = effectiveQuestionIds.filter((qid) => imgIds.has(qid));
+    } else {
+      effectiveQuestionIds = [...imgIds];
+    }
+    if (effectiveQuestionIds.length === 0) {
+      throw new ApiError(
+        400,
+        "NO_MATCHING_QUESTIONS",
+        "Aucune question avec image ne correspond à ce filtre."
+      );
+    }
+  }
+
   const baseWhere = buildQuestionWhere({
     ids: effectiveQuestionIds,
     unitIds,
@@ -731,13 +783,18 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
 
   if (effectiveQuestionIds && effectiveQuestionIds.length > 0) {
     candidates = await fetchCandidates({ where });
-    if ((onlyIncorrect || onlyFavorites) && candidates.length === 0) {
+    if (answeredIds && answeredIds.size > 0) {
+      candidates = candidates.filter((q) => !answeredIds!.has(q.id));
+    }
+    if ((onlyIncorrect || onlyFavorites || withImagesOnly || onlyUnanswered) && candidates.length === 0) {
       throw new ApiError(
         400,
         "NO_MATCHING_QUESTIONS",
-        onlyFavorites
-          ? "Aucune question favorite ne correspond à ce filtre."
-          : "Aucune question ne correspond à ce filtre."
+        withImagesOnly
+          ? "Aucune question avec image ne correspond à ce filtre."
+          : onlyFavorites
+            ? "Aucune question favorite ne correspond à ce filtre."
+            : "Aucune question ne correspond à ce filtre."
       );
     }
   } else if (hasSelectiveFilter) {
@@ -1008,6 +1065,7 @@ async function createSession(req: Request, res: Response, next: NextFunction) {
       onlyUnanswered: body.onlyUnanswered,
       onlyIncorrect: body.onlyIncorrect,
       onlyFavorites: body.onlyFavorites,
+      withImagesOnly: body.withImagesOnly,
       size: body.size,
       isOfficialMock: body.isOfficialMock,
       timeLimitSeconds: body.timeLimitSeconds,
