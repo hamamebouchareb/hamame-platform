@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 import {
   getOrLoadCached,
+  getOrLoadCachedSWR,
   invalidateResponseCache,
   resetResponseCacheForTests,
 } from "./response-cache";
@@ -129,5 +130,129 @@ describe("response-cache", () => {
     assert.equal(currCalls, 2);
     assert.equal(countAfter, "cov-v1");
     assert.equal(countCalls, 1);
+  });
+
+  it("SWR returns stale value immediately past fresh TTL and refreshes in background", async () => {
+    let version = 0;
+    const loader = async () => {
+      version += 1;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return { version };
+    };
+
+    const initial = await getOrLoadCachedSWR("counts:packs:swr", 40, 5_000, loader, {
+      bypassTestMode: true,
+    });
+    assert.deepEqual(initial, { version: 1 });
+
+    // Wait past fresh TTL (40ms) while staying inside stale window (5s).
+    await new Promise((resolve) => setTimeout(resolve, 55));
+
+    const staleHit = await getOrLoadCachedSWR("counts:packs:swr", 40, 5_000, loader, {
+      bypassTestMode: true,
+    });
+    assert.deepEqual(staleHit, { version: 1 });
+
+    // Wait for the 15ms background refresh to complete (still within the new 40ms fresh TTL).
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const refreshed = await getOrLoadCachedSWR("counts:packs:swr", 40, 5_000, loader, {
+      bypassTestMode: true,
+    });
+    assert.deepEqual(refreshed, { version: 2 });
+    assert.equal(version, 2);
+  });
+
+  it("SWR coalesces concurrent stale hits into a single background refresh", async () => {
+    let calls = 0;
+    const loader = async () => {
+      calls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return { calls };
+    };
+
+    await getOrLoadCachedSWR("public:stats:coalesce", 10, 5_000, loader, {
+      bypassTestMode: true,
+    });
+    assert.equal(calls, 1);
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const staleResults = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        getOrLoadCachedSWR("public:stats:coalesce", 10, 5_000, loader, {
+          bypassTestMode: true,
+        })
+      )
+    );
+    for (const r of staleResults) {
+      assert.deepEqual(r, { calls: 1 });
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(calls, 2);
+  });
+
+  it("SWR swallows background refresh failure safely without rejecting caller", async () => {
+    let attempts = 0;
+    const initial = await getOrLoadCachedSWR(
+      "curriculum:swr-fail",
+      10,
+      5_000,
+      async () => {
+        attempts += 1;
+        return { ok: "v1" };
+      },
+      { bypassTestMode: true }
+    );
+    assert.deepEqual(initial, { ok: "v1" });
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    // Caller must still receive stale value even when background refresh throws.
+    const staleVal = await getOrLoadCachedSWR(
+      "curriculum:swr-fail",
+      10,
+      5_000,
+      async () => {
+        attempts += 1;
+        throw new Error("Simulated transient DB failure");
+      },
+      { bypassTestMode: true }
+    );
+    assert.deepEqual(staleVal, { ok: "v1" });
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(attempts, 2);
+  });
+
+  it("invalidateResponseCache evicts stale entries and prevents stale reads", async () => {
+    let calls = 0;
+    await getOrLoadCachedSWR(
+      "counts:packs:evict",
+      10,
+      60_000,
+      async () => {
+        calls += 1;
+        return "old";
+      },
+      { bypassTestMode: true }
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    invalidateResponseCache("counts:packs:");
+
+    const after = await getOrLoadCachedSWR(
+      "counts:packs:evict",
+      10,
+      60_000,
+      async () => {
+        calls += 1;
+        return "fresh";
+      },
+      { bypassTestMode: true }
+    );
+    assert.equal(after, "fresh");
+    assert.equal(calls, 2);
   });
 });

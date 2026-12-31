@@ -9,7 +9,11 @@ import { limitWalletActions } from "../middleware/rateLimit";
 import { uuidParam } from "../lib/common-schemas";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { getOrLoadCached, invalidateResponseCache } from "../lib/response-cache";
+import {
+  getOrLoadCached,
+  getOrLoadCachedSWR,
+  invalidateResponseCache,
+} from "../lib/response-cache";
 import {
   EXCLUDED_RESIDANAT_EXTERNAT_MODULES,
   UNSPECIFIED_SITTING_FACULTY,
@@ -637,6 +641,21 @@ function shouldHideEmptyPack(totalQuestions: number, hasOwnedAccess: boolean): b
   return totalQuestions <= 0 && !hasOwnedAccess;
 }
 
+const PACKS_CATALOG_FRESH_TTL_MS = 15 * 60 * 1000;
+const PACKS_CATALOG_STALE_TTL_MS = 60 * 60 * 1000;
+
+export async function warmPacksCatalogCache(): Promise<void> {
+  const configsMap = await loadPackConfigsMap(prisma);
+  const excludedAnnalesFacSlugs = getExcludedFreeAnnalesFacultySlugs(configsMap);
+  const cacheKey = `__global__::national::${excludedAnnalesFacSlugs.join(",")}`;
+  await getOrLoadCachedSWR(
+    `counts:packs:list:${cacheKey}`,
+    PACKS_CATALOG_FRESH_TTL_MS,
+    PACKS_CATALOG_STALE_TTL_MS,
+    () => loadPacksCatalogBase(null, null, excludedAnnalesFacSlugs)
+  );
+}
+
 async function listPacks(req: Request, res: Response, next: NextFunction) {
   try {
     const query = req.query as unknown as z.infer<typeof listPacksQuerySchema>;
@@ -651,23 +670,12 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
       !isUnrestricted && !facultySlug ? getExcludedFreeAnnalesFacultySlugs(configsMap) : [];
     const cacheKey = `${viewerUniversityId ?? "__global__"}::${facultySlug ?? "national"}::${excludedAnnalesFacSlugs.join(",")}`;
 
-    let catalog: ListCatalogPayload;
-    const cached = listCatalogCache.get(cacheKey);
-    if (cached) {
-      catalog = cached.value;
-      if (cached.isStale) {
-        listCatalogCache.refreshInBackground(cacheKey, () =>
-          loadPacksCatalogBase(viewerUniversityId, facultySlug, excludedAnnalesFacSlugs)
-        );
-      }
-    } else {
-      catalog = await getOrLoadCached(
-        `counts:packs:list:${cacheKey}`,
-        2 * 60 * 1000,
-        () => loadPacksCatalogBase(viewerUniversityId, facultySlug, excludedAnnalesFacSlugs)
-      );
-      listCatalogCache.set(cacheKey, catalog);
-    }
+    const catalog = await getOrLoadCachedSWR(
+      `counts:packs:list:${cacheKey}`,
+      PACKS_CATALOG_FRESH_TTL_MS,
+      PACKS_CATALOG_STALE_TTL_MS,
+      () => loadPacksCatalogBase(viewerUniversityId, facultySlug, excludedAnnalesFacSlugs)
+    );
 
     // Attach personal progress in 1 sequential SQL query when authenticated.
     const progressByKey = new Map<string, { resolved: number; gradable: number; correct: number }>();
@@ -882,6 +890,10 @@ async function listPacks(req: Request, res: Response, next: NextFunction) {
       .filter((item): item is NonNullable<typeof item> => item !== null);
 
     const allPacksFree = areAllVisiblePacksFree(configsMap, activeFacSlugs);
+
+    if (!userId && !req.headers?.authorization && typeof res.setHeader === "function") {
+      res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+    }
 
     res.status(200).json({
       faculties: catalog.faculties,

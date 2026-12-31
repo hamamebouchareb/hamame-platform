@@ -20,8 +20,18 @@ interface CacheEntry {
 const MAX_CACHE_ENTRIES = 150;
 const FRESH_MS = 20_000;
 const CATALOG_FRESH_MS = 5 * 60 * 1000;
-const SESSION_STORAGE_PREFIX = "hamame_swr_v1:";
+const SESSION_STORAGE_PREFIX = "hamame:api-cache:v1:";
+const LEGACY_SESSION_STORAGE_PREFIX = "hamame_swr_v1:";
+const MAX_SESSION_STORAGE_ENTRIES = 40;
+const MAX_SESSION_STORAGE_BYTES = 128 * 1024;
 const CATALOG_PATH_REGEX = /^\/(faculties|years|modules|packs\/catalog)(\/|\?|$)/;
+const SESSION_STORAGE_SKIP_PREFIXES = [
+  "/auth",
+  "/dms",
+  "/admin",
+  "/wallet",
+  "/notifications",
+] as const;
 
 const responseCache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<unknown>>();
@@ -32,12 +42,26 @@ function isCatalogPath(path: string): boolean {
   return CATALOG_PATH_REGEX.test(path);
 }
 
+function shouldPersistInSessionStorage(path: string): boolean {
+  const normalized = path.replace(/^\/api(?=\/|$)/, "");
+  for (const blocked of SESSION_STORAGE_SKIP_PREFIXES) {
+    if (
+      normalized === blocked ||
+      normalized.startsWith(`${blocked}/`) ||
+      normalized.startsWith(`${blocked}?`)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function freshTtlForPath(path: string): number {
   return isCatalogPath(path) ? CATALOG_FRESH_MS : FRESH_MS;
 }
 
 function readSessionStorageEntry(path: string): CacheEntry | undefined {
-  if (typeof window === "undefined" || !isCatalogPath(path)) return undefined;
+  if (typeof window === "undefined" || !shouldPersistInSessionStorage(path)) return undefined;
   try {
     const raw = window.sessionStorage.getItem(`${SESSION_STORAGE_PREFIX}${path}`);
     if (!raw) return undefined;
@@ -56,10 +80,48 @@ function readSessionStorageEntry(path: string): CacheEntry | undefined {
   return undefined;
 }
 
-function writeSessionStorageEntry(path: string, entry: CacheEntry): void {
-  if (typeof window === "undefined" || !isCatalogPath(path)) return;
+function pruneSessionStorageIfNeeded(incomingStorageKey: string): void {
+  if (typeof window === "undefined") return;
   try {
-    window.sessionStorage.setItem(`${SESSION_STORAGE_PREFIX}${path}`, JSON.stringify(entry));
+    const entries: Array<{ key: string; fetchedAt: number }> = [];
+    for (let i = 0; i < window.sessionStorage.length; i += 1) {
+      const storageKey = window.sessionStorage.key(i);
+      if (!storageKey || !storageKey.startsWith(SESSION_STORAGE_PREFIX)) continue;
+      if (storageKey === incomingStorageKey) continue;
+      let fetchedAt = 0;
+      try {
+        const raw = window.sessionStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<CacheEntry>;
+          if (typeof parsed.fetchedAt === "number") fetchedAt = parsed.fetchedAt;
+        }
+      } catch {
+        fetchedAt = 0;
+      }
+      entries.push({ key: storageKey, fetchedAt });
+    }
+    if (entries.length >= MAX_SESSION_STORAGE_ENTRIES) {
+      entries.sort((a, b) => a.fetchedAt - b.fetchedAt);
+      const excess = entries.length - MAX_SESSION_STORAGE_ENTRIES + 1;
+      for (let i = 0; i < excess; i += 1) {
+        window.sessionStorage.removeItem(entries[i].key);
+      }
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function writeSessionStorageEntry(path: string, entry: CacheEntry): void {
+  if (typeof window === "undefined" || !shouldPersistInSessionStorage(path)) return;
+  try {
+    const serialized = JSON.stringify(entry);
+    if (serialized.length > MAX_SESSION_STORAGE_BYTES) {
+      return;
+    }
+    const storageKey = `${SESSION_STORAGE_PREFIX}${path}`;
+    pruneSessionStorageIfNeeded(storageKey);
+    window.sessionStorage.setItem(storageKey, serialized);
   } catch {
     // Ignore quota exceeded or Safari private mode errors.
   }
@@ -128,7 +190,10 @@ export function clearApiResourceCache(): void {
       const toRemove: string[] = [];
       for (let i = 0; i < window.sessionStorage.length; i += 1) {
         const key = window.sessionStorage.key(i);
-        if (key && key.startsWith(SESSION_STORAGE_PREFIX)) {
+        if (
+          key &&
+          (key.startsWith(SESSION_STORAGE_PREFIX) || key.startsWith(LEGACY_SESSION_STORAGE_PREFIX))
+        ) {
           toRemove.push(key);
         }
       }

@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response, Router } from "express";
 import { prisma } from "../lib/prisma";
+import { getOrLoadCachedSWR, invalidateResponseCache } from "../lib/response-cache";
 import { loadPackConfigsMap, resolvePackConfig, type PackAccessMode } from "../lib/pack-scope";
 import { buildPackPricing, defaultPricesForPackSlug, DURATION_META } from "../lib/pack-pricing";
 import {
@@ -67,13 +68,11 @@ export interface LandingSummaryResponse {
   freeModeActive: boolean;
 }
 
-const CACHE_TTL_MS = 30 * 60_000;
+const PUBLIC_STATS_FRESH_TTL_MS = 15 * 60_000;
+const PUBLIC_STATS_STALE_TTL_MS = 60 * 60_000;
 const LANDING_CACHE_TTL_MS = 5 * 60_000;
 
 let cacheGeneration = 0;
-let cachedStats: { expiresAt: number; data: PublicStatsResponse } | null = null;
-let inFlightStats: Promise<PublicStatsResponse> | null = null;
-
 let cachedLandingSummary: { expiresAt: number; data: LandingSummaryResponse } | null = null;
 let inFlightLandingSummary: Promise<LandingSummaryResponse> | null = null;
 
@@ -137,10 +136,9 @@ const FEATURED_PUBLIC_PACKS: readonly {
 
 export function invalidatePublicStatsCache(): void {
   cacheGeneration += 1;
-  cachedStats = null;
   cachedLandingSummary = null;
-  inFlightStats = null;
   inFlightLandingSummary = null;
+  invalidateResponseCache("public:");
 }
 
 /**
@@ -370,42 +368,24 @@ async function getLandingSummaryCached(): Promise<LandingSummaryResponse> {
   return inFlightLandingSummary;
 }
 
-async function getPublicStatsCached(): Promise<PublicStatsResponse> {
-  const now = Date.now();
-  if (cachedStats && now < cachedStats.expiresAt) {
-    return cachedStats.data;
-  }
-  if (!inFlightStats) {
-    const gen = cacheGeneration;
-    const pending = loadPublicStats()
-      .then((data) => {
-        if (gen === cacheGeneration) {
-          cachedStats = { expiresAt: Date.now() + CACHE_TTL_MS, data };
-        }
-        return data;
-      })
-      .finally(() => {
-        if (inFlightStats === pending) {
-          inFlightStats = null;
-        }
-      });
-    inFlightStats = pending;
-  }
-  if (cachedStats) {
-    // Serve slightly stale stats immediately while refreshing in the background.
-    inFlightStats.catch(() => {});
-    return cachedStats.data;
-  }
-  return inFlightStats;
+export async function getPublicStatsCached(): Promise<PublicStatsResponse> {
+  return getOrLoadCachedSWR(
+    "public:stats",
+    PUBLIC_STATS_FRESH_TTL_MS,
+    PUBLIC_STATS_STALE_TTL_MS,
+    () => loadPublicStats()
+  );
 }
 
 const router = Router();
 
-// GET /api/public/stats — lightweight 30-minute cached live catalog statistics for `/`
-router.get("/stats", async (_req: Request, res: Response, next: NextFunction) => {
+// GET /api/public/stats — SWR cached (15m fresh / 60m stale) live catalog statistics for `/`
+router.get("/stats", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = await getPublicStatsCached();
-    res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=1800");
+    if (!req.headers?.authorization && typeof res.setHeader === "function") {
+      res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+    }
     res.status(200).json(data);
   } catch (err) {
     next(err);

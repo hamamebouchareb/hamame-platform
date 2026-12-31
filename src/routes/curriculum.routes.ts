@@ -6,10 +6,11 @@ import { optionalAuth } from "../middleware/auth";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
-import { getOrLoadCached } from "../lib/response-cache";
+import { getOrLoadCached, getOrLoadCachedSWR } from "../lib/response-cache";
 
-const CURRICULUM_CACHE_TTL_MS = 5 * 60 * 1000;
-const CURRICULUM_CACHE_CONTROL = "public, max-age=60, s-maxage=300, stale-while-revalidate=600";
+const CURRICULUM_CACHE_TTL_MS = 15 * 60 * 1000;
+const CURRICULUM_STALE_TTL_MS = 60 * 60 * 1000;
+const CURRICULUM_CACHE_CONTROL = "public, max-age=60, stale-while-revalidate=300";
 
 // docs/hamame_api_contract.md — "Curriculum" section. Faculty → Year → Module → Unit →
 // Lesson, per FR-9/FR-10. Left public (no requireAuth) so guests can browse per the
@@ -45,17 +46,23 @@ async function listFaculties(req: Request, res: Response, next: NextFunction) {
       : VISIBLE_ROLLOUT_STATUSES;
 
     const cacheKey = `curriculum:faculties:${rolloutStatus ?? "all"}:${selectable ?? "all"}`;
-    const faculties = await getOrLoadCached(cacheKey, CURRICULUM_CACHE_TTL_MS, () =>
-      prisma.faculty.findMany({
-        where: {
-          rolloutStatus: { in: [...statusesToReturn] },
-          ...(selectable === "true" ? { slug: { startsWith: "fac-" } } : {}),
-        },
-        orderBy: { name: "asc" },
-      })
+    const faculties = await getOrLoadCachedSWR(
+      cacheKey,
+      CURRICULUM_CACHE_TTL_MS,
+      CURRICULUM_STALE_TTL_MS,
+      () =>
+        prisma.faculty.findMany({
+          where: {
+            rolloutStatus: { in: [...statusesToReturn] },
+            ...(selectable === "true" ? { slug: { startsWith: "fac-" } } : {}),
+          },
+          orderBy: { name: "asc" },
+        })
     );
 
-    res.setHeader("Cache-Control", CURRICULUM_CACHE_CONTROL);
+    if (!req.headers?.authorization) {
+      res.setHeader("Cache-Control", CURRICULUM_CACHE_CONTROL);
+    }
     res.status(200).json({ faculties });
   } catch (err) {
     next(err);
@@ -69,9 +76,10 @@ async function listYearsForFaculty(req: Request, res: Response, next: NextFuncti
   try {
     const { id } = req.params;
 
-    const payload = await getOrLoadCached(
+    const payload = await getOrLoadCachedSWR(
       `curriculum:faculty-years:${id}`,
       CURRICULUM_CACHE_TTL_MS,
+      CURRICULUM_STALE_TTL_MS,
       async () => {
         // Non-existent and hidden ('planned') faculties both resolve to the same 404 here,
         // so a single query covering both cases is enough — no need to distinguish them.
@@ -106,7 +114,9 @@ async function listYearsForFaculty(req: Request, res: Response, next: NextFuncti
       }
     );
 
-    res.setHeader("Cache-Control", CURRICULUM_CACHE_CONTROL);
+    if (!req.headers?.authorization) {
+      res.setHeader("Cache-Control", CURRICULUM_CACHE_CONTROL);
+    }
     res.status(200).json(payload);
   } catch (err) {
     next(err);
@@ -115,14 +125,43 @@ async function listYearsForFaculty(req: Request, res: Response, next: NextFuncti
 
 router.get("/faculties/:id/years", validateParams(uuidParam("id")), listYearsForFaculty);
 
+export async function warmCurriculumCache(): Promise<void> {
+  await Promise.all([
+    getOrLoadCachedSWR(
+      "curriculum:faculties:all:all",
+      CURRICULUM_CACHE_TTL_MS,
+      CURRICULUM_STALE_TTL_MS,
+      () =>
+        prisma.faculty.findMany({
+          where: { rolloutStatus: { in: [...VISIBLE_ROLLOUT_STATUSES] } },
+          orderBy: { name: "asc" },
+        })
+    ),
+    getOrLoadCachedSWR(
+      "curriculum:faculties:all:true",
+      CURRICULUM_CACHE_TTL_MS,
+      CURRICULUM_STALE_TTL_MS,
+      () =>
+        prisma.faculty.findMany({
+          where: {
+            rolloutStatus: { in: [...VISIBLE_ROLLOUT_STATUSES] },
+            slug: { startsWith: "fac-" },
+          },
+          orderBy: { name: "asc" },
+        })
+    ),
+  ]);
+}
+
 // GET /api/years/:id/modules
 async function listModulesForYear(req: Request, res: Response, next: NextFunction) {
   try {
     const { id } = req.params;
 
-    const payload = await getOrLoadCached(
+    const payload = await getOrLoadCachedSWR(
       `curriculum:year-modules:${id}`,
       CURRICULUM_CACHE_TTL_MS,
+      CURRICULUM_STALE_TTL_MS,
       async () => {
         const year = await prisma.year.findUnique({
           where: { id },

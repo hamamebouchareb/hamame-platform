@@ -10,7 +10,10 @@ import { generateLeaderboardSnapshots } from "./jobs/generateLeaderboardSnapshot
 import { generateContributorsLeaderboardSnapshots } from "./jobs/generateContributorsLeaderboardSnapshots";
 import { purgeExpiredDirectMessages } from "./jobs/purgeExpiredDirectMessages";
 import { sendDailyPushReminders } from "./jobs/sendDailyPushReminders";
-import { warmPublicStatsCache } from "./routes/public.routes";
+import { prisma } from "./lib/prisma";
+import { getPublicStatsCached } from "./routes/public.routes";
+import { warmCurriculumCache } from "./routes/curriculum.routes";
+import { warmPacksCatalogCache } from "./routes/packs.routes";
 
 const port = Number(process.env.PORT ?? 3000);
 const app = createApp();
@@ -66,8 +69,30 @@ cron.schedule("0 19 * * *", () => {
   sendDailyPushReminders();
 });
 
+async function warmStartupCaches(): Promise<void> {
+  if (process.env.NODE_ENV === "test") return;
+  const startedAt = performance.now();
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    await Promise.allSettled([
+      getPublicStatsCached(),
+      warmCurriculumCache(),
+      warmPacksCatalogCache(),
+    ]);
+    const elapsedMs = Math.round(performance.now() - startedAt);
+    // eslint-disable-next-line no-console
+    console.log(`[warmup] caches primed in ${elapsedMs}ms`);
+  } catch (err) {
+    console.warn(
+      `[warmup] startup cache warm-up skipped (will populate on demand): ${
+        err instanceof Error ? err.message : err
+      }`
+    );
+  }
+}
+
 app.listen(port, () => {
   // eslint-disable-next-line no-console
   console.log(`Hamame API listening on port ${port}`);
-  warmPublicStatsCache();
+  void warmStartupCaches();
 });
