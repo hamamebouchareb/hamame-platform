@@ -3,6 +3,7 @@ import { REVOKED_DEVICE_SESSION_KEY } from "@/lib/device-id";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3000/api";
 const DEFAULT_TIMEOUT_MS = 20_000;
+const SESSION_CREATE_TIMEOUT_MS = 30_000;
 const AI_TIMEOUT_MS = 45_000;
 const GET_TIMEOUT_RETRIES = 1;
 const GET_TIMEOUT_RETRY_BACKOFF_MS = 300;
@@ -177,7 +178,13 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   }
   const method = (options.method ?? "GET").toUpperCase();
 
-  const timeoutMs = path === "/ai" || path.startsWith("/ai/") ? AI_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
+  const endpointPath = sanitizeEndpointPath(path);
+  const timeoutMs =
+    endpointPath === "/ai" || endpointPath.startsWith("/ai/")
+      ? AI_TIMEOUT_MS
+      : method === "POST" && endpointPath === "/sessions"
+        ? SESSION_CREATE_TIMEOUT_MS
+        : DEFAULT_TIMEOUT_MS;
   const externalSignal = options.signal;
   // Only idempotent GETs may be retried: replaying a POST/PUT/PATCH/DELETE
   // after a client-side timeout could duplicate writes, orders, or credits.
@@ -213,8 +220,11 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
       });
       break;
     } catch (err) {
+      if (externalSignal?.aborted) {
+        throw err;
+      }
       if (timedOut) {
-        if (attempt < maxAttempts && !externalSignal?.aborted) {
+        if (attempt < maxAttempts) {
           await new Promise((resolve) => setTimeout(resolve, GET_TIMEOUT_RETRY_BACKOFF_MS));
           if (externalSignal?.aborted) throw externalSignal.reason;
           continue;
@@ -222,9 +232,6 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
         const timeoutError = new ApiError(408, "REQUEST_TIMEOUT", localizedTimeoutMessage());
         reportApiFailureToSentry(timeoutError, method, path);
         throw timeoutError;
-      }
-      if (externalSignal?.aborted) {
-        throw err;
       }
       throw new ApiError(0, "NETWORK_ERROR", localizedNetworkMessage());
     } finally {

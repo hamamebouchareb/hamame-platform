@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useLanguage } from "@/context/LanguageContext";
 import { useAuthedPage } from "@/lib/useAuthedPage";
@@ -9,23 +9,29 @@ import { EmptyState, PageShell, isDailyLimitError } from "@/components";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-type OpenFailure = "unavailable" | "limit" | "failed";
+type OpenFailure = "unavailable" | "limit" | "failed" | "aborted";
 type OpenResult = { ok: true; sessionId: string } | { ok: false; reason: OpenFailure };
 
 // One in-flight open per question, so React strict-mode's double mount
 // does not create two practice sessions for the same link.
 const openings = new Map<string, Promise<OpenResult>>();
 
-function openSharedQuestion(questionId: string, name: string): Promise<OpenResult> {
+function openSharedQuestion(
+  questionId: string,
+  name: string,
+  signal: AbortSignal
+): Promise<OpenResult> {
   const existing = openings.get(questionId);
   if (existing) return existing;
   const pending = (async (): Promise<OpenResult> => {
     const listed = await apiFetch<{ questions: { id: string }[]; pagination: { total: number } }>(
-      `/questions?ids=${questionId}&limit=1`
+      `/questions?ids=${questionId}&limit=1`,
+      { signal }
     );
     if ((listed.pagination?.total ?? 0) < 1) return { ok: false, reason: "unavailable" };
     const { session } = await apiFetch<{ session: { id: string; questions?: unknown[] } }>("/sessions", {
       method: "POST",
+      signal,
       body: JSON.stringify({
         name,
         mode: "practice",
@@ -37,6 +43,9 @@ function openSharedQuestion(questionId: string, name: string): Promise<OpenResul
     return { ok: true, sessionId: session.id };
   })().catch((err: unknown): OpenResult => {
     openings.delete(questionId);
+    if (signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+      return { ok: false, reason: "aborted" };
+    }
     if (isDailyLimitError(err)) return { ok: false, reason: "limit" };
     if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
       return { ok: false, reason: "unavailable" };
@@ -56,18 +65,21 @@ export default function SharedQuestionPage() {
   const { t } = useLanguage();
   const [failure, setFailure] = useState<OpenFailure | null>(null);
   const [retryKey, setRetryKey] = useState(0);
+  const startAbortRef = useRef<AbortController | null>(null);
   const invalidId = !UUID_PATTERN.test(questionId);
 
   useEffect(() => {
     if (!isHydrated || !user || invalidId) return;
-    let cancelled = false;
-    void openSharedQuestion(questionId, t("share.practiceName")).then((result) => {
-      if (cancelled) return;
+    startAbortRef.current?.abort();
+    const controller = new AbortController();
+    startAbortRef.current = controller;
+    void openSharedQuestion(questionId, t("share.practiceName"), controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
       if (result.ok) router.replace(`/sessions/${result.sessionId}`);
-      else setFailure(result.reason);
+      else if (result.reason !== "aborted") setFailure(result.reason);
     });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [isHydrated, user, questionId, invalidId, retryKey, router, t]);
 

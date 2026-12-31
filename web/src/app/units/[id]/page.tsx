@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useLanguage } from "@/context/LanguageContext";
 import { useAuthedPage } from "@/lib/useAuthedPage";
@@ -39,6 +39,13 @@ export default function UnitDetailPage() {
   const [startingMode, setStartingMode] = useState<SessionMode | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
   const [quotaKey, setQuotaKey] = useState(0);
+  const startAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      startAbortRef.current?.abort();
+    };
+  }, []);
 
   const canFetch = isHydrated && !!user;
   const { data: lessonsData, error: lessonsError, isLoading: lessonsLoading, refetch: refetchLessons } = useApiResource<{
@@ -61,11 +68,15 @@ export default function UnitDetailPage() {
   );
 
   async function startSession(mode: SessionMode) {
+    startAbortRef.current?.abort();
+    const controller = new AbortController();
+    startAbortRef.current = controller;
     setStartError(null);
     setStartingMode(mode);
     try {
       const { session } = await apiFetch<{ session: SessionDetail }>("/sessions", {
         method: "POST",
+        signal: controller.signal,
         body: JSON.stringify({
           name: mode === "practice" ? t("unitDetail.practiceName") : t("unitDetail.examName"),
           mode,
@@ -74,8 +85,12 @@ export default function UnitDetailPage() {
           ...(mode === "exam" ? { timeLimitSeconds: EXAM_TIME_LIMIT_SECONDS } : {}),
         }),
       });
+      if (controller.signal.aborted) return;
       router.push(`/sessions/${session.id}`);
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return;
+      }
       if (isDailyLimitError(err)) {
         setStartError(t("quota.reachedDesc"));
         setQuotaKey((key) => key + 1);

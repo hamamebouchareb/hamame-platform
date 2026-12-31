@@ -188,6 +188,13 @@ export default function PackDetailClient({
   const [search, setSearch] = useState("");
   const [expandedCategories, setExpandedCategories] = useState<string[]>([]);
   const [previewSearch, setPreviewSearch] = useState("");
+  const launchAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      launchAbortRef.current?.abort();
+    };
+  }, []);
   const [previewExpanded, setPreviewExpanded] = useState<string[] | null>(null);
 
   const [startingKey, setStartingKey] = useState<string | null>(null);
@@ -536,13 +543,22 @@ export default function PackDetailClient({
       if (periods.length > 0) payload.periods = periods;
     }
 
+    launchAbortRef.current?.abort();
+    const controller = new AbortController();
+    launchAbortRef.current = controller;
+
     try {
       const { session } = await apiFetch<{ session: { id: string } }>("/sessions", {
         method: "POST",
+        signal: controller.signal,
         body: JSON.stringify(payload),
       });
+      if (controller.signal.aborted) return;
       router.push(`/sessions/${session.id}`);
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return;
+      }
       if (err instanceof ApiError && err.code === "PACK_LOCKED") {
         setStartError(t("packs.lockedFreeDesc"));
         setQuotaKey((k) => k + 1);
@@ -1039,29 +1055,23 @@ export default function PackDetailClient({
     );
   }
 
-  function renderBody() {
-    if (packRes.isLoading && !pack) {
-      return (
-        <div className={cx(embedded ? "mt-2" : "mt-section-gap", "flex flex-col gap-3")} aria-busy="true">
-          <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
-          <LoadingSkeleton className="h-24 w-full rounded-card" />
-          <LoadingSkeleton className="h-24 w-full rounded-card" />
-        </div>
-      );
-    }
-
-    if (packRes.error) {
-      return (
-        <ErrorState className={embedded ? "mt-2" : "mt-section-gap"} message={packRes.error} onRetry={packRes.refetch} />
-      );
-    }
-
-    if (!pack) return null;
-
+  let body: ReactNode = null;
+  if (packRes.isLoading && !pack) {
+    body = (
+      <div className={cx(embedded ? "mt-2" : "mt-section-gap", "flex flex-col gap-3")} aria-busy="true">
+        <LoadingSkeleton className="h-44 w-full rounded-card-lg" />
+        <LoadingSkeleton className="h-24 w-full rounded-card" />
+        <LoadingSkeleton className="h-24 w-full rounded-card" />
+      </div>
+    );
+  } else if (packRes.error) {
+    body = (
+      <ErrorState className={embedded ? "mt-2" : "mt-section-gap"} message={packRes.error} onRetry={packRes.refetch} />
+    );
+  } else if (pack && isPackLocked) {
         // Direct-URL read-only syllabus preview for locked Premium packs:
         // shows modules, courses, and counts to boost conversions without ever
         // exposing questions, stems, options, answers, or session launchers.
-        if (isPackLocked) {
           const fmt = (n: number) => new Intl.NumberFormat(localeFor(lang)).format(n);
           const startingPriceDzd =
             pack.pricing?.startingPriceDzd ?? (pack.kind === "residanat" ? 700 : 500);
@@ -1088,7 +1098,7 @@ export default function PackDetailClient({
             { icon: "simulations", label: t("packs.previewFeatureExam") },
           ];
 
-          return (
+          body = (
             <div
               data-pack-syllabus-preview
               className={cx(
@@ -1445,9 +1455,8 @@ export default function PackDetailClient({
               </Card>
             </div>
           );
-        }
-
-        return (
+  } else if (pack) {
+        body = (
         <>
           {/* SUPER RÉSIDANAT 2-TAB SWITCHER */}
           {isResidanatPack ? (
@@ -2469,7 +2478,7 @@ export default function PackDetailClient({
   }
 
   if (embedded) {
-    return renderBody();
+    return body;
   }
 
   return (
@@ -2481,7 +2490,7 @@ export default function PackDetailClient({
       back={{ href: "/qcm", label: t("packs.backToPacks") }}
       title={packTitle || t("qcm.tabPacks")}
     >
-      {() => renderBody()}
+      {() => body}
     </PageShell>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useRequireAuth } from "@/lib/useRequireAuth";
@@ -115,6 +115,13 @@ export default function SessionResultsPage() {
   }, [sessionId]);
 
   const markedIdSet = useMemo(() => new Set(markedIdsList), [markedIdsList]);
+  const sessionCreateAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      sessionCreateAbortRef.current?.abort();
+    };
+  }, []);
 
   const effectiveResults = useMemo(() => {
     const raw = data?.results ?? [];
@@ -367,6 +374,9 @@ export default function SessionResultsPage() {
 
   async function startTargetedSession() {
     if (!data) return;
+    sessionCreateAbortRef.current?.abort();
+    const controller = new AbortController();
+    sessionCreateAbortRef.current = controller;
     setRedoError(null);
     setIsRedoing(true);
     try {
@@ -383,7 +393,9 @@ export default function SessionResultsPage() {
 
       // Fallback: completed session detail still includes unitId per question.
       if (Object.keys(unitByQuestionId).length === 0) {
-        const detail = await apiFetch<{ session: SessionDetail }>(`/sessions/${sessionId}`);
+        const detail = await apiFetch<{ session: SessionDetail }>(`/sessions/${sessionId}`, {
+          signal: controller.signal,
+        });
         unitByQuestionId = Object.fromEntries(
           detail.session.questions.map((q) => [q.question.id, q.question.unitId])
         );
@@ -402,6 +414,7 @@ export default function SessionResultsPage() {
 
       const { session } = await apiFetch<{ session: SessionDetail }>("/sessions", {
         method: "POST",
+        signal: controller.signal,
         body: JSON.stringify({
           name: t("results.redoName"),
           mode: "practice",
@@ -409,8 +422,12 @@ export default function SessionResultsPage() {
           size: Math.min(20, Math.max(5, stats.weak.length * 2)),
         }),
       });
+      if (controller.signal.aborted) return;
       router.push(`/sessions/${session.id}`);
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return;
+      }
       setRedoError(err instanceof ApiError ? err.message : t("player.submitError"));
       setIsRedoing(false);
     }
@@ -419,11 +436,15 @@ export default function SessionResultsPage() {
   async function startContinuationSession() {
     const cont = data?.session.continuation;
     if (!data || !cont || cont.remainingUnansweredCount <= 0 || isContinuing) return;
+    sessionCreateAbortRef.current?.abort();
+    const controller = new AbortController();
+    sessionCreateAbortRef.current = controller;
     setRedoError(null);
     setIsContinuing(true);
     try {
       const { session } = await apiFetch<{ session: SessionDetail }>("/sessions", {
         method: "POST",
+        signal: controller.signal,
         body: JSON.stringify({
           name: t("results.continueRemainingName", { name: data.session.name }),
           mode: "practice",
@@ -433,8 +454,12 @@ export default function SessionResultsPage() {
           ...(cont.unitIds && cont.unitIds.length > 0 ? { unitIds: cont.unitIds } : {}),
         }),
       });
+      if (controller.signal.aborted) return;
       router.push(`/sessions/${session.id}`);
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return;
+      }
       setRedoError(err instanceof ApiError ? err.message : t("player.submitError"));
       setIsContinuing(false);
     }

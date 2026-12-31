@@ -140,9 +140,11 @@ async function requireOwnedSession(sessionId: string, userId: string): Promise<S
 type QuestionAccess = Omit<Parameters<typeof canAccessQuestion>[0], "q">;
 
 async function loadQuestionAccess(userId: string): Promise<QuestionAccess> {
-  const userEnt = await getUserEntitlements(prisma, userId);
-  const premiumScope = await resolvePremiumScope(prisma, userId);
-  const configsMap = await loadPackConfigsMap(prisma);
+  const [userEnt, premiumScope, configsMap] = await Promise.all([
+    getUserEntitlements(prisma, userId),
+    resolvePremiumScope(prisma, userId),
+    loadPackConfigsMap(prisma),
+  ]);
   return { userEnt, premiumScope, configsMap };
 }
 
@@ -490,13 +492,15 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
       ? [sittingFaculty]
       : rawSittingFaculties;
 
-  // 1. Resolve viewer university + unified pack/subscription entitlements.
-  const viewerRow = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { universityId: true },
-  });
+  // 1. Resolve viewer university + unified pack/subscription entitlements in parallel.
+  const [viewerRow, premiumScope] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { universityId: true },
+    }),
+    enforceDailyLimit ? resolvePremiumScope(prisma, userId) : Promise.resolve(null),
+  ]);
   const viewerUniversityId = viewerRow?.universityId ?? null;
-  const premiumScope = enforceDailyLimit ? await resolvePremiumScope(prisma, userId) : null;
   const packAccesses = premiumScope?.packAccesses ?? [];
 
   // Pack entitlements are strictly decoupled from dailyPolicy.isUnlimited:
@@ -505,8 +509,9 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
   const isUnrestricted = !enforceDailyLimit || Boolean(premiumScope?.unrestricted);
 
   const needsStrictPackCheck = enforceDailyLimit && !isUnrestricted;
-  const configsMap = needsStrictPackCheck ? await loadPackConfigsMap(prisma) : null;
-  const userEntForFilter = needsStrictPackCheck ? await getUserEntitlements(prisma, userId) : null;
+  const [configsMap, userEntForFilter] = needsStrictPackCheck
+    ? await Promise.all([loadPackConfigsMap(prisma), getUserEntitlements(prisma, userId)])
+    : [null, null];
 
   // If a packKey was explicitly requested and is hidden by Admin, or is a locked
   // premium externat pack for this viewer, block immediately (even if a specific
@@ -913,31 +918,32 @@ export async function buildSessionForUser(userId: string, params: BuildSessionPa
     }
   }
 
-  let selected = allowedCandidates.slice(0, size);
-  if (selected.length === 0) {
+  const initialSelected = allowedCandidates.slice(0, size);
+  if (initialSelected.length === 0) {
     throw new ApiError(
       400,
       "NO_MATCHING_QUESTIONS",
       "Aucune question disponible pour cette combinaison de filtres."
     );
   }
-  selected = await orderSelectedQuestions(prisma, selected, sort);
-
-  const optionsByQuestionId = new Map<string, string[]>();
-  if (selected.length > 0) {
-    const optionRows = await prisma.questionOption.findMany({
-      where: { questionId: { in: selected.map((q) => q.id) } },
+  const selectedIds = initialSelected.map((q) => q.id);
+  const [selected, optionRows] = await Promise.all([
+    orderSelectedQuestions(prisma, initialSelected, sort),
+    prisma.questionOption.findMany({
+      where: { questionId: { in: selectedIds } },
       orderBy: { orderIndex: "asc" },
       select: { id: true, questionId: true },
-    });
-    for (const opt of optionRows) {
-      let list = optionsByQuestionId.get(opt.questionId);
-      if (!list) {
-        list = [];
-        optionsByQuestionId.set(opt.questionId, list);
-      }
-      list.push(opt.id);
+    }),
+  ]);
+
+  const optionsByQuestionId = new Map<string, string[]>();
+  for (const opt of optionRows) {
+    let list = optionsByQuestionId.get(opt.questionId);
+    if (!list) {
+      list = [];
+      optionsByQuestionId.set(opt.questionId, list);
     }
+    list.push(opt.id);
   }
 
   const sessionQuestionRows = selected.map((question, index) => {

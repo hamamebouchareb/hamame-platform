@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
@@ -31,6 +31,13 @@ export default function QcmBuilderClient({ initialMode = "practice" }: QcmBuilde
   const { t } = useLanguage();
   const [isStarting, setIsStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  const startAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      startAbortRef.current?.abort();
+    };
+  }, []);
   const [quotaKey, setQuotaKey] = useState(0);
   // "Repeat my last quiz" — prefill hydrated from the newest session's derived
   // config echo. idle: button ready; loading: fetching; none: nothing to repeat.
@@ -78,11 +85,15 @@ export default function QcmBuilderClient({ initialMode = "practice" }: QcmBuilde
   }
 
   async function handleStart(config: SessionConfig) {
+    startAbortRef.current?.abort();
+    const controller = new AbortController();
+    startAbortRef.current = controller;
     setIsStarting(true);
     setStartError(null);
     try {
       const { session } = await apiFetch<{ session: { id: string } }>("/sessions", {
         method: "POST",
+        signal: controller.signal,
         body: JSON.stringify({
           name: config.name,
           mode: config.mode,
@@ -108,8 +119,12 @@ export default function QcmBuilderClient({ initialMode = "practice" }: QcmBuilde
             : {}),
         }),
       });
+      if (controller.signal.aborted) return;
       router.push(`/sessions/${session.id}`);
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return;
+      }
       if (isDailyLimitError(err)) {
         setStartError(t("quota.reachedDesc"));
         setQuotaKey((key) => key + 1);
