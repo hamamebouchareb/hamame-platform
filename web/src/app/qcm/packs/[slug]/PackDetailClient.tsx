@@ -26,6 +26,7 @@ import {
   type PackModuleEntry,
   type PackProgress,
   type PacksCatalogResponse,
+  type QuestionCountsResponse,
   type QuestionType,
   type ResidanatPillarKey,
 } from "@/lib/types";
@@ -170,6 +171,8 @@ export default function PackDetailClient({
   const [packView, setPackView] = useState<"modules" | "custom">("modules");
   const [resTab, setResTab] = useState<ResidanatTab>(initialResTab);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("unanswered");
+  const [withImagesOnly, setWithImagesOnly] = useState(false);
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [questionTypes, setQuestionTypes] = useState<QuestionType[]>(["QCS", "QCM"]);
   const [sittingFaculties, setSittingFaculties] = useState<string[]>([]);
   const [expandedAllFaculties, setExpandedAllFaculties] = useState(false);
@@ -407,17 +410,37 @@ export default function PackDetailClient({
 
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    if (!canUseSmartFilters && statusFilter !== "all") {
-      setStatusFilter("all");
+    if (!canUseSmartFilters) {
+      if (statusFilter !== "all") setStatusFilter("all");
+      if (withImagesOnly) setWithImagesOnly(false);
+      if (onlyFavorites) setOnlyFavorites(false);
     }
-  }, [canUseSmartFilters, statusFilter]);
+  }, [canUseSmartFilters, statusFilter, withImagesOnly, onlyFavorites]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const activeExtraFiltersCount =
     (canPickSittingFaculties ? sittingFaculties.length : 0) +
     periods.length +
     (examYears.length > 0 ? 1 : 0) +
-    (questionTypes.length !== 2 || !questionTypes.includes("QCS") || !questionTypes.includes("QCM") ? 1 : 0);
+    (questionTypes.length !== 2 || !questionTypes.includes("QCS") || !questionTypes.includes("QCM") ? 1 : 0) +
+    (sessionMode === "exam" ? 1 : 0) +
+    (sessionSize !== 20 ? 1 : 0);
+
+  function resetAllFilters() {
+    setStatusFilter(canUseSmartFilters ? "unanswered" : "all");
+    setWithImagesOnly(false);
+    setOnlyFavorites(false);
+    setQuestionTypes(["QCS", "QCM"]);
+    if (canPickSittingFaculties) {
+      setSittingFaculties([]);
+      setExpandedAllFaculties(false);
+    }
+    setPeriods([]);
+    setExamYears([]);
+    setSessionMode("practice");
+    setSessionSize(20);
+    setExamTimerChoice("auto");
+  }
 
   const filteredModules = useMemo(
     () => (pack ? filterModuleList(pack.modules, search) : []),
@@ -438,11 +461,16 @@ export default function PackDetailClient({
     if (!pack || isPackLocked || startingKey !== null) return;
     const useOnlyIncorrect = statusFilter === "incorrect";
     const useOnlyUnanswered = statusFilter === "unanswered" && opts.progress.unanswered > 0;
-    const poolCount = eligibleCountFor(statusFilter, opts.total, opts.progress);
+    const poolCount =
+      canUseSmartFilters && (onlyFavorites || withImagesOnly)
+        ? (smartCountsRes.data?.total ?? opts.total)
+        : eligibleCountFor(statusFilter, opts.total, opts.progress);
     if (poolCount <= 0) return;
 
     const size = Math.max(1, Math.min(sessionSize, poolCount, MAX_SESSION_SIZE));
-    const effectiveMode = opts.mode ?? "practice";
+    const effectiveMode = opts.mode ?? sessionMode;
+    const effectiveTimeLimit =
+      opts.timeLimitSeconds !== undefined ? opts.timeLimitSeconds : computedExamTimeLimitSeconds;
     const mergedSubcategories =
       opts.subcategories && opts.subcategories.length > 0
         ? opts.subcategories
@@ -464,8 +492,8 @@ export default function PackDetailClient({
       name: nameParts.join(" · "),
       packKey: pack.packKey,
       mode: effectiveMode,
-      ...(effectiveMode === "exam" && opts.timeLimitSeconds && opts.timeLimitSeconds > 0
-        ? { timeLimitSeconds: opts.timeLimitSeconds }
+      ...(effectiveMode === "exam" && effectiveTimeLimit && effectiveTimeLimit > 0
+        ? { timeLimitSeconds: effectiveTimeLimit }
         : {}),
       questionTypes,
       size,
@@ -474,6 +502,8 @@ export default function PackDetailClient({
       ...(mergedSubcategories.length > 0 ? { subcategories: mergedSubcategories } : {}),
       ...(canUseSmartFilters && useOnlyUnanswered ? { onlyUnanswered: true } : {}),
       ...(canUseSmartFilters && useOnlyIncorrect ? { onlyIncorrect: true } : {}),
+      ...(canUseSmartFilters && onlyFavorites ? { onlyFavorites: true } : {}),
+      ...(canUseSmartFilters && withImagesOnly ? { withImagesOnly: true } : {}),
     };
 
     if (pack.kind === "externat") {
@@ -620,22 +650,181 @@ export default function PackDetailClient({
     return { total, progress, eligibleCount, launchCount };
   }, [pack, activeCustomModules, activeCustomCours, availableCustomCours, statusFilter, sessionSize]);
 
+  const smartCountsQuery = useMemo(() => {
+    if (!pack || isPackLocked || !canUseSmartFilters || (!onlyFavorites && !withImagesOnly)) {
+      return null;
+    }
+    const params = new URLSearchParams();
+    params.append("packKey", pack.packKey);
+    const isProgramTab = pack.kind === "residanat" && resTab === "externat_program";
+    if (pack.kind === "externat") {
+      if (pack.yearLabel) params.append("yearLabel", pack.yearLabel);
+      const facs = lockedCollege ? [lockedCollege] : sittingFaculties;
+      for (const fac of facs) params.append("sittingFaculties", fac);
+    } else if (pack.kind === "residanat") {
+      if (isProgramTab) {
+        const facs = lockedCollege
+          ? [lockedCollege]
+          : sittingFaculties.length > 0
+            ? sittingFaculties
+            : !expandedAllFaculties && pack.sittingFaculty
+              ? [pack.sittingFaculty]
+              : [];
+        for (const fac of facs) params.append("sittingFaculties", fac);
+      } else {
+        params.append("yearLabel", "Résidanat");
+        if (pack.facultyId) params.append("facultyIds", pack.facultyId);
+        for (const period of periods) params.append("periods", period);
+      }
+    } else if (pack.kind === "annales") {
+      params.append("yearLabel", "Résidanat");
+      params.append("hasExamYear", "true");
+      if (pack.facultyId) params.append("facultyIds", pack.facultyId);
+      for (const period of periods) params.append("periods", period);
+    }
+    for (const type of questionTypes) params.append("types", type);
+    if (examYears.length > 0) params.append("examYears", examYears.join(","));
+    if (packView === "custom" && activeCustomModules.length > 0) {
+      for (const cat of activeCustomModules) params.append("categories", cat);
+      for (const sub of activeCustomCours) params.append("subcategories", sub);
+    }
+    if (statusFilter === "unanswered") params.append("onlyUnanswered", "true");
+    if (statusFilter === "incorrect") params.append("onlyIncorrect", "true");
+    if (onlyFavorites) params.append("onlyFavorites", "true");
+    if (withImagesOnly) params.append("withImagesOnly", "true");
+    return `/questions/counts?${params.toString()}`;
+  }, [
+    pack,
+    isPackLocked,
+    canUseSmartFilters,
+    onlyFavorites,
+    withImagesOnly,
+    resTab,
+    lockedCollege,
+    sittingFaculties,
+    expandedAllFaculties,
+    periods,
+    questionTypes,
+    examYears,
+    packView,
+    activeCustomModules,
+    activeCustomCours,
+    statusFilter,
+  ]);
+
+  const smartCountsRes = useApiResource<QuestionCountsResponse>(smartCountsQuery);
+  const usingSmartCounts = Boolean(smartCountsQuery);
+
   const computedExamTimeLimitSeconds: number | null =
     sessionMode !== "exam"
       ? null
       : examTimerChoice === "none"
         ? null
         : examTimerChoice === "auto"
-          ? Math.max(1, customSelectionStats.launchCount || sessionSize) * EXAM_SECONDS_PER_QUESTION
+          ? Math.max(1, (packView === "custom" ? customSelectionStats.launchCount : sessionSize) || sessionSize) *
+            EXAM_SECONDS_PER_QUESTION
           : examTimerChoice * 60;
 
   const packPct =
     pack && pack.totalQuestions > 0
       ? Math.min(100, Math.round((pack.progress.resolved / pack.totalQuestions) * 100))
       : 0;
-  const heroPoolCount = pack ? eligibleCountFor(statusFilter, pack.totalQuestions, pack.progress) : 0;
+  const heroPoolCount = pack
+    ? usingSmartCounts
+      ? (smartCountsRes.data?.total ?? 0)
+      : eligibleCountFor(statusFilter, pack.totalQuestions, pack.progress)
+    : 0;
   const heroLaunchCount = Math.min(heroPoolCount, sessionSize, MAX_SESSION_SIZE);
-  const canLaunchHero = !!pack && !isPackLocked && startingKey === null && heroPoolCount > 0;
+  const canLaunchHero =
+    !!pack &&
+    !isPackLocked &&
+    startingKey === null &&
+    !(usingSmartCounts && smartCountsRes.isLoading) &&
+    heroPoolCount > 0;
+
+  const effectiveCustomPoolCount =
+    activeCustomModules.length === 0
+      ? 0
+      : usingSmartCounts
+        ? (smartCountsRes.data?.total ?? 0)
+        : customSelectionStats.eligibleCount;
+  const effectiveCustomLaunchCount = Math.min(effectiveCustomPoolCount, sessionSize, MAX_SESSION_SIZE);
+
+  const activeSummaryPills = useMemo(() => {
+    const pills: Array<{ key: string; label: string; onRemove: () => void }> = [];
+    if (canUseSmartFilters && onlyFavorites) {
+      pills.push({
+        key: "smart:favorites",
+        label: t("qcm.chipFavorites"),
+        onRemove: () => setOnlyFavorites(false),
+      });
+    }
+    if (canUseSmartFilters && withImagesOnly) {
+      pills.push({
+        key: "smart:images",
+        label: t("qcm.chipWithImages"),
+        onRemove: () => setWithImagesOnly(false),
+      });
+    }
+    if (
+      questionTypes.length !== 2 ||
+      !questionTypes.includes("QCS") ||
+      !questionTypes.includes("QCM")
+    ) {
+      pills.push({
+        key: "types",
+        label: questionTypes.join(" + "),
+        onRemove: () => setQuestionTypes(["QCS", "QCM"]),
+      });
+    }
+    if (canPickSittingFaculties) {
+      for (const fac of sittingFaculties) {
+        pills.push({
+          key: `fac:${fac}`,
+          label: fac === UNSPECIFIED_SITTING_FACULTY ? t("rb.facultyUnspecified") : fac,
+          onRemove: () =>
+            setSittingFaculties((prev) => {
+              const next = prev.filter((item) => item !== fac);
+              setExpandedAllFaculties(next.length === 0);
+              return next;
+            }),
+        });
+      }
+    }
+    for (const period of periods) {
+      pills.push({
+        key: `period:${period}`,
+        label: period,
+        onRemove: () => setPeriods((prev) => prev.filter((p) => p !== period)),
+      });
+    }
+    for (const yr of examYears) {
+      pills.push({
+        key: `year:${yr}`,
+        label: String(yr),
+        onRemove: () => setExamYears((prev) => prev.filter((y) => y !== yr)),
+      });
+    }
+    if (sessionMode === "exam") {
+      pills.push({
+        key: "mode:exam",
+        label: t("qcm.launchModeExam"),
+        onRemove: () => setSessionMode("practice"),
+      });
+    }
+    return pills;
+  }, [
+    canUseSmartFilters,
+    onlyFavorites,
+    withImagesOnly,
+    questionTypes,
+    canPickSittingFaculties,
+    sittingFaculties,
+    periods,
+    examYears,
+    sessionMode,
+    t,
+  ]);
 
   function renderSessionSizePicker(poolCount: number) {
     const allTarget = poolCount > 0 ? Math.min(poolCount, MAX_SESSION_SIZE) : MAX_SESSION_SIZE;
@@ -1321,37 +1510,545 @@ export default function PackDetailClient({
             </div>
           ) : null}
 
-          <div className={cx(embedded ? "mt-2.5 flex flex-col gap-3" : "mt-4 flex flex-col gap-4")}>
+          <div className={cx(embedded ? "mt-2.5 flex flex-col gap-3" : "mt-4 flex flex-col gap-4", "pb-24 sm:pb-6")}>
               {/* PACK WORKSPACE VIEW SWITCHER: Modules & Cours | Session personnalisée */}
-              <div
-                role="tablist"
-                aria-label={t("packs.viewModeAria")}
-                className="grid max-w-md grid-cols-2 gap-1 rounded-pill border border-border bg-surface-2 p-1"
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  role="tablist"
+                  aria-label={t("packs.viewModeAria")}
+                  className="grid w-full max-w-md grid-cols-2 gap-1 rounded-pill border border-border bg-surface-2 p-1"
+                >
+                  {(["modules", "custom"] as const).map((viewKey) => {
+                    const active = packView === viewKey;
+                    return (
+                      <button
+                        key={viewKey}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => {
+                          setPackView(viewKey);
+                          setStartError(null);
+                        }}
+                        className={cx(
+                          "min-h-touch-target truncate rounded-pill border px-2.5 text-caption font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:px-4 sm:text-meta",
+                          active
+                            ? "border-border-strong bg-surface-1 text-text-primary shadow-sm"
+                            : "border-transparent text-text-secondary hover:text-text-primary"
+                        )}
+                      >
+                        {t(viewKey === "modules" ? "packs.viewModules" : "packs.viewCustomSession")}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 1-TAP SMART STUDY CHIPS + COMPACT FILTERS TRIGGER */}
+              <section
+                aria-label={t("qcm.smartChipsAria")}
+                className="flex flex-col gap-2.5 rounded-card border border-border bg-surface-1 p-3 shadow-card"
               >
-                {(["modules", "custom"] as const).map((viewKey) => {
-                  const active = packView === viewKey;
-                  return (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div
+                    role="group"
+                    aria-label={t("qcm.smartChipsAria")}
+                    className="no-scrollbar -mx-1 flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto px-1 py-0.5 sm:flex-wrap sm:overflow-visible"
+                  >
+                    {/* Jamais vues */}
                     <button
-                      key={viewKey}
                       type="button"
-                      role="tab"
-                      aria-selected={active}
+                      aria-pressed={statusFilter === "unanswered"}
+                      disabled={startingKey !== null || !canUseSmartFilters}
                       onClick={() => {
-                        setPackView(viewKey);
-                        setStartError(null);
+                        if (!canUseSmartFilters) return;
+                        setStatusFilter((prev) => (prev === "unanswered" ? "all" : "unanswered"));
                       }}
                       className={cx(
-                        "min-h-touch-target truncate rounded-pill border px-2.5 text-caption font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:px-4 sm:text-meta",
-                        active
-                          ? "border-border-strong bg-surface-1 text-text-primary shadow-sm"
-                          : "border-transparent text-text-secondary hover:text-text-primary"
+                        "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-3 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
+                        statusFilter === "unanswered"
+                          ? "border-accent-qcm bg-accent-qcm text-on-accent"
+                          : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
                       )}
                     >
-                      {t(viewKey === "modules" ? "packs.viewModules" : "packs.viewCustomSession")}
+                      {!canUseSmartFilters ? <span aria-hidden>🔒</span> : null}
+                      <span>{t("qcm.chipUnanswered")}</span>
+                      <span
+                        className={cx(
+                          "rounded-pill px-1.5 py-0.5 text-caption font-semibold tabular-nums",
+                          statusFilter === "unanswered"
+                            ? "bg-on-accent/20 text-on-accent"
+                            : "bg-surface-3 text-text-secondary"
+                        )}
+                      >
+                        {(packView === "custom" && activeCustomModules.length > 0
+                          ? customSelectionStats.progress.unanswered
+                          : pack.progress.unanswered
+                        ).toLocaleString(numLocale)}
+                      </span>
                     </button>
-                  );
-                })}
-              </div>
+
+                    {/* Mes erreurs */}
+                    <button
+                      type="button"
+                      aria-pressed={statusFilter === "incorrect"}
+                      disabled={startingKey !== null || !canUseSmartFilters}
+                      onClick={() => {
+                        if (!canUseSmartFilters) return;
+                        setStatusFilter((prev) => (prev === "incorrect" ? "all" : "incorrect"));
+                      }}
+                      className={cx(
+                        "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-3 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
+                        statusFilter === "incorrect"
+                          ? "border-accent-qcm bg-accent-qcm text-on-accent"
+                          : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                      )}
+                    >
+                      {!canUseSmartFilters ? <span aria-hidden>🔒</span> : null}
+                      <span>{t("qcm.chipIncorrect")}</span>
+                      <span
+                        className={cx(
+                          "rounded-pill px-1.5 py-0.5 text-caption font-semibold tabular-nums",
+                          statusFilter === "incorrect"
+                            ? "bg-on-accent/20 text-on-accent"
+                            : "bg-surface-3 text-text-secondary"
+                        )}
+                      >
+                        {(packView === "custom" && activeCustomModules.length > 0
+                          ? customSelectionStats.progress.incorrect
+                          : pack.progress.incorrect
+                        ).toLocaleString(numLocale)}
+                      </span>
+                    </button>
+
+                    {/* Favoris */}
+                    <button
+                      type="button"
+                      aria-pressed={onlyFavorites}
+                      disabled={startingKey !== null || !canUseSmartFilters}
+                      onClick={() => {
+                        if (!canUseSmartFilters) return;
+                        setOnlyFavorites((prev) => !prev);
+                      }}
+                      className={cx(
+                        "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-3 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
+                        onlyFavorites
+                          ? "border-accent-qcm bg-accent-qcm text-on-accent"
+                          : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                      )}
+                    >
+                      <Icon name="bookmark" size={14} />
+                      <span>{t("qcm.chipFavorites")}</span>
+                    </button>
+
+                    {/* Avec images */}
+                    <button
+                      type="button"
+                      aria-pressed={withImagesOnly}
+                      disabled={startingKey !== null || !canUseSmartFilters}
+                      onClick={() => {
+                        if (!canUseSmartFilters) return;
+                        setWithImagesOnly((prev) => !prev);
+                      }}
+                      className={cx(
+                        "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-3 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
+                        withImagesOnly
+                          ? "border-accent-qcm bg-accent-qcm text-on-accent"
+                          : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                      )}
+                    >
+                      <Icon name="image" size={14} />
+                      <span>{t("qcm.chipWithImages")}</span>
+                    </button>
+
+                    {/* QROC 1-tap toggle */}
+                    {(packView === "custom" ? hasCustomQroc : hasQroc) ? (
+                      <button
+                        type="button"
+                        aria-pressed={questionTypes.includes("QROC")}
+                        disabled={startingKey !== null}
+                        onClick={() => {
+                          setQuestionTypes((prev) => {
+                            if (prev.includes("QROC")) {
+                              const without = prev.filter((x) => x !== "QROC");
+                              return without.length > 0 ? without : prev;
+                            }
+                            return [...prev, "QROC"];
+                          });
+                        }}
+                        className={cx(
+                          "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-3 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
+                          questionTypes.includes("QROC")
+                            ? "border-accent-qcm bg-accent-qcm text-on-accent"
+                            : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                        )}
+                      >
+                        <span>{t("qcm.chipQroc")}</span>
+                        <span
+                          className={cx(
+                            "rounded-pill px-1.5 py-0.5 text-caption font-semibold tabular-nums",
+                            questionTypes.includes("QROC")
+                              ? "bg-on-accent/20 text-on-accent"
+                              : "bg-surface-3 text-text-secondary"
+                          )}
+                        >
+                          {((packView === "custom" ? customTypeCountMap : typeCountMap).get("QROC") ?? 0).toLocaleString(numLocale)}
+                        </span>
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {/* Compact Collapsible Filters Drawer Toggle */}
+                  <button
+                    type="button"
+                    aria-expanded={filtersOpen}
+                    onClick={() => setFiltersOpen((prev) => !prev)}
+                    className={cx(
+                      "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 rounded-pill border px-3.5 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                      filtersOpen || activeExtraFiltersCount > 0
+                        ? "border-accent-qcm/60 bg-accent-qcm/10 text-accent-soft"
+                        : "border-border bg-surface-2 text-text-secondary hover:bg-surface-3 hover:text-text-primary"
+                    )}
+                  >
+                    <Icon name="settings" size={16} />
+                    <span>
+                      {t("qcm.filtersButton")}
+                      {activeExtraFiltersCount > 0 ? ` · ${activeExtraFiltersCount}` : ""}
+                    </span>
+                  </button>
+                </div>
+
+                {!canUseSmartFilters ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-input border border-border bg-surface-2 px-3 py-2 text-caption text-text-secondary">
+                    <span>🔒 {t("packs.smartFiltersLocked")}</span>
+                    <Link href="/offres" className="font-semibold text-accent-soft hover:underline">
+                      {t("packs.upgradeCta")}
+                    </Link>
+                  </div>
+                ) : null}
+
+                {/* Removable Active Filter Summary Pills */}
+                {activeSummaryPills.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2">
+                    {activeSummaryPills.map((pill) => (
+                      <button
+                        key={pill.key}
+                        type="button"
+                        disabled={startingKey !== null}
+                        onClick={pill.onRemove}
+                        aria-label={t("rb.removeFilterAria", { label: pill.label })}
+                        className="inline-flex min-h-[34px] max-w-[14rem] items-center gap-1.5 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-2.5 py-1 text-caption font-semibold text-accent-soft transition hover:bg-accent-qcm/20"
+                      >
+                        <span className="truncate">{pill.label}</span>
+                        <span aria-hidden>×</span>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      disabled={startingKey !== null}
+                      onClick={resetAllFilters}
+                      className="ml-auto text-caption font-semibold text-text-secondary underline underline-offset-2 transition hover:text-text-primary"
+                    >
+                      {t("qcm.filtersReset")}
+                    </button>
+                  </div>
+                ) : null}
+              </section>
+
+              {/* COLLAPSIBLE FILTER DRAWER (Mobile Bottom Sheet / Desktop Collapsible Card) */}
+              {filtersOpen ? (
+                <div
+                  className="fixed inset-0 z-50 flex items-end bg-black/50 sm:static sm:inset-auto sm:z-auto sm:block sm:bg-transparent"
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget) setFiltersOpen(false);
+                  }}
+                >
+                  <div
+                    role="region"
+                    aria-label={t("qcm.filtersDrawerTitle")}
+                    className="flex max-h-[85vh] w-full flex-col gap-4 overflow-y-auto rounded-t-card-lg border-t border-border-strong bg-surface-1 p-card-padding shadow-card sm:max-h-none sm:overflow-visible sm:rounded-card sm:border"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
+                      <h2 className="font-display text-h3 font-semibold text-text-primary">
+                        {t("qcm.filtersDrawerTitle")}
+                      </h2>
+                      <button
+                        type="button"
+                        aria-label={t("qcm.filtersClose")}
+                        onClick={() => setFiltersOpen(false)}
+                        className="inline-flex min-h-touch-target min-w-touch-target items-center justify-center rounded-pill text-text-secondary transition hover:bg-surface-2 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                      >
+                        <Icon name="close" size={18} />
+                      </button>
+                    </div>
+
+                    {/* Question Types */}
+                    <fieldset>
+                      <legend className="mb-2 text-meta font-medium text-text-secondary">
+                        {t("packs.customTypesLabel")}
+                      </legend>
+                      <div className="flex flex-wrap gap-2">
+                        {TYPE_OPTIONS.filter(
+                          (opt) => opt.value !== "QROC" || (packView === "custom" ? hasCustomQroc : hasQroc)
+                        ).map((opt) => (
+                          <Pill
+                            key={opt.value}
+                            selected={questionTypes.includes(opt.value)}
+                            title={t(opt.labelKey)}
+                            count={(packView === "custom" ? customTypeCountMap : typeCountMap).get(opt.value) ?? 0}
+                            onClick={() => {
+                              const next = toggle(questionTypes, opt.value);
+                              if (next.length > 0) setQuestionTypes(next);
+                            }}
+                            disabled={startingKey !== null}
+                          >
+                            {opt.value}
+                          </Pill>
+                        ))}
+                      </div>
+                    </fieldset>
+
+                    {/* Sitting Faculty (when national multi-faculty pack or locked badge) */}
+                    {lockedCollege &&
+                    (pack.kind === "externat" ||
+                      (pack.kind === "residanat" && resTab === "externat_program")) ? (
+                      <div className="flex flex-col gap-1.5 border-t border-border pt-3">
+                        <span className="text-meta font-medium text-text-secondary">
+                          {t("rb.sittingFacultyLabel")}
+                        </span>
+                        <span
+                          data-filter-locked-college
+                          className="inline-flex w-fit items-center gap-1.5 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-3 py-1.5 text-meta font-semibold text-accent-soft"
+                        >
+                          {t("packs.includedFacultyBadge", { faculty: lockedCollege })}
+                        </span>
+                      </div>
+                    ) : canPickSittingFaculties ? (
+                      <fieldset className="border-t border-border pt-3">
+                        <legend className="mb-2 text-meta font-medium text-text-secondary">
+                          {t("rb.sittingFacultyLabel")}
+                        </legend>
+                        <div className="flex flex-wrap gap-2">
+                          <Pill
+                            selected={
+                              sittingFaculties.length === 0 &&
+                              (!isFacultyResidanatPack || resTab !== "externat_program" || expandedAllFaculties)
+                            }
+                            onClick={() => {
+                              setExpandedAllFaculties(true);
+                              setSittingFaculties([]);
+                            }}
+                            disabled={startingKey !== null}
+                          >
+                            {t("rb.allFaculties")}
+                          </Pill>
+                          {pack.bySittingFaculty.map((entry) => (
+                            <Pill
+                              key={entry.faculty}
+                              selected={
+                                sittingFaculties.includes(entry.faculty) ||
+                                (sittingFaculties.length === 0 &&
+                                  isFacultyResidanatPack &&
+                                  resTab === "externat_program" &&
+                                  !expandedAllFaculties &&
+                                  pack.sittingFaculty === entry.faculty)
+                              }
+                              count={entry.count}
+                              onClick={() => {
+                                const baseList =
+                                  sittingFaculties.length === 0 &&
+                                  isFacultyResidanatPack &&
+                                  resTab === "externat_program" &&
+                                  !expandedAllFaculties &&
+                                  pack.sittingFaculty
+                                    ? [pack.sittingFaculty]
+                                    : sittingFaculties;
+                                const next = toggle(baseList, entry.faculty);
+                                setSittingFaculties(next);
+                                setExpandedAllFaculties(next.length === 0);
+                              }}
+                              disabled={startingKey !== null}
+                            >
+                              {entry.faculty === UNSPECIFIED_SITTING_FACULTY
+                                ? t("rb.facultyUnspecified")
+                                : entry.faculty}
+                            </Pill>
+                          ))}
+                        </div>
+                      </fieldset>
+                    ) : null}
+
+                    {/* Periods / Épreuves */}
+                    {pack.byPeriod.length > 0 ? (
+                      <fieldset className="border-t border-border pt-3">
+                        <legend className="mb-2 text-meta font-medium text-text-secondary">
+                          {t("rb.stepPaper")}
+                        </legend>
+                        <div className="flex flex-wrap gap-2">
+                          <Pill
+                            selected={periods.length === 0}
+                            onClick={() => setPeriods([])}
+                            disabled={startingKey !== null}
+                          >
+                            {t("rb.allPaper")}
+                          </Pill>
+                          {pack.byPeriod.map((entry) => (
+                            <Pill
+                              key={entry.period}
+                              selected={periods.includes(entry.period)}
+                              count={entry.count}
+                              onClick={() => setPeriods(toggle(periods, entry.period))}
+                              disabled={startingKey !== null}
+                            >
+                              {entry.period}
+                            </Pill>
+                          ))}
+                        </div>
+                      </fieldset>
+                    ) : null}
+
+                    {/* Exam Years */}
+                    {pack.byExamYear.length > 0 ? (
+                      <fieldset className="border-t border-border pt-3">
+                        <legend className="mb-2 text-meta font-medium text-text-secondary">
+                          {t("rb.examYearLabel")}
+                        </legend>
+                        <div className="flex flex-wrap gap-2">
+                          <Pill
+                            selected={examYears.length === 0}
+                            onClick={() => setExamYears([])}
+                            disabled={startingKey !== null}
+                          >
+                            {t("rb.allYears")}
+                          </Pill>
+                          {pack.byExamYear.map((entry) => (
+                            <Pill
+                              key={entry.examYear}
+                              selected={examYears.includes(entry.examYear)}
+                              count={entry.count}
+                              onClick={() => setExamYears(toggle(examYears, entry.examYear))}
+                              disabled={startingKey !== null}
+                            >
+                              {entry.examYear}
+                            </Pill>
+                          ))}
+                        </div>
+                      </fieldset>
+                    ) : null}
+
+                    {/* Session Mode (Practice / Exam) + Exam Timer */}
+                    <fieldset className="border-t border-border pt-3">
+                      <legend className="mb-2 text-meta font-medium text-text-secondary">
+                        {t("packs.customModeTitle")}
+                      </legend>
+                      <div
+                        role="radiogroup"
+                        aria-label={t("packs.customModeTitle")}
+                        className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                      >
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={sessionMode === "practice"}
+                          data-custom-mode="practice"
+                          onClick={() => setSessionMode("practice")}
+                          className={cx(
+                            "flex flex-col items-start gap-1 rounded-card border p-3 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                            sessionMode === "practice"
+                              ? "border-accent-qcm bg-accent-qcm/10"
+                              : "border-border bg-surface-2 hover:bg-surface-3"
+                          )}
+                        >
+                          <span className="font-display text-body font-semibold text-text-primary">
+                            {t("packs.modePractice")}
+                          </span>
+                          <span className="text-caption text-text-secondary">
+                            {t("packs.modePracticeDesc")}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={sessionMode === "exam"}
+                          data-custom-mode="exam"
+                          onClick={() => setSessionMode("exam")}
+                          className={cx(
+                            "flex flex-col items-start gap-1 rounded-card border p-3 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                            sessionMode === "exam"
+                              ? "border-accent-secondary bg-accent-secondary/10"
+                              : "border-border bg-surface-2 hover:bg-surface-3"
+                          )}
+                        >
+                          <span className="font-display text-body font-semibold text-text-primary">
+                            {t("packs.modeExam")}
+                          </span>
+                          <span className="text-caption text-text-secondary">
+                            {t("packs.modeExamDesc")}
+                          </span>
+                        </button>
+                      </div>
+
+                      {sessionMode === "exam" ? (
+                        <div className="mt-3">
+                          <p className="mb-2 text-meta font-medium text-text-secondary">
+                            {t("packs.examTimerLabel")}
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {EXAM_TIMER_PRESETS.map((preset) => (
+                              <Pill
+                                key={String(preset)}
+                                selected={examTimerChoice === preset}
+                                onClick={() => setExamTimerChoice(preset)}
+                                disabled={startingKey !== null}
+                              >
+                                {preset === "auto"
+                                  ? t("packs.examTimerAuto", {
+                                      mins: Math.max(
+                                        1,
+                                        Math.round(
+                                          (((packView === "custom" ? effectiveCustomLaunchCount : heroLaunchCount) ||
+                                            sessionSize) *
+                                            EXAM_SECONDS_PER_QUESTION) /
+                                            60
+                                        )
+                                      ),
+                                    })
+                                  : preset === "none"
+                                    ? t("packs.examTimerNone")
+                                    : `${preset} min`}
+                              </Pill>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+                    </fieldset>
+
+                    {/* Session Size */}
+                    {renderSessionSizePicker(packView === "custom" ? effectiveCustomPoolCount : heroPoolCount)}
+
+                    {/* Drawer Footer Actions */}
+                    <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={resetAllFilters}
+                        disabled={startingKey !== null}
+                      >
+                        {t("qcm.filtersReset")}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => setFiltersOpen(false)}
+                        className="rounded-pill px-5"
+                      >
+                        {t("qcm.filtersApply")}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
 
               {packView === "custom" ? (
                 isCustomTabLocked ? (
@@ -1377,97 +2074,7 @@ export default function PackDetailClient({
                   </Card>
                 ) : (
                   <div data-pack-custom-builder className="flex flex-col gap-4">
-                    {/* 1. Mode (Entraînement / Examen chronométré) + Timer */}
-                    <Card className="flex flex-col gap-4">
-                      <div>
-                        <h2 className="font-display text-h3 font-semibold text-text-primary">
-                          {t("packs.customModeTitle")}
-                        </h2>
-                        <p className="mt-1 text-meta text-text-secondary">{t("packs.customModeSub")}</p>
-                      </div>
-
-                      <div
-                        role="radiogroup"
-                        aria-label={t("packs.customModeTitle")}
-                        className="grid grid-cols-1 gap-2 sm:grid-cols-2"
-                      >
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={sessionMode === "practice"}
-                          data-custom-mode="practice"
-                          onClick={() => setSessionMode("practice")}
-                          className={cx(
-                            "flex flex-col items-start gap-1 rounded-card border p-3.5 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                            sessionMode === "practice"
-                              ? "border-accent-qcm bg-accent-qcm/10"
-                              : "border-border bg-surface-2 hover:bg-surface-3"
-                          )}
-                        >
-                          <span className="font-display text-body font-semibold text-text-primary">
-                            {t("packs.modePractice")}
-                          </span>
-                          <span className="text-caption text-text-secondary">
-                            {t("packs.modePracticeDesc")}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={sessionMode === "exam"}
-                          data-custom-mode="exam"
-                          onClick={() => setSessionMode("exam")}
-                          className={cx(
-                            "flex flex-col items-start gap-1 rounded-card border p-3.5 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                            sessionMode === "exam"
-                              ? "border-accent-secondary bg-accent-secondary/10"
-                              : "border-border bg-surface-2 hover:bg-surface-3"
-                          )}
-                        >
-                          <span className="font-display text-body font-semibold text-text-primary">
-                            {t("packs.modeExam")}
-                          </span>
-                          <span className="text-caption text-text-secondary">
-                            {t("packs.modeExamDesc")}
-                          </span>
-                        </button>
-                      </div>
-
-                      {sessionMode === "exam" ? (
-                        <fieldset className="border-t border-border pt-3">
-                          <legend className="mb-2 text-meta font-medium text-text-secondary">
-                            {t("packs.examTimerLabel")}
-                          </legend>
-                          <div className="flex flex-wrap gap-2">
-                            {EXAM_TIMER_PRESETS.map((preset) => (
-                              <Pill
-                                key={String(preset)}
-                                selected={examTimerChoice === preset}
-                                onClick={() => setExamTimerChoice(preset)}
-                                disabled={startingKey !== null}
-                              >
-                                {preset === "auto"
-                                  ? t("packs.examTimerAuto", {
-                                      mins: Math.max(
-                                        1,
-                                        Math.round(
-                                          ((customSelectionStats.launchCount || sessionSize) *
-                                            EXAM_SECONDS_PER_QUESTION) /
-                                            60
-                                        )
-                                      ),
-                                    })
-                                  : preset === "none"
-                                    ? t("packs.examTimerNone")
-                                    : `${preset} min`}
-                              </Pill>
-                            ))}
-                          </div>
-                        </fieldset>
-                      ) : null}
-                    </Card>
-
-                    {/* 2. Multi-select Modules (& optional Cours) scoped strictly to this pack */}
+                    {/* Multi-select Modules (& optional Cours) scoped strictly to this pack */}
                     <Card className="flex flex-col gap-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
@@ -1569,227 +2176,7 @@ export default function PackDetailClient({
                       ) : null}
                     </Card>
 
-                    {/* 3. Pack Filters (Status, Types, Exam Years, Faculty/Paper, QCM Count) */}
-                    <Card className="flex flex-col gap-4">
-                      <fieldset>
-                        <legend className="mb-2 text-meta font-medium text-text-secondary">
-                          {t("packs.filterStatusAria")}
-                        </legend>
-                        <div className="flex flex-wrap gap-2">
-                          <Pill
-                            selected={statusFilter === "unanswered"}
-                            onClick={() => setStatusFilter("unanswered")}
-                            disabled={startingKey !== null}
-                          >
-                            {t("packs.filterUnanswered", {
-                              count: (activeCustomModules.length > 0
-                                ? customSelectionStats.progress.unanswered
-                                : pack.progress.unanswered
-                              ).toLocaleString(numLocale),
-                            })}
-                          </Pill>
-                          <Pill
-                            selected={statusFilter === "all"}
-                            onClick={() => setStatusFilter("all")}
-                            disabled={startingKey !== null}
-                          >
-                            {t("packs.filterAll", {
-                              count: (activeCustomModules.length > 0
-                                ? customSelectionStats.total
-                                : pack.totalQuestions
-                              ).toLocaleString(numLocale),
-                            })}
-                          </Pill>
-                          <Pill
-                            selected={statusFilter === "incorrect"}
-                            onClick={() => setStatusFilter("incorrect")}
-                            disabled={startingKey !== null}
-                          >
-                            {t("packs.filterIncorrect", {
-                              count: (activeCustomModules.length > 0
-                                ? customSelectionStats.progress.incorrect
-                                : pack.progress.incorrect
-                              ).toLocaleString(numLocale),
-                            })}
-                          </Pill>
-                        </div>
-                      </fieldset>
-
-                      <fieldset className="border-t border-border pt-3">
-                        <legend className="mb-2 text-meta font-medium text-text-secondary">
-                          {t("packs.customTypesLabel")}
-                        </legend>
-                        <div className="flex flex-wrap gap-2">
-                          {TYPE_OPTIONS.filter((opt) => opt.value !== "QROC" || hasCustomQroc).map((opt) => (
-                            <Pill
-                              key={opt.value}
-                              selected={questionTypes.includes(opt.value)}
-                              title={t(opt.labelKey)}
-                              count={customTypeCountMap.get(opt.value) ?? 0}
-                              onClick={() => {
-                                const next = toggle(questionTypes, opt.value);
-                                if (next.length > 0) setQuestionTypes(next);
-                              }}
-                              disabled={startingKey !== null}
-                            >
-                              {opt.value}
-                            </Pill>
-                          ))}
-                        </div>
-                      </fieldset>
-
-                      {canPickSittingFaculties ? (
-                        <fieldset className="border-t border-border pt-3">
-                          <legend className="mb-2 text-meta font-medium text-text-secondary">
-                            {t("rb.sittingFacultyLabel")}
-                          </legend>
-                          <div className="flex flex-wrap gap-2">
-                            <Pill
-                              selected={
-                                sittingFaculties.length === 0 &&
-                                (!isFacultyResidanatPack || resTab !== "externat_program" || expandedAllFaculties)
-                              }
-                              onClick={() => {
-                                setExpandedAllFaculties(true);
-                                setSittingFaculties([]);
-                              }}
-                              disabled={startingKey !== null}
-                            >
-                              {t("rb.allFaculties")}
-                            </Pill>
-                            {pack.bySittingFaculty.map((entry) => (
-                              <Pill
-                                key={entry.faculty}
-                                selected={sittingFaculties.includes(entry.faculty)}
-                                count={entry.count}
-                                onClick={() => {
-                                  const next = toggle(sittingFaculties, entry.faculty);
-                                  setSittingFaculties(next);
-                                  setExpandedAllFaculties(next.length === 0);
-                                }}
-                                disabled={startingKey !== null}
-                              >
-                                {entry.faculty === UNSPECIFIED_SITTING_FACULTY
-                                  ? t("rb.facultyUnspecified")
-                                  : entry.faculty}
-                              </Pill>
-                            ))}
-                          </div>
-                        </fieldset>
-                      ) : null}
-
-                      {pack.byPeriod.length > 0 ? (
-                        <fieldset className="border-t border-border pt-3">
-                          <legend className="mb-2 text-meta font-medium text-text-secondary">
-                            {t("rb.stepPaper")}
-                          </legend>
-                          <div className="flex flex-wrap gap-2">
-                            <Pill
-                              selected={periods.length === 0}
-                              onClick={() => setPeriods([])}
-                              disabled={startingKey !== null}
-                            >
-                              {t("rb.allPaper")}
-                            </Pill>
-                            {pack.byPeriod.map((entry) => (
-                              <Pill
-                                key={entry.period}
-                                selected={periods.includes(entry.period)}
-                                count={entry.count}
-                                onClick={() => setPeriods(toggle(periods, entry.period))}
-                                disabled={startingKey !== null}
-                              >
-                                {entry.period}
-                              </Pill>
-                            ))}
-                          </div>
-                        </fieldset>
-                      ) : null}
-
-                      {pack.byExamYear.length > 0 ? (
-                        <fieldset className="border-t border-border pt-3">
-                          <legend className="mb-2 text-meta font-medium text-text-secondary">
-                            {t("rb.examYearLabel")}
-                          </legend>
-                          <div className="flex flex-wrap gap-2">
-                            <Pill
-                              selected={examYears.length === 0}
-                              onClick={() => setExamYears([])}
-                              disabled={startingKey !== null}
-                            >
-                              {t("rb.allYears")}
-                            </Pill>
-                            {pack.byExamYear.map((entry) => (
-                              <Pill
-                                key={entry.examYear}
-                                selected={examYears.includes(entry.examYear)}
-                                count={entry.count}
-                                onClick={() => setExamYears(toggle(examYears, entry.examYear))}
-                                disabled={startingKey !== null}
-                              >
-                                {entry.examYear}
-                              </Pill>
-                            ))}
-                          </div>
-                        </fieldset>
-                      ) : null}
-
-                      {renderSessionSizePicker(customSelectionStats.eligibleCount)}
-                    </Card>
-
                     {startError ? <ErrorState message={startError} /> : null}
-
-                    {/* 4. Launch bar */}
-                    <Card className="flex flex-col gap-3 border-border-strong sm:flex-row sm:items-center sm:justify-between">
-                      <div className="text-meta text-text-secondary">
-                        {activeCustomModules.length === 0 ? (
-                          <span>{t("packs.customPickOneModule")}</span>
-                        ) : (
-                          <span>
-                            {t("packs.customSummary", {
-                              modules: activeCustomModules.length,
-                              count: customSelectionStats.launchCount,
-                              pool: customSelectionStats.eligibleCount.toLocaleString(numLocale),
-                            })}
-                            {sessionMode === "exam" && computedExamTimeLimitSeconds
-                              ? ` · ${Math.round(computedExamTimeLimitSeconds / 60)} min`
-                              : ""}
-                          </span>
-                        )}
-                      </div>
-                      <Button
-                        type="button"
-                        size="lg"
-                        data-launch-custom-session-btn
-                        disabled={
-                          startingKey !== null ||
-                          activeCustomModules.length === 0 ||
-                          customSelectionStats.eligibleCount <= 0
-                        }
-                        onClick={() =>
-                          launchPackSession({
-                            targetKey: "__custom__",
-                            label:
-                              activeCustomModules.length === 1
-                                ? activeCustomModules[0]
-                                : t("packs.customSessionLabel", { count: activeCustomModules.length }),
-                            categories: activeCustomModules,
-                            subcategories: activeCustomCours,
-                            mode: sessionMode,
-                            timeLimitSeconds: computedExamTimeLimitSeconds,
-                            total: customSelectionStats.total,
-                            progress: customSelectionStats.progress,
-                          })
-                        }
-                        className="w-full shrink-0 rounded-pill sm:w-auto"
-                      >
-                        {startingKey === "__custom__"
-                          ? t("packs.starting")
-                          : sessionMode === "exam"
-                            ? t("packs.startCustomExam", { count: customSelectionStats.launchCount })
-                            : t("packs.startCustomPractice", { count: customSelectionStats.launchCount })}
-                      </Button>
-                    </Card>
                   </div>
                 )
               ) : (
@@ -1894,288 +2281,6 @@ export default function PackDetailClient({
                   <p className="mt-3 text-meta text-text-secondary">{t("packs.noIncorrectYet")}</p>
                 ) : null}
               </Card>
-
-              {/* STATUS FILTER PILLS + LIVE PER-TYPE CHIPS */}
-              <section className="flex flex-col gap-3 rounded-card border border-border bg-surface-1 p-card-padding shadow-card">
-                <div
-                  role="group"
-                  aria-label={t("packs.filterStatusAria")}
-                  className="flex flex-wrap gap-2"
-                >
-                  <Pill
-                    selected={statusFilter === "unanswered"}
-                    onClick={() => {
-                      if (canUseSmartFilters) setStatusFilter("unanswered");
-                    }}
-                    disabled={startingKey !== null || !canUseSmartFilters}
-                  >
-                    {!canUseSmartFilters ? "🔒 " : ""}
-                    {t("packs.filterUnanswered", {
-                      count: pack.progress.unanswered.toLocaleString(numLocale),
-                    })}
-                  </Pill>
-                  <Pill
-                    selected={statusFilter === "all"}
-                    onClick={() => setStatusFilter("all")}
-                    disabled={startingKey !== null}
-                  >
-                    {t("packs.filterAll", {
-                      count: pack.totalQuestions.toLocaleString(numLocale),
-                    })}
-                  </Pill>
-                  <Pill
-                    selected={statusFilter === "incorrect"}
-                    onClick={() => {
-                      if (canUseSmartFilters) setStatusFilter("incorrect");
-                    }}
-                    disabled={startingKey !== null || !canUseSmartFilters}
-                  >
-                    {!canUseSmartFilters ? "🔒 " : ""}
-                    {t("packs.filterIncorrect", {
-                      count: pack.progress.incorrect.toLocaleString(numLocale),
-                    })}
-                  </Pill>
-                </div>
-                {!canUseSmartFilters ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-input border border-border bg-surface-2 px-3 py-2 text-caption text-text-secondary">
-                    <span>🔒 {t("packs.smartFiltersLocked")}</span>
-                    <Link href="/offres" className="font-semibold text-accent-soft hover:underline">
-                      {t("packs.upgradeCta")}
-                    </Link>
-                  </div>
-                ) : null}
-
-                {/* Live QCS / QCM / QROC chips with exact counts */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-                  <div className="flex flex-wrap gap-2">
-                    {TYPE_OPTIONS.filter((opt) => opt.value !== "QROC" || hasQroc).map((opt) => (
-                      <Pill
-                        key={opt.value}
-                        selected={questionTypes.includes(opt.value)}
-                        title={t(opt.labelKey)}
-                        count={typeCountMap.get(opt.value) ?? 0}
-                        onClick={() => {
-                          const next = toggle(questionTypes, opt.value);
-                          if (next.length > 0) setQuestionTypes(next);
-                        }}
-                        disabled={startingKey !== null}
-                      >
-                        {opt.value}
-                      </Pill>
-                    ))}
-                  </div>
-
-                  <button
-                    type="button"
-                    aria-expanded={filtersOpen}
-                    onClick={() => setFiltersOpen((prev) => !prev)}
-                    className="inline-flex min-h-touch-target items-center gap-1.5 rounded-pill border border-border bg-surface-2 px-3 text-meta font-semibold text-text-secondary transition hover:bg-surface-3 hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                  >
-                    <Icon name="settings" size={16} />
-                    <span>{t("packs.filtersToggle")}</span>
-                    {activeExtraFiltersCount > 0 ? (
-                      <span className="rounded-pill bg-accent-qcm/20 px-1.5 py-0.5 text-caption font-semibold text-accent-soft">
-                        {t("packs.filtersActiveCount", { count: activeExtraFiltersCount })}
-                      </span>
-                    ) : null}
-                  </button>
-                </div>
-
-                {/* Always-visible session-length picker (1 to 1,000) above the module/cours list */}
-                {renderSessionSizePicker(heroPoolCount)}
-
-                {/* Pack Annales Officielles: direct Année du concours & Épreuve pickers always visible */}
-                {pack.kind === "annales" && (pack.byExamYear.length > 0 || pack.byPeriod.length > 0) ? (
-                  <div className="flex flex-col gap-3 border-t border-border pt-3">
-                    {pack.byExamYear.length > 0 ? (
-                      <fieldset>
-                        <legend className="mb-2 text-meta font-medium text-text-secondary">
-                          {t("rb.examYearLabel")}
-                        </legend>
-                        <div className="flex flex-wrap gap-2">
-                          <Pill
-                            selected={examYears.length === 0}
-                            onClick={() => setExamYears([])}
-                            disabled={startingKey !== null}
-                          >
-                            {t("rb.allYears")}
-                          </Pill>
-                          {pack.byExamYear.map((entry) => (
-                            <Pill
-                              key={entry.examYear}
-                              selected={examYears.includes(entry.examYear)}
-                              count={entry.count}
-                              onClick={() => setExamYears(toggle(examYears, entry.examYear))}
-                              disabled={startingKey !== null}
-                            >
-                              {entry.examYear}
-                            </Pill>
-                          ))}
-                        </div>
-                      </fieldset>
-                    ) : null}
-
-                    {pack.byPeriod.length > 0 ? (
-                      <fieldset>
-                        <legend className="mb-2 text-meta font-medium text-text-secondary">
-                          {t("rb.stepPaper")}
-                        </legend>
-                        <div className="flex flex-wrap gap-2">
-                          <Pill
-                            selected={periods.length === 0}
-                            onClick={() => setPeriods([])}
-                            disabled={startingKey !== null}
-                          >
-                            {t("rb.allPaper")}
-                          </Pill>
-                          {pack.byPeriod.map((entry) => (
-                            <Pill
-                              key={entry.period}
-                              selected={periods.includes(entry.period)}
-                              count={entry.count}
-                              onClick={() => setPeriods(toggle(periods, entry.period))}
-                              disabled={startingKey !== null}
-                            >
-                              {entry.period}
-                            </Pill>
-                          ))}
-                        </div>
-                      </fieldset>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {filtersOpen ? (
-                  <div className="flex flex-col gap-4 border-t border-border pt-3">
-                    {/* Sitting faculty: static locked badge on unlocked Premium packs; interactive pills ONLY on Free packs or Admins */}
-                    {lockedCollege && (pack.kind === "externat" || (pack.kind === "residanat" && resTab === "externat_program")) ? (
-                      <div className="flex flex-col gap-1.5">
-                        <span className="text-meta font-medium text-text-secondary">
-                          {t("rb.sittingFacultyLabel")}
-                        </span>
-                        <span
-                          data-filter-locked-college
-                          className="inline-flex w-fit items-center gap-1.5 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-3 py-1.5 text-meta font-semibold text-accent-soft"
-                        >
-                          {t("packs.includedFacultyBadge", { faculty: lockedCollege })}
-                        </span>
-                      </div>
-                    ) : canPickSittingFaculties ? (
-                      <fieldset>
-                        <legend className="mb-2 text-meta font-medium text-text-secondary">
-                          {t("rb.sittingFacultyLabel")}
-                        </legend>
-                        <div className="flex flex-wrap gap-2">
-                          <Pill
-                            selected={
-                              sittingFaculties.length === 0 &&
-                              (!isFacultyResidanatPack || resTab !== "externat_program" || expandedAllFaculties)
-                            }
-                            onClick={() => {
-                              setExpandedAllFaculties(true);
-                              setSittingFaculties([]);
-                            }}
-                            disabled={startingKey !== null}
-                          >
-                            {t("rb.allFaculties")}
-                          </Pill>
-                          {pack.bySittingFaculty.map((entry) => (
-                            <Pill
-                              key={entry.faculty}
-                              selected={
-                                sittingFaculties.includes(entry.faculty) ||
-                                (sittingFaculties.length === 0 &&
-                                  isFacultyResidanatPack &&
-                                  resTab === "externat_program" &&
-                                  !expandedAllFaculties &&
-                                  pack.sittingFaculty === entry.faculty)
-                              }
-                              count={entry.count}
-                              onClick={() => {
-                                const baseList =
-                                  sittingFaculties.length === 0 &&
-                                  isFacultyResidanatPack &&
-                                  resTab === "externat_program" &&
-                                  !expandedAllFaculties &&
-                                  pack.sittingFaculty
-                                    ? [pack.sittingFaculty]
-                                    : sittingFaculties;
-                                const next = toggle(baseList, entry.faculty);
-                                setSittingFaculties(next);
-                                setExpandedAllFaculties(next.length === 0);
-                              }}
-                              disabled={startingKey !== null}
-                            >
-                              {entry.faculty === UNSPECIFIED_SITTING_FACULTY
-                                ? t("rb.facultyUnspecified")
-                                : entry.faculty}
-                            </Pill>
-                          ))}
-                        </div>
-                      </fieldset>
-                    ) : null}
-
-                    {/* Résidanat Épreuve chips (Tab 1; Annales renders this directly above) */}
-                    {pack.kind !== "annales" && pack.byPeriod.length > 0 ? (
-                      <fieldset>
-                        <legend className="mb-2 text-meta font-medium text-text-secondary">
-                          {t("rb.stepPaper")}
-                        </legend>
-                        <div className="flex flex-wrap gap-2">
-                          <Pill
-                            selected={periods.length === 0}
-                            onClick={() => setPeriods([])}
-                            disabled={startingKey !== null}
-                          >
-                            {t("rb.allPaper")}
-                          </Pill>
-                          {pack.byPeriod.map((entry) => (
-                            <Pill
-                              key={entry.period}
-                              selected={periods.includes(entry.period)}
-                              count={entry.count}
-                              onClick={() => setPeriods(toggle(periods, entry.period))}
-                              disabled={startingKey !== null}
-                            >
-                              {entry.period}
-                            </Pill>
-                          ))}
-                        </div>
-                      </fieldset>
-                    ) : null}
-
-                    {/* Exam Year chips (Annales renders this directly above) */}
-                    {pack.kind !== "annales" && pack.byExamYear.length > 0 ? (
-                      <fieldset>
-                        <legend className="mb-2 text-meta font-medium text-text-secondary">
-                          {t("rb.examYearLabel")}
-                        </legend>
-                        <div className="flex flex-wrap gap-2">
-                          <Pill
-                            selected={examYears.length === 0}
-                            onClick={() => setExamYears([])}
-                            disabled={startingKey !== null}
-                          >
-                            {t("rb.allYears")}
-                          </Pill>
-                          {pack.byExamYear.map((entry) => (
-                            <Pill
-                              key={entry.examYear}
-                              selected={examYears.includes(entry.examYear)}
-                              count={entry.count}
-                              onClick={() => setExamYears(toggle(examYears, entry.examYear))}
-                              disabled={startingKey !== null}
-                            >
-                              {entry.examYear}
-                            </Pill>
-                          ))}
-                        </div>
-                      </fieldset>
-                    ) : null}
-
-                  </div>
-                ) : null}
-              </section>
 
               {startError ? <ErrorState message={startError} /> : null}
 
@@ -2282,6 +2387,82 @@ export default function PackDetailClient({
               )}
                 </>
               )}
+
+              {/* STICKY BOTTOM LAUNCH BAR */}
+              {!(packView === "custom" && isCustomTabLocked) ? (
+                <div className="sticky bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-20 rounded-card-lg border border-border-strong bg-surface-1/95 p-3 shadow-card backdrop-blur-md md:bottom-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="truncate text-body font-semibold tabular-nums text-text-primary">
+                          {packView === "custom" && activeCustomModules.length === 0
+                            ? t("qcm.launchPickModule")
+                            : usingSmartCounts && smartCountsRes.isLoading
+                              ? t("rb.availableCountLoading")
+                              : t("qcm.launchAvailable", {
+                                  count: (packView === "custom"
+                                    ? effectiveCustomPoolCount
+                                    : heroPoolCount
+                                  ).toLocaleString(numLocale),
+                                })}
+                        </p>
+                        <span className="inline-flex shrink-0 items-center rounded-pill border border-border bg-surface-2 px-2.5 py-0.5 text-caption font-semibold tabular-nums text-text-secondary">
+                          {(packView === "custom" ? effectiveCustomLaunchCount : heroLaunchCount) || sessionSize} Q ·{" "}
+                          {t(sessionMode === "exam" ? "qcm.launchModeExam" : "qcm.launchModePractice")}
+                          {sessionMode === "exam" && computedExamTimeLimitSeconds
+                            ? ` · ${Math.round(computedExamTimeLimitSeconds / 60)} min`
+                            : ""}
+                        </span>
+                      </div>
+                    </div>
+
+                    <Button
+                      type="button"
+                      size="md"
+                      data-launch-custom-session-btn={packView === "custom" ? "" : undefined}
+                      disabled={
+                        isPackLocked ||
+                        startingKey !== null ||
+                        (usingSmartCounts && smartCountsRes.isLoading) ||
+                        (packView === "custom"
+                          ? activeCustomModules.length === 0 || effectiveCustomPoolCount <= 0
+                          : heroPoolCount <= 0)
+                      }
+                      onClick={() => {
+                        if (packView === "custom") {
+                          launchPackSession({
+                            targetKey: "__custom__",
+                            label:
+                              activeCustomModules.length === 1
+                                ? activeCustomModules[0]
+                                : t("packs.customSessionLabel", { count: activeCustomModules.length }),
+                            categories: activeCustomModules,
+                            subcategories: activeCustomCours,
+                            mode: sessionMode,
+                            timeLimitSeconds: computedExamTimeLimitSeconds,
+                            total: customSelectionStats.total,
+                            progress: customSelectionStats.progress,
+                          });
+                        } else {
+                          launchPackSession({
+                            targetKey: "__pack__",
+                            mode: sessionMode,
+                            timeLimitSeconds: computedExamTimeLimitSeconds,
+                            total: pack.totalQuestions,
+                            progress: pack.progress,
+                          });
+                        }
+                      }}
+                      className="shrink-0 rounded-pill px-5"
+                    >
+                      {isPackLocked ? "🔒 " : ""}
+                      {startingKey === "__custom__" || startingKey === "__pack__"
+                        ? t("packs.starting")
+                        : t("qcm.launchCta")}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
             </div>
         </>
         );

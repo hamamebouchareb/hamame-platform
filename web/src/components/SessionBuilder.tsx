@@ -62,6 +62,10 @@ export interface SessionConfig {
   showStats: boolean;
   packKey?: string;
   hasExamYear?: boolean;
+  onlyUnanswered?: boolean;
+  onlyIncorrect?: boolean;
+  onlyFavorites?: boolean;
+  withImagesOnly?: boolean;
 }
 
 /** "Repeat my last quiz" hydration (the session echo carries settings, not scope). */
@@ -337,6 +341,10 @@ export function SessionBuilder({
   const [specialtySearch, setSpecialtySearch] = useState("");
   const [topicSearch, setTopicSearch] = useState("");
   const [questionTypes, setQuestionTypes] = useState<QuestionType[]>(["QCS", "QCM"]);
+  const [onlyUnanswered, setOnlyUnanswered] = useState(false);
+  const [onlyIncorrect, setOnlyIncorrect] = useState(false);
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [withImagesOnly, setWithImagesOnly] = useState(false);
   const [size, setSize] = useState(40);
   const [timeLimitSeconds, setTimeLimitSeconds] = useState<number | null>(null);
   const [resultSort, setResultSort] = useState<ResultSort>("random");
@@ -376,6 +384,10 @@ export function SessionBuilder({
     setSubcategories([]);
     setSpecialtySearch("");
     setTopicSearch("");
+    setOnlyUnanswered(false);
+    setOnlyIncorrect(false);
+    setOnlyFavorites(false);
+    setWithImagesOnly(false);
   }
 
   function handleSelectTab(nextTab: BuilderTab) {
@@ -513,6 +525,10 @@ export function SessionBuilder({
     for (const category of categories) params.append("categories", category);
     for (const subcategory of subcategories) params.append("subcategories", subcategory);
     for (const type of questionTypes) params.append("types", type);
+    if (onlyUnanswered) params.append("onlyUnanswered", "true");
+    if (onlyIncorrect) params.append("onlyIncorrect", "true");
+    if (onlyFavorites) params.append("onlyFavorites", "true");
+    if (withImagesOnly) params.append("withImagesOnly", "true");
     return params.toString();
   }, [
     yearLabel,
@@ -528,6 +544,10 @@ export function SessionBuilder({
     categories,
     subcategories,
     questionTypes,
+    onlyUnanswered,
+    onlyIncorrect,
+    onlyFavorites,
+    withImagesOnly,
   ]);
 
   // Debounce counts queries by 180ms so rapid multi-taps don't flood the API.
@@ -779,6 +799,34 @@ export function SessionBuilder({
         onRemove: () => setSubcategories((prev) => prev.filter((s) => s !== sub)),
       });
     }
+    if (onlyUnanswered) {
+      pills.push({
+        key: "smart:unanswered",
+        label: t("qcm.chipUnanswered"),
+        onRemove: () => setOnlyUnanswered(false),
+      });
+    }
+    if (onlyIncorrect) {
+      pills.push({
+        key: "smart:incorrect",
+        label: t("qcm.chipIncorrect"),
+        onRemove: () => setOnlyIncorrect(false),
+      });
+    }
+    if (onlyFavorites) {
+      pills.push({
+        key: "smart:favorites",
+        label: t("qcm.chipFavorites"),
+        onRemove: () => setOnlyFavorites(false),
+      });
+    }
+    if (withImagesOnly) {
+      pills.push({
+        key: "smart:images",
+        label: t("qcm.chipWithImages"),
+        onRemove: () => setWithImagesOnly(false),
+      });
+    }
     return pills;
   }, [
     isResidanat,
@@ -791,6 +839,10 @@ export function SessionBuilder({
     periods,
     categories,
     subcategories,
+    onlyUnanswered,
+    onlyIncorrect,
+    onlyFavorites,
+    withImagesOnly,
     t,
   ]);
 
@@ -834,6 +886,10 @@ export function SessionBuilder({
     showStats,
     ...(packKey ? { packKey } : {}),
     ...(effectiveHasExamYear ? { hasExamYear: true } : {}),
+    ...(onlyUnanswered ? { onlyUnanswered: true } : {}),
+    ...(onlyIncorrect ? { onlyIncorrect: true } : {}),
+    ...(onlyFavorites ? { onlyFavorites: true } : {}),
+    ...(withImagesOnly ? { withImagesOnly: true } : {}),
     ...(mode === "exam" ? { timeLimitSeconds } : {}),
   };
 
@@ -1204,6 +1260,87 @@ export function SessionBuilder({
             </button>
           );
         })}
+      </div>
+
+      {/* 1-Tap Smart Study Chips Row */}
+      <div
+        role="group"
+        aria-label={t("qcm.smartChipsAria")}
+        className="no-scrollbar -mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 py-0.5 sm:flex-wrap sm:overflow-visible"
+      >
+        <button
+          type="button"
+          aria-pressed={onlyUnanswered}
+          disabled={isStarting}
+          onClick={() => {
+            setOnlyUnanswered((prev) => {
+              const next = !prev;
+              if (next) setOnlyIncorrect(false);
+              return next;
+            });
+          }}
+          className={cx(
+            "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-3 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
+            onlyUnanswered
+              ? "border-accent-qcm bg-accent-qcm text-on-accent"
+              : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+          )}
+        >
+          <span>{t("qcm.chipUnanswered")}</span>
+        </button>
+
+        <button
+          type="button"
+          aria-pressed={onlyIncorrect}
+          disabled={isStarting}
+          onClick={() => {
+            setOnlyIncorrect((prev) => {
+              const next = !prev;
+              if (next) setOnlyUnanswered(false);
+              return next;
+            });
+          }}
+          className={cx(
+            "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-3 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
+            onlyIncorrect
+              ? "border-accent-qcm bg-accent-qcm text-on-accent"
+              : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+          )}
+        >
+          <span>{t("qcm.chipIncorrect")}</span>
+        </button>
+
+        <button
+          type="button"
+          aria-pressed={onlyFavorites}
+          disabled={isStarting}
+          onClick={() => setOnlyFavorites((prev) => !prev)}
+          className={cx(
+            "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-3 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
+            onlyFavorites
+              ? "border-accent-qcm bg-accent-qcm text-on-accent"
+              : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+          )}
+        >
+          <Icon name="bookmark" size={14} />
+          <span>{t("qcm.chipFavorites")}</span>
+        </button>
+
+        <button
+          type="button"
+          aria-pressed={withImagesOnly}
+          disabled={isStarting}
+          onClick={() => setWithImagesOnly((prev) => !prev)}
+          className={cx(
+            "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-3 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50",
+            withImagesOnly
+              ? "border-accent-qcm bg-accent-qcm text-on-accent"
+              : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+          )}
+        >
+          <Icon name="image" size={14} />
+          <span>{t("qcm.chipWithImages")}</span>
+        </button>
       </div>
 
       {/* Active Filters Summary Strip */}
@@ -1687,7 +1824,7 @@ export function SessionBuilder({
               <p className="truncate text-body font-semibold text-text-primary tabular-nums">
                 {counts.isLoading && total === undefined
                   ? t("rb.availableCountLoading")
-                  : t("rb.availableCount", { count: formattedTotal })}
+                  : t("qcm.launchAvailable", { count: formattedTotal })}
               </p>
               {isCountRefreshing ? (
                 <span className="inline-flex items-center gap-1 rounded-pill border border-accent-qcm/40 bg-accent-qcm/10 px-2 py-0.5 text-[11px] font-medium text-accent-soft">
@@ -1696,7 +1833,7 @@ export function SessionBuilder({
                 </span>
               ) : (total ?? 0) > 0 ? (
                 <span className="rounded-pill border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-text-secondary">
-                  ⏱{" "}
+                  {effectiveSize} Q · {t(mode === "exam" ? "qcm.launchModeExam" : "qcm.launchModePractice")} · ⏱{" "}
                   {mode === "exam" && timeLimitSeconds !== null
                     ? t("rb.timedDuration", { min: estimatedMinutes })
                     : t("rb.estimatedDuration", { min: estimatedMinutes })}
@@ -1710,7 +1847,7 @@ export function SessionBuilder({
             disabled={!canStart}
             className="shrink-0 rounded-pill px-5"
           >
-            {isStarting ? t("builder.starting") : t("rb.launchCta", { count: effectiveSize })}
+            {isStarting ? t("builder.starting") : t("qcm.launchCta")}
           </Button>
         </div>
       </div>

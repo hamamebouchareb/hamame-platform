@@ -14,13 +14,23 @@ import { ErrorState, LoadingSkeleton, PageShell } from "@/components";
 import PackDetailClient from "@/app/qcm/packs/[slug]/PackDetailClient";
 import type { Entitlements, PacksCatalogResponse, PackSummary, Year } from "@/lib/types";
 
-const EXTERNAT_TITLE_KEYS: Record<number, I18nKey> = {
-  1: "packs.externatYear1",
-  2: "packs.externatYear2",
-  3: "packs.externatYear3",
-  4: "packs.externatYear4",
-  5: "packs.externatYear5",
-  6: "packs.externatYear6",
+type PackCategory = "annales" | "externat" | "residanat";
+
+const CATEGORY_ORDER: readonly PackCategory[] = ["annales", "externat", "residanat"];
+
+const CATEGORY_TAB_KEYS: Record<PackCategory, I18nKey> = {
+  annales: "qcm.scopeTabAnnales",
+  externat: "qcm.scopeTabExternat",
+  residanat: "qcm.scopeTabResidanat",
+};
+
+const EXTERNAT_SHORT_YEAR_KEYS: Record<number, I18nKey> = {
+  1: "qcm.yearShort1",
+  2: "qcm.yearShort2",
+  3: "qcm.yearShort3",
+  4: "qcm.yearShort4",
+  5: "qcm.yearShort5",
+  6: "qcm.yearShort6",
 };
 
 function extractYearNumber(label: string | null): number | null {
@@ -287,19 +297,65 @@ function QcmPageContent() {
       ? (validUrlFacultySlug ?? defaultFacultySlug)
       : null;
 
-  function packPillLabel(pack: PackSummary): string {
-    if (pack.kind === "annales") {
-      return pack.shortFacultyName
-        ? t("packs.annalesFaculty", { faculty: pack.shortFacultyName })
-        : t("packs.annalesNational");
+  const availableCategories = useMemo(
+    () => CATEGORY_ORDER.filter((cat) => visiblePacks.some((p) => p.kind === cat)),
+    [visiblePacks]
+  );
+
+  const activeCategory: PackCategory =
+    selectedPackObj?.kind ?? availableCategories[0] ?? "annales";
+
+  const externatYearPacks = useMemo(
+    () =>
+      visiblePacks
+        .filter((p) => p.kind === "externat")
+        .sort((a, b) => (a.yearNumber ?? 99) - (b.yearNumber ?? 99)),
+    [visiblePacks]
+  );
+
+  const scopeCategoryPacks = useMemo(() => {
+    const list = visiblePacks.filter((p) => p.kind === activeCategory);
+    if (activeCategory === "externat") return externatYearPacks;
+    // Keep national pack first when present, then preserve smart pack order
+    const national = list.filter((p) => p.packKey.endsWith("-national") || p.facultyId === null);
+    const others = list.filter((p) => !p.packKey.endsWith("-national") && p.facultyId !== null);
+    return [...national, ...others];
+  }, [visiblePacks, activeCategory, externatYearPacks]);
+
+  function pickBestPackInCategory(category: PackCategory): PackSummary | null {
+    const pool = visiblePacks.filter((p) => p.kind === category);
+    if (pool.length === 0) return null;
+    // 1. Owned pack first
+    const owned = pool.find((p) => ownedKeySet.has(p.packKey));
+    if (owned) return owned;
+    // 2. Profile-matching pack
+    if (category === "externat" && userYearNumber !== null) {
+      const yrMatch = pool.find((p) => p.yearNumber === userYearNumber);
+      if (yrMatch) return yrMatch;
     }
-    if (pack.kind === "externat" && pack.yearNumber && EXTERNAT_TITLE_KEYS[pack.yearNumber]) {
-      return t(EXTERNAT_TITLE_KEYS[pack.yearNumber]);
+    if (userFacultyId) {
+      const facMatch = pool.find((p) => p.facultyId === userFacultyId);
+      if (facMatch) return facMatch;
     }
-    if (pack.packKey === "residanat-national") return t("packs.residanatNational");
-    return t("packs.residanatFaculty", {
-      faculty: pack.shortFacultyName ?? pack.facultyName ?? "",
-    });
+    // 3. First free/accessible pack (preferring annales-national)
+    if (category === "annales") {
+      const nat = pool.find((p) => p.packKey === "annales-national" && accessibleKeySet.has(p.packKey));
+      if (nat) return nat;
+    }
+    const accessible = pool.find((p) => accessibleKeySet.has(p.packKey));
+    if (accessible) return accessible;
+    // 4. First pack in category
+    return pool[0] ?? null;
+  }
+
+  function compactScopeLabel(pack: PackSummary): string {
+    if (pack.kind === "externat" && pack.yearNumber && EXTERNAT_SHORT_YEAR_KEYS[pack.yearNumber]) {
+      return t(EXTERNAT_SHORT_YEAR_KEYS[pack.yearNumber]);
+    }
+    if (pack.packKey.endsWith("-national") || !pack.shortFacultyName) {
+      return pack.shortFacultyName ?? pack.facultyName ?? t("qcm.scopeNational");
+    }
+    return pack.shortFacultyName;
   }
 
   function selectPackInUrl(nextPackKey: string, nextFacultySlug?: string | null) {
@@ -349,117 +405,213 @@ function QcmPageContent() {
       ) : packsRes.error ? (
         <ErrorState className="mt-3" message={packsRes.error} onRetry={packsRes.refetch} />
       ) : (
-        <div className="mt-3 flex flex-col gap-2">
-          {/* Top 1-tap Pack Switcher Bar */}
-          <div className="flex flex-col gap-1.5">
+        <div className="mt-3 flex flex-col gap-2.5">
+          {/* Compact 2-Tier Scope Selector Card */}
+          <section
+            aria-label={t("qcm.packSwitcherAria")}
+            className="flex flex-col gap-2.5 rounded-card border border-border bg-surface-1 p-3 shadow-card"
+          >
+            {/* Tier 1: 3-Tab Segmented Control (Annales | Externat | Résidanat) + Free Mode / Unlock Link */}
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div
+                role="tablist"
+                aria-label={t("qcm.scopeCategoryAria")}
+                className={cx(
+                  "grid w-full gap-1 rounded-pill border border-border bg-surface-2 p-1 sm:max-w-md",
+                  availableCategories.length >= 3
+                    ? "grid-cols-3"
+                    : availableCategories.length === 2
+                      ? "grid-cols-2"
+                      : "grid-cols-1"
+                )}
+              >
+                {availableCategories.map((cat) => {
+                  const active = activeCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => {
+                        if (active) return;
+                        const best = pickBestPackInCategory(cat);
+                        if (best) selectPackInUrl(best.packKey);
+                      }}
+                      className={cx(
+                        "inline-flex min-h-touch-target items-center justify-center truncate rounded-pill px-2.5 text-caption font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:px-3.5 sm:text-meta",
+                        active
+                          ? "bg-accent-qcm text-on-accent shadow-glow-qcm"
+                          : "text-text-secondary hover:text-text-primary"
+                      )}
+                    >
+                      {t(CATEGORY_TAB_KEYS[cat])}
+                    </button>
+                  );
+                })}
+              </div>
+
               {allPacksFree ? (
-                <span className="inline-flex shrink-0 self-start items-center rounded-pill border border-success/40 bg-success/15 px-3 py-1 text-caption font-bold text-success sm:order-2 sm:self-auto">
+                <span className="inline-flex shrink-0 self-start items-center rounded-pill border border-success/40 bg-success/15 px-3 py-1 text-caption font-bold text-success sm:self-auto">
                   {t("freeMode.badge")}
                 </span>
               ) : hasLockedPacks ? (
                 <Link
                   href="/offres"
-                  className="inline-flex min-h-touch-target shrink-0 self-start items-center text-meta font-semibold text-accent-soft transition hover:underline sm:order-2 sm:self-auto"
+                  className="inline-flex min-h-touch-target shrink-0 self-start items-center text-meta font-semibold text-accent-soft transition hover:underline sm:self-auto"
                 >
                   {t("qcm.unlockOtherPacks")}
                 </Link>
               ) : null}
-
-              <ScrollablePillBar
-                role="tablist"
-                ariaLabel={t("qcm.packSwitcherAria")}
-                className="w-full sm:order-1 sm:flex-1"
-                listClassName="gap-2 py-0.5"
-                depsKey={`${visiblePacks.length}:${effectivePackKey}`}
-              >
-                {visiblePacks.map((pack) => {
-                  const active = pack.packKey === effectivePackKey;
-                  const isFree = isPackSummaryFree(pack);
-                  const isPartialFree = Boolean(pack.isPartialFree);
-                  const isLocked = !accessibleKeySet.has(pack.packKey);
-                  const showLockIcon =
-                    !isFree && !isPartialFree && isLocked && pack.access === "locked";
-                  return (
-                    <button
-                      key={pack.packKey}
-                      ref={active ? activePackTabRef : null}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => selectPackInUrl(pack.packKey)}
-                      className={cx(
-                        "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-3.5 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-                        active
-                          ? "border-accent-qcm bg-accent-qcm text-on-accent shadow-glow-qcm"
-                          : isLocked
-                            ? "border-border bg-surface-1 text-text-secondary hover:bg-surface-2 hover:text-text-primary"
-                            : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
-                      )}
-                    >
-                      {showLockIcon ? <span aria-hidden>🔒</span> : null}
-                      <span>{packPillLabel(pack)}</span>
-                      {pack.isPartialFree ? (
-                        <span
-                          className={cx(
-                            "rounded-pill border px-1.5 py-0.5 text-[10px] font-bold",
-                            active
-                              ? "border-on-accent/30 bg-on-accent/20 text-on-accent"
-                              : "border-warning/40 bg-warning/15 text-warning"
-                          )}
-                        >
-                          {t("packs.partialFreeBadge", {
-                            free: pack.freeFacultyCount ?? 0,
-                            total: pack.totalFacultyCount ?? 0,
-                          })}
-                        </span>
-                      ) : isFree && !allPacksFree ? (
-                        <span
-                          className={cx(
-                            "rounded-pill px-1.5 py-0.5 text-[10px] font-bold",
-                            active ? "bg-on-accent/20 text-on-accent" : "bg-success/15 text-success"
-                          )}
-                        >
-                          {t("dashboard.packFree")}
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </ScrollablePillBar>
             </div>
 
-            {/* Subtle Faculty Selector when viewing an Externat pack (only locked when student owns 1 specific faculty for THIS year) */}
-            {selectedPackObj?.kind === "externat" &&
-            ownedExternatForSelectedYear.length !== 1 &&
-            faculties.length > 0 ? (
-              <ScrollablePillBar
-                ariaLabel={t("packs.facultySwitcherAria")}
-                listClassName="gap-1.5 py-0.5"
-                depsKey={`${faculties.length}:${effectiveFacultySlug ?? "default"}`}
-              >
-                {faculties.map((fac) => {
-                  const active = effectiveFacultySlug === fac.slug;
-                  return (
-                    <button
-                      key={fac.slug}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => selectFacultyInUrl(fac.slug)}
-                      className={cx(
-                        "inline-flex h-8 shrink-0 items-center rounded-pill border px-3 text-caption font-semibold transition",
-                        active
-                          ? "border-accent-primary bg-accent-primary/15 text-accent-soft"
-                          : "border-border bg-surface-1 text-text-secondary hover:bg-surface-2 hover:text-text-primary"
-                      )}
+            {/* Tier 2: Compact Sub-Selector (Externat: Year pills + Faculty dropdown | Annales & Résidanat: Scope pills) */}
+            {activeCategory === "externat" ? (
+              <div className="flex flex-col gap-2 border-t border-border/70 pt-2.5 sm:flex-row sm:items-center sm:justify-between">
+                <div
+                  role="tablist"
+                  aria-label={t("qcm.packSwitcherAria")}
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {externatYearPacks.map((pack) => {
+                    const active = pack.packKey === effectivePackKey;
+                    const isFree = isPackSummaryFree(pack);
+                    const isPartialFree = Boolean(pack.isPartialFree);
+                    const isLocked = !accessibleKeySet.has(pack.packKey);
+                    const showLockIcon =
+                      !isFree && !isPartialFree && isLocked && pack.access === "locked";
+                    return (
+                      <button
+                        key={pack.packKey}
+                        ref={active ? activePackTabRef : null}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => selectPackInUrl(pack.packKey)}
+                        className={cx(
+                          "inline-flex min-h-touch-target shrink-0 items-center gap-1 whitespace-nowrap rounded-pill border px-3 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                          active
+                            ? "border-accent-qcm bg-accent-qcm/15 text-accent-soft"
+                            : isLocked
+                              ? "border-border bg-surface-1 text-text-secondary hover:bg-surface-2 hover:text-text-primary"
+                              : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                        )}
+                      >
+                        {showLockIcon ? <span aria-hidden className="text-[11px]">🔒</span> : null}
+                        <span>{compactScopeLabel(pack)}</span>
+                        {isPartialFree ? (
+                          <span
+                            className={cx(
+                              "rounded-pill border px-1.5 py-0.5 text-[10px] font-bold",
+                              active
+                                ? "border-accent-qcm/40 bg-accent-qcm/20 text-accent-soft"
+                                : "border-warning/40 bg-warning/15 text-warning"
+                            )}
+                          >
+                            {t("packs.partialFreeBadge", {
+                              free: pack.freeFacultyCount ?? 0,
+                              total: pack.totalFacultyCount ?? 0,
+                            })}
+                          </span>
+                        ) : isFree && !allPacksFree ? (
+                          <span
+                            className={cx(
+                              "rounded-pill px-1.5 py-0.5 text-[10px] font-bold",
+                              active ? "bg-accent-qcm/20 text-accent-soft" : "bg-success/15 text-success"
+                            )}
+                          >
+                            {t("dashboard.packFree")}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {ownedExternatForSelectedYear.length !== 1 && faculties.length > 0 ? (
+                  <label className="flex shrink-0 items-center gap-2 text-caption font-semibold text-text-secondary">
+                    <span className="shrink-0">{t("qcm.scopeFacultyLabel")}</span>
+                    <select
+                      aria-label={t("packs.facultySwitcherAria")}
+                      value={effectiveFacultySlug ?? ""}
+                      onChange={(e) => selectFacultyInUrl(e.target.value)}
+                      className="min-h-touch-target min-w-0 flex-1 rounded-pill border border-border bg-surface-2 px-3.5 text-meta font-semibold text-text-primary transition hover:border-border-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:flex-initial"
                     >
-                      {fac.shortName}
-                    </button>
-                  );
-                })}
-              </ScrollablePillBar>
-            ) : null}
-          </div>
+                      {faculties.map((fac) => (
+                        <option key={fac.slug} value={fac.slug}>
+                          {fac.shortName}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+              </div>
+            ) : (
+              <div className="border-t border-border/70 pt-2">
+                <ScrollablePillBar
+                  role="tablist"
+                  ariaLabel={t("qcm.packSwitcherAria")}
+                  className="w-full"
+                  listClassName="gap-1.5 py-0.5"
+                  depsKey={`${scopeCategoryPacks.length}:${effectivePackKey}`}
+                >
+                  {scopeCategoryPacks.map((pack) => {
+                    const active = pack.packKey === effectivePackKey;
+                    const isFree = isPackSummaryFree(pack);
+                    const isPartialFree = Boolean(pack.isPartialFree);
+                    const isLocked = !accessibleKeySet.has(pack.packKey);
+                    const showLockIcon =
+                      !isFree && !isPartialFree && isLocked && pack.access === "locked";
+                    return (
+                      <button
+                        key={pack.packKey}
+                        ref={active ? activePackTabRef : null}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => selectPackInUrl(pack.packKey)}
+                        className={cx(
+                          "inline-flex min-h-touch-target shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-3 text-meta font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                          active
+                            ? "border-accent-qcm bg-accent-qcm/15 text-accent-soft"
+                            : isLocked
+                              ? "border-border bg-surface-1 text-text-secondary hover:bg-surface-2 hover:text-text-primary"
+                              : "border-border bg-surface-2 text-text-primary hover:bg-surface-3"
+                        )}
+                      >
+                        {showLockIcon ? <span aria-hidden className="text-[11px]">🔒</span> : null}
+                        <span>{compactScopeLabel(pack)}</span>
+                        {isPartialFree ? (
+                          <span
+                            className={cx(
+                              "rounded-pill border px-1.5 py-0.5 text-[10px] font-bold",
+                              active
+                                ? "border-accent-qcm/40 bg-accent-qcm/20 text-accent-soft"
+                                : "border-warning/40 bg-warning/15 text-warning"
+                            )}
+                          >
+                            {t("packs.partialFreeBadge", {
+                              free: pack.freeFacultyCount ?? 0,
+                              total: pack.totalFacultyCount ?? 0,
+                            })}
+                          </span>
+                        ) : isFree && !allPacksFree ? (
+                          <span
+                            className={cx(
+                              "rounded-pill px-1.5 py-0.5 text-[10px] font-bold",
+                              active ? "bg-accent-qcm/20 text-accent-soft" : "bg-success/15 text-success"
+                            )}
+                          >
+                            {t("dashboard.packFree")}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </ScrollablePillBar>
+              </div>
+            )}
+          </section>
 
           {/* Direct Embedded Study Workspace (Modules, Cours & Session personnalisée) */}
           <PackDetailClient
