@@ -69,7 +69,7 @@ export interface LandingSummaryResponse {
 }
 
 const PUBLIC_STATS_FRESH_TTL_MS = 15 * 60_000;
-const PUBLIC_STATS_STALE_TTL_MS = 60 * 60_000;
+const PUBLIC_STATS_STALE_TTL_MS = 24 * 60 * 60_000;
 const LANDING_CACHE_TTL_MS = 5 * 60_000;
 
 let cacheGeneration = 0;
@@ -263,7 +263,7 @@ async function loadPublicStats(): Promise<PublicStatsResponse> {
 
 async function loadLandingSummary(): Promise<LandingSummaryResponse> {
   // Sequential awaits only (session-pooler safe, never Promise.all around Prisma).
-  const statsData = await loadPublicStats();
+  const statsData = await getPublicStatsCached();
   const configsMap = await loadPackConfigsMap(prisma);
 
   const packs: LandingSummaryPack[] = [];
@@ -340,7 +340,7 @@ async function loadLandingSummary(): Promise<LandingSummaryResponse> {
   };
 }
 
-async function getLandingSummaryCached(): Promise<LandingSummaryResponse> {
+export async function getLandingSummaryCached(): Promise<LandingSummaryResponse> {
   const now = Date.now();
   if (cachedLandingSummary && now < cachedLandingSummary.expiresAt) {
     return cachedLandingSummary.data;
@@ -379,7 +379,7 @@ export async function getPublicStatsCached(): Promise<PublicStatsResponse> {
 
 const router = Router();
 
-// GET /api/public/stats — SWR cached (15m fresh / 60m stale) live catalog statistics for `/`
+// GET /api/public/stats — SWR cached (15m fresh / 24h stale) live catalog statistics for `/`
 router.get("/stats", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = await getPublicStatsCached();
@@ -393,13 +393,15 @@ router.get("/stats", async (req: Request, res: Response, next: NextFunction) => 
 });
 
 export async function getLandingSummaryHandler(
-  _req: Request,
+  req: Request,
   res: Response,
   next: NextFunction
 ): Promise<void> {
   try {
     const data = await getLandingSummaryCached();
-    res.setHeader("Cache-Control", "no-cache");
+    if (!req.headers?.authorization && typeof res.setHeader === "function") {
+      res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+    }
     res.status(200).json(data);
   } catch (err) {
     next(err);

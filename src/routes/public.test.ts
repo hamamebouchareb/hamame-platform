@@ -261,4 +261,50 @@ describe("GET /api/public/landing-summary", () => {
       }
     );
   });
+
+  it("sets public SWR Cache-Control header for anonymous requests and omits it when authorized", async () => {
+    invalidatePublicStatsCache();
+    invalidatePackConfigCache();
+
+    await withPrismaStubs(
+      {
+        $queryRaw: async () => [
+          {
+            total_questions: 254533,
+            total_qroc: 7053,
+            externat_questions: 220100,
+            residanat_questions: 34433,
+            annales_questions: 34433,
+            explained_questions: 251987,
+            total_modules: 89,
+          },
+        ],
+        faculty: { count: async () => 11 },
+        packConfig: { findMany: async () => [] },
+        plan: { findMany: async () => [] },
+      },
+      async () => {
+        const anonRes = makeRes();
+        await getLandingSummaryHandler({ headers: {} } as Request, anonRes.res, (err) => {
+          if (err) throw err;
+        });
+        assert.equal(anonRes.getStatus(), 200);
+        assert.equal(
+          anonRes.getHeaders()["cache-control"],
+          "public, max-age=60, stale-while-revalidate=300"
+        );
+
+        const authRes = makeRes();
+        await getLandingSummaryHandler(
+          { headers: { authorization: "Bearer test-token" } } as Request,
+          authRes.res,
+          (err) => {
+            if (err) throw err;
+          }
+        );
+        assert.equal(authRes.getStatus(), 200);
+        assert.equal(authRes.getHeaders()["cache-control"], undefined);
+      }
+    );
+  });
 });

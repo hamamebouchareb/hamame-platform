@@ -11,7 +11,7 @@ import { generateContributorsLeaderboardSnapshots } from "./jobs/generateContrib
 import { purgeExpiredDirectMessages } from "./jobs/purgeExpiredDirectMessages";
 import { sendDailyPushReminders } from "./jobs/sendDailyPushReminders";
 import { prisma } from "./lib/prisma";
-import { getPublicStatsCached } from "./routes/public.routes";
+import { getLandingSummaryCached, getPublicStatsCached } from "./routes/public.routes";
 import { warmCurriculumCache } from "./routes/curriculum.routes";
 import { warmPacksCatalogCache } from "./routes/packs.routes";
 
@@ -69,6 +69,13 @@ cron.schedule("0 19 * * *", () => {
   sendDailyPushReminders();
 });
 
+// Keep public stats and landing-summary SWR caches permanently warm even during overnight low-traffic hours.
+cron.schedule("*/30 * * * *", () => {
+  void getPublicStatsCached()
+    .then(() => getLandingSummaryCached())
+    .catch(() => {});
+});
+
 async function warmStartupCaches(): Promise<void> {
   if (process.env.NODE_ENV === "test") return;
   const startedAt = performance.now();
@@ -79,6 +86,7 @@ async function warmStartupCaches(): Promise<void> {
       warmCurriculumCache(),
       warmPacksCatalogCache(),
     ]);
+    await Promise.allSettled([getLandingSummaryCached()]);
     const elapsedMs = Math.round(performance.now() - startedAt);
     // eslint-disable-next-line no-console
     console.log(`[warmup] caches primed in ${elapsedMs}ms`);
