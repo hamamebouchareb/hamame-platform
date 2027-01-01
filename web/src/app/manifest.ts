@@ -12,9 +12,10 @@ export default function manifest(): MetadataRoute.Manifest {
     theme_color: "#2563eb",
     icons: [
       {
-        src: "/icon.png",
+        src: "/pwa-icon.png",
         sizes: "512x512",
         type: "image/png",
+        purpose: "any maskable" as unknown as "any",
       },
       {
         src: "/apple-icon.png",
