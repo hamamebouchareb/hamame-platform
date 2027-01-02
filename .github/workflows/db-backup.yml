@@ -1,8 +1,15 @@
-name: Nightly DB Backup
+name: Nightly DB Backup (DISABLED)
 
+# DISABLED 2027-01-02. This job dumped the retired Supabase project (production
+# is Azure PostgreSQL) and uploaded the dump, unencrypted, as an artifact of a
+# PUBLIC repository.
+#
+# Before re-enabling it MUST:
+#   1. dump the production Azure PostgreSQL database;
+#   2. encrypt the dump before it leaves the runner;
+#   3. upload it to a PRIVATE R2 bucket, never to GitHub artifacts.
+# Only then remove `if: false` below and restore the schedule.
 on:
-  schedule:
-    - cron: "30 2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -10,6 +17,8 @@ permissions:
 
 jobs:
   backup:
+    # Keeps a manual run from publishing a dump too. See the header.
+    if: false
     runs-on: ubuntu-latest
     steps:
       - name: Check SUPABASE_BACKUP_URL

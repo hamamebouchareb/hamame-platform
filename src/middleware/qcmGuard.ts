@@ -12,14 +12,19 @@ import { clientIp } from "./rateLimit";
 //
 // Layer B — Short-Term Burst Throttle (`limitQcmBurst` / `limitQcmSessionBurst`):
 //   Per-user 10-minute sliding window capping both request bursts (25 content
-//   reads or 15 session creations) and questions served (300 / 10 min).
+//   reads or 15 session creations) and questions served (5000 / 10 min, the
+//   largest session the API accepts). A session counts once per window, so
+//   creating then reloading a 500/1000-question session never trips it.
 //   Returns 429 QCM_RATE_LIMIT with Retry-After (90–120s).
 //
 // Layer C — Rolling 24h Volume & Open-vs-Answer Behavioral Check (`evaluateQcmAbuse`):
 //   Throttled per user (at most once every 2 min or every 50 served questions).
-//   Auto-blocks when:
-//     - opened24h >= 1000 ("DAILY_VOLUME_THRESHOLD")
-//     - opened24h >= 300 AND answered24h / opened24h < 0.10 ("ABNORMAL_OPEN_TO_ANSWER_RATIO")
+//   WARNS ONLY (Sentry, or console without Sentry; once per user per 24h) when:
+//     - opened24h >= 5000 ("DAILY_VOLUME_THRESHOLD")
+//     - opened24h >= 2000 AND answered24h / opened24h < 0.10 ("ABNORMAL_OPEN_TO_ANSWER_RATIO")
+//   It never blocks: "opened" counts every question of a created session, so a
+//   student starting one large session looks the same as a scraper. Only an admin
+//   can set `qcmBlockedAt` (POST /api/admin/users/:id/qcm-block).
 //
 // Layer D — Multi-Account IP Correlation (Campus-Safe):
 //   Tracks distinct userIds per IP hitting 429/403 within 24h (bounded at 5000).
@@ -39,23 +44,21 @@ export const QCM_RATE_LIMIT_MESSAGE =
 export const QCM_BURST_WINDOW_MS = 10 * 60 * 1000;
 export const QCM_BURST_MAX_CONTENT_REQUESTS = 25;
 export const QCM_BURST_MAX_SESSION_CREATES = 15;
-export const QCM_BURST_MAX_QUESTIONS = 300;
-export const QCM_DAILY_VOLUME_THRESHOLD = 1000;
-export const QCM_RATIO_MIN_OPENED = 300;
+export const QCM_BURST_MAX_QUESTIONS = 5000;
+export const QCM_DAILY_VOLUME_THRESHOLD = 5000;
+export const QCM_RATIO_MIN_OPENED = 2000;
 export const QCM_RATIO_MIN_ANSWER_RATE = 0.1;
 
 const MAX_ENTRIES = 5000;
 const BLOCK_CACHE_TTL_MS = 30_000;
 const EVAL_COOLDOWN_MS = 2 * 60 * 1000;
 const EVAL_QUESTIONS_STEP = 50;
+const ABUSE_WARNING_THROTTLE_MS = 24 * 60 * 60 * 1000;
 const IP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const IP_THROTTLE_DURATION_MS = 60 * 60 * 1000;
 const IP_ALERT_THROTTLE_MS = 10 * 60 * 1000;
 
-export type QcmBlockReason =
-  | "DAILY_VOLUME_THRESHOLD"
-  | "ABNORMAL_OPEN_TO_ANSWER_RATIO"
-  | string;
+export type QcmAbuseReason = "DAILY_VOLUME_THRESHOLD" | "ABNORMAL_OPEN_TO_ANSWER_RATIO";
 
 export function isAdminRequest(req: Request): boolean {
   const roles = req.auth?.roles;
@@ -76,13 +79,6 @@ const qcmBlockCache = new Map<string, QcmBlockCacheEntry>();
 
 export function invalidateQcmBlockCache(userId: string): void {
   qcmBlockCache.delete(userId);
-}
-
-export function setQcmBlockCache(userId: string, blocked: boolean, reason: string | null): void {
-  if (qcmBlockCache.size >= MAX_ENTRIES && !qcmBlockCache.has(userId)) {
-    qcmBlockCache.clear();
-  }
-  qcmBlockCache.set(userId, { at: Date.now(), blocked, reason });
 }
 
 export interface QcmAccessDeps {
@@ -236,6 +232,7 @@ interface BurstBucket {
   contentRequests: number;
   sessionCreates: number;
   questionsServed: number;
+  countedSessions: Set<string>;
   resetAt: number;
 }
 
@@ -248,6 +245,7 @@ function getOrCreateBurstBucket(key: string, now: number): BurstBucket {
       contentRequests: 0,
       sessionCreates: 0,
       questionsServed: 0,
+      countedSessions: new Set(),
       resetAt: now + QCM_BURST_WINDOW_MS,
     };
     userBurstBuckets.set(key, bucket);
@@ -266,9 +264,19 @@ function getOrCreateBurstBucket(key: string, now: number): BurstBucket {
   return bucket;
 }
 
-export function recordBurstQuestionsServed(userId: string, questionCount: number, now = Date.now()): void {
+/** With a `sessionId`, that session's questions count only once per window. */
+export function recordBurstQuestionsServed(
+  userId: string,
+  questionCount: number,
+  now = Date.now(),
+  sessionId?: string
+): void {
   if (questionCount <= 0) return;
   const bucket = getOrCreateBurstBucket(`user:${userId}`, now);
+  if (sessionId) {
+    if (bucket.countedSessions.has(sessionId)) return;
+    bucket.countedSessions.add(sessionId);
+  }
   bucket.questionsServed += questionCount;
 }
 
@@ -337,7 +345,7 @@ export const limitQcmSessionBurst = createQcmBurstLimiter({ kind: "session_creat
 // Layer C — Rolling 24h Volume & Open-vs-Answer Behavioral Check
 // ---------------------------------------------------------------------------
 
-export function detectQcmAbuseReason(opened24h: number, answered24h: number): QcmBlockReason | null {
+export function detectQcmAbuseReason(opened24h: number, answered24h: number): QcmAbuseReason | null {
   if (opened24h >= QCM_DAILY_VOLUME_THRESHOLD) {
     return "DAILY_VOLUME_THRESHOLD";
   }
@@ -350,21 +358,22 @@ export function detectQcmAbuseReason(opened24h: number, answered24h: number): Qc
 interface EvalThrottleState {
   lastEvalAt: number;
   pendingQuestions: number;
+  lastWarnedAt: number;
 }
 
 const evalThrottleMap = new Map<string, EvalThrottleState>();
 
+export interface QcmAbuseWarning {
+  userId: string;
+  opened24h: number;
+  answered24h: number;
+  reason: QcmAbuseReason;
+}
+
 export interface EvaluateQcmAbuseDeps {
   countUniqueOpened24h?: (userId: string, since: Date) => Promise<number>;
   countUniqueAnswered24h?: (userId: string, since: Date) => Promise<number>;
-  applyBlock?: (userId: string, reason: string, blockedAt: Date) => Promise<void>;
-  reportSentry?: (payload: {
-    userId: string;
-    ip: string;
-    opened24h: number;
-    answered24h: number;
-    reason: string;
-  }) => void;
+  reportWarning?: (payload: QcmAbuseWarning) => void;
   now?: () => number;
   force?: boolean;
 }
@@ -392,38 +401,39 @@ async function defaultCountUniqueAnswered24h(userId: string, since: Date): Promi
   return rows[0]?.cnt ?? 0;
 }
 
-async function defaultApplyBlock(userId: string, reason: string, blockedAt: Date): Promise<void> {
-  await prisma.user.update({
-    where: { id: userId },
-    data: { qcmBlockedAt: blockedAt, qcmBlockedReason: reason },
-  });
+function defaultReportWarning(payload: QcmAbuseWarning): void {
+  if (isSentryEnabled()) {
+    Sentry.captureMessage("QCM_ABUSE_SUSPECTED", { level: "warning", extra: { ...payload } });
+  } else {
+    console.warn("[qcm-guard] QCM_ABUSE_SUSPECTED", payload);
+  }
 }
 
 export interface EvaluateQcmAbuseResult {
   evaluated: boolean;
-  blocked: boolean;
-  reason: string | null;
+  flagged: boolean;
+  reason: QcmAbuseReason | null;
   opened24h?: number;
   answered24h?: number;
 }
 
 export async function evaluateQcmAbuse(
   userId: string,
-  ip: string,
   servedCount = 0,
-  deps: EvaluateQcmAbuseDeps = {}
+  deps: EvaluateQcmAbuseDeps = {},
+  sessionId?: string
 ): Promise<EvaluateQcmAbuseResult> {
   const getNow = deps.now ?? Date.now;
   const now = getNow();
 
   if (servedCount > 0) {
-    recordBurstQuestionsServed(userId, servedCount, now);
+    recordBurstQuestionsServed(userId, servedCount, now, sessionId);
   }
 
   let throttle = evalThrottleMap.get(userId);
   if (!throttle) {
     if (evalThrottleMap.size >= MAX_ENTRIES) evalThrottleMap.clear();
-    throttle = { lastEvalAt: 0, pendingQuestions: 0 };
+    throttle = { lastEvalAt: 0, pendingQuestions: 0, lastWarnedAt: 0 };
     evalThrottleMap.set(userId, throttle);
   }
   throttle.pendingQuestions += Math.max(0, servedCount);
@@ -432,7 +442,7 @@ export async function evaluateQcmAbuse(
   const dueByVolume = throttle.pendingQuestions >= EVAL_QUESTIONS_STEP;
 
   if (!deps.force && !dueByTime && !dueByVolume) {
-    return { evaluated: false, blocked: false, reason: null };
+    return { evaluated: false, flagged: false, reason: null };
   }
 
   throttle.lastEvalAt = now;
@@ -448,32 +458,24 @@ export async function evaluateQcmAbuse(
 
   const reason = detectQcmAbuseReason(opened24h, answered24h);
   if (!reason) {
-    return { evaluated: true, blocked: false, reason: null, opened24h, answered24h };
+    return { evaluated: true, flagged: false, reason: null, opened24h, answered24h };
   }
 
-  const applyBlock = deps.applyBlock ?? defaultApplyBlock;
-  await applyBlock(userId, reason, new Date(now));
-  setQcmBlockCache(userId, true, reason);
-  recordIpAbuseEvent(ip, userId, now);
-
-  if (deps.reportSentry) {
-    deps.reportSentry({ userId, ip, opened24h, answered24h, reason });
-  } else if (isSentryEnabled()) {
-    Sentry.captureMessage("QCM_CONTENT_BLOCKED", {
-      level: "warning",
-      extra: { userId, ip, opened24h, answered24h, reason },
-    });
+  // Warn only: never write `qcmBlockedAt` and never penalise the user's IP here.
+  if (throttle.lastWarnedAt === 0 || now - throttle.lastWarnedAt >= ABUSE_WARNING_THROTTLE_MS) {
+    throttle.lastWarnedAt = now;
+    (deps.reportWarning ?? defaultReportWarning)({ userId, opened24h, answered24h, reason });
   }
 
-  return { evaluated: true, blocked: true, reason, opened24h, answered24h };
+  return { evaluated: true, flagged: true, reason, opened24h, answered24h };
 }
 
 /** Fire-and-forget wrapper for route handlers after serving a QCM batch. */
-export function triggerQcmAbuseCheck(req: Request, servedCount: number): void {
+export function triggerQcmAbuseCheck(req: Request, servedCount: number, sessionId?: string): void {
   if (isAdminRequest(req)) return;
   const userId = req.auth?.userId;
   if (!userId) return;
-  void evaluateQcmAbuse(userId, clientIp(req), servedCount).catch(() => {
+  void evaluateQcmAbuse(userId, servedCount, {}, sessionId).catch(() => {
     // Behavioral check must never disrupt a served response.
   });
 }

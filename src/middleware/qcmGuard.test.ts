@@ -85,7 +85,7 @@ test("Layer A: requireQcmAccess returns 403 QCM_CONTENT_BLOCKED for blocked acco
     fetchUserBlockState: async () => {
       dbCalls += 1;
       return dbBlocked
-        ? { qcmBlockedAt: new Date(), qcmBlockedReason: "DAILY_VOLUME_THRESHOLD" }
+        ? { qcmBlockedAt: new Date(), qcmBlockedReason: "ADMIN_MANUAL_BLOCK" }
         : { qcmBlockedAt: null, qcmBlockedReason: null };
     },
   });
@@ -121,63 +121,74 @@ test("Layer A: requireQcmAccess returns 403 QCM_CONTENT_BLOCKED for blocked acco
   assert.equal(dbCalls, 2);
 });
 
-test("Layer C: daily volume trigger (>= 1000 unique questions) auto-blocks with DAILY_VOLUME_THRESHOLD", async () => {
+test("Layer C: 500/1000-question sessions are never flagged, even unanswered", async () => {
   resetQcmGuardStateForTests();
-  assert.equal(detectQcmAbuseReason(1000, 950), "DAILY_VOLUME_THRESHOLD");
-
-  let appliedReason: string | null = null;
-  let sentryPayload: unknown = null;
-
-  const result = await evaluateQcmAbuse("u-vol", "203.0.113.5", 50, {
-    countUniqueOpened24h: async () => 1005,
-    countUniqueAnswered24h: async () => 900,
-    applyBlock: async (_uid, reason) => {
-      appliedReason = reason;
-    },
-    reportSentry: (payload) => {
-      sentryPayload = payload;
-    },
-    force: true,
-  });
-
-  assert.equal(result.blocked, true);
-  assert.equal(result.reason, "DAILY_VOLUME_THRESHOLD");
-  assert.equal(appliedReason, "DAILY_VOLUME_THRESHOLD");
-  assert.ok(sentryPayload !== null);
+  for (const opened of [500, 1000, 1500]) {
+    assert.equal(detectQcmAbuseReason(opened, 0), null);
+    const result = await evaluateQcmAbuse(`u-${opened}`, opened, {
+      countUniqueOpened24h: async () => opened,
+      countUniqueAnswered24h: async () => 0,
+      reportWarning: () => assert.fail("normal use must not warn"),
+      force: true,
+    });
+    assert.equal(result.flagged, false);
+  }
 });
 
-test("Layer C: open-vs-answer ratio blocks scrapers (>= 300 opened, < 10% answered) and spares normal students (300 opened, 240 answered)", async () => {
+test("Layer C: extreme volume or ratio only warns (once per 24h) and leaves QCM access open", async () => {
   resetQcmGuardStateForTests();
+  const start = 1_700_000_000_000;
+  const warnings: string[] = [];
+  const check = (userId: string, opened: number, answered: number, now: number) =>
+    evaluateQcmAbuse(userId, 50, {
+      countUniqueOpened24h: async () => opened,
+      countUniqueAnswered24h: async () => answered,
+      reportWarning: (p) => warnings.push(p.reason),
+      now: () => now,
+      force: true,
+    });
 
-  // Normal student: 300 opened, 240 answered (80%) -> NOT blocked.
-  assert.equal(detectQcmAbuseReason(300, 240), null);
-  let blockedStudent = false;
-  const normalRes = await evaluateQcmAbuse("u-normal", "203.0.113.6", 20, {
-    countUniqueOpened24h: async () => 300,
-    countUniqueAnswered24h: async () => 240,
-    applyBlock: async () => {
-      blockedStudent = true;
-    },
-    force: true,
-  });
-  assert.equal(normalRes.blocked, false);
-  assert.equal(blockedStudent, false);
+  assert.equal((await check("u-vol", 5000, 4900, start)).flagged, true);
+  assert.equal((await check("u-ratio", 2000, 20, start)).flagged, true);
+  assert.deepEqual(warnings, ["DAILY_VOLUME_THRESHOLD", "ABNORMAL_OPEN_TO_ANSWER_RATIO"]);
 
-  // Scraper: 300 opened, 20 answered (6.7%) -> blocked with ABNORMAL_OPEN_TO_ANSWER_RATIO.
-  assert.equal(detectQcmAbuseReason(300, 20), "ABNORMAL_OPEN_TO_ANSWER_RATIO");
-  let scraperReason: string | null = null;
-  const scraperRes = await evaluateQcmAbuse("u-scraper", "203.0.113.7", 50, {
-    countUniqueOpened24h: async () => 300,
-    countUniqueAnswered24h: async () => 20,
-    applyBlock: async (_uid, reason) => {
-      scraperReason = reason;
-    },
-    reportSentry: () => {},
-    force: true,
+  await check("u-vol", 5000, 4900, start + 60_000);
+  assert.equal(warnings.length, 2);
+  await check("u-vol", 5000, 4900, start + 24 * 60 * 60 * 1000);
+  assert.equal(warnings.length, 3);
+
+  const access = createRequireQcmAccess({
+    fetchUserBlockState: async () => ({ qcmBlockedAt: null, qcmBlockedReason: null }),
   });
-  assert.equal(scraperRes.blocked, true);
-  assert.equal(scraperRes.reason, "ABNORMAL_OPEN_TO_ANSWER_RATIO");
-  assert.equal(scraperReason, "ABNORMAL_OPEN_TO_ANSWER_RATIO");
+  let passed = 0;
+  const r = mockRes();
+  await access(mockReq("u-vol"), r.res, () => {
+    passed += 1;
+  });
+  assert.equal(passed, 1);
+  // Two flagged accounts must not throttle the IP they share (campus Wi-Fi, CGNAT).
+  assert.equal(isIpBurstHalved("198.51.100.10", start), false);
+});
+
+test("Layer B: creating and reloading 500/1000-question sessions stays under the default burst limit", () => {
+  for (const size of [500, 1000]) {
+    resetQcmGuardStateForTests();
+    const now = 1_700_000_000_000;
+    const create = createQcmBurstLimiter({ kind: "session_create", now: () => now });
+    const read = createQcmBurstLimiter({ kind: "content", now: () => now });
+    let passed = 0;
+    const next = () => {
+      passed += 1;
+    };
+    create(mockReq("u-big"), mockRes().res, next);
+    recordBurstQuestionsServed("u-big", size, now, "session-1");
+    for (let i = 0; i < 20; i++) {
+      read(mockReq("u-big"), mockRes().res, next);
+      recordBurstQuestionsServed("u-big", size, now, "session-1");
+    }
+    create(mockReq("u-big"), mockRes().res, next);
+    assert.equal(passed, 22);
+  }
 });
 
 test("Admin & super_admin roles bypass both requireQcmAccess and limitQcmBurst", async () => {

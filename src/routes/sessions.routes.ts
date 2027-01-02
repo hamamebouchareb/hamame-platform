@@ -1079,7 +1079,7 @@ async function createSession(req: Request, res: Response, next: NextFunction) {
       showStats: body.showStats,
     });
     res.status(201).json({ session });
-    triggerQcmAbuseCheck(req, session.questionCount);
+    triggerQcmAbuseCheck(req, session.questionCount, session.id);
   } catch (err) {
     next(err);
   }
@@ -1266,7 +1266,7 @@ async function getSessionDetail(req: Request, res: Response, next: NextFunction)
     if (!fullSession) throw new ApiError(404, "SESSION_NOT_FOUND", "No session exists with this id.");
     const access = await loadQuestionAccess(req.auth!.userId);
     res.status(200).json({ session: formatSessionForResponse(fullSession, access) });
-    triggerQcmAbuseCheck(req, fullSession.sessionQuestions.length);
+    triggerQcmAbuseCheck(req, fullSession.sessionQuestions.length, fullSession.id);
   } catch (err) {
     next(err);
   }
@@ -2130,7 +2130,7 @@ async function getSessionResults(req: Request, res: Response, next: NextFunction
       scoring,
       results,
     });
-    triggerQcmAbuseCheck(req, rows.length);
+    triggerQcmAbuseCheck(req, rows.length, session.id);
   } catch (err) {
     next(err);
   }
