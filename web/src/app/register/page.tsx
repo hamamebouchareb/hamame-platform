@@ -158,6 +158,7 @@ export default function RegisterPage() {
               type="text"
               required
               autoComplete="name"
+              maxLength={80}
               aria-invalid={Boolean(fullNameFieldError)}
               value={fullName}
               onChange={(e) => {

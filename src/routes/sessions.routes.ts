@@ -317,8 +317,8 @@ function formatSessionForResponse(session: SessionWithQuestions, access: Questio
 //               explicit boolean wins over `mode`.
 //   showStats — persisted and echoed so the results surface can gate its detailed
 //               accuracy/breakdown section (plain score when false).
-const createSessionSchema = z.object({
-  name: z.string().min(1),
+export const createSessionSchema = z.object({
+  name: z.string().trim().min(1).max(120),
   mode: z.enum(["practice", "exam"]),
   facultyId: z.string().uuid().optional(),
   facultyIds: z.array(z.string().uuid()).max(50).optional(),

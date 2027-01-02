@@ -874,6 +874,7 @@ export default function SettingsPage() {
                     id="fullName"
                     label={t("settings.fullName")}
                     type="text"
+                    maxLength={80}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     error={profileErrors.fullName}

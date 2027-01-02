@@ -2,6 +2,7 @@ import { NextFunction, Request, Response, Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { requireAuth } from "../middleware/auth";
+import { limitSearches } from "../middleware/rateLimit";
 import { validateQuery } from "../middleware/validate";
 import { resolveViewerUniversityId } from "../lib/university-scope";
 
@@ -137,6 +138,6 @@ async function search(req: Request, res: Response, next: NextFunction) {
   }
 }
 
-router.get("/", validateQuery(querySchema), search);
+router.get("/", limitSearches, validateQuery(querySchema), search);
 
 export default router;

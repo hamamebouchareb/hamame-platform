@@ -9,6 +9,7 @@ import { localeFor, type I18nKey } from "@/lib/i18n";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
+import { clampSessionName } from "@/lib/session-name";
 import { cx } from "@/lib/cx";
 import {
   Button,
@@ -496,7 +497,7 @@ export default function PackDetailClient({
     const isProgramTab = pack.kind === "residanat" && resTab === "externat_program";
 
     const payload: Record<string, unknown> = {
-      name: nameParts.join(" · "),
+      name: clampSessionName(nameParts.join(" · ")),
       packKey: pack.packKey,
       mode: effectiveMode,
       ...(effectiveMode === "exam" && effectiveTimeLimit && effectiveTimeLimit > 0

@@ -2,11 +2,11 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { NextFunction, Request, Response } from "express";
 import { normalizeEmail } from "./normalize-email";
+import { normalizePhone } from "./normalize-phone";
 import { prisma } from "./prisma";
 import {
   login,
   loginSchema,
-  normalizePhone,
   register,
   registerSchema,
 } from "../routes/auth.routes";

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { validateBody, validateParams, validateQuery } from "../middleware/validate";
 import { paginationQuery, uuidParam } from "../lib/common-schemas";
 import { requireAuth } from "../middleware/auth";
+import { limitDirectMessages } from "../middleware/rateLimit";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { resolveViewerUniversityId, universityScopeFilter } from "../lib/university-scope";
@@ -447,7 +448,7 @@ async function sendMessage(req: Request, res: Response, next: NextFunction) {
   }
 }
 
-router.post("/conversations/:id/messages", validateParams(uuidParam("id")), validateBody(sendMessageSchema), sendMessage);
+router.post("/conversations/:id/messages", limitDirectMessages, validateParams(uuidParam("id")), validateBody(sendMessageSchema), sendMessage);
 
 // POST /api/dms/conversations/:id/read — mark all my unread incoming messages
 // in this conversation as read. Idempotent; the updateMany matches nothing

@@ -13,10 +13,14 @@ import {
   resetQcmGuardStateForTests,
 } from "./qcmGuard";
 
+// Layer D only acts on IPs vouched for by the Vercel proxy.
+process.env.PROXY_SHARED_SECRET = "test-proxy-secret";
+
 function mockReq(userId: string, ip = "198.51.100.10", roles?: string[]): Request {
   return {
     originalUrl: "/api/sessions",
-    headers: { "x-forwarded-for": ip },
+    ip: "192.0.2.1",
+    headers: { "x-client-ip": ip, "x-proxy-secret": "test-proxy-secret" },
     socket: { remoteAddress: "127.0.0.1" },
     auth: { userId, tokenVersion: 1, ...(roles ? { roles } : {}) },
   } as unknown as Request;
@@ -254,6 +258,14 @@ test("Layer D: multi-account same-IP correlation fires alert and halves burst th
     else assert.equal(r.getStatus(), 429);
   }
   assert.equal(passed, 2);
+
+  // Unverified traffic all shares Vercel's address, so it is never halved.
+  const unverified = { ...mockReq("acc-4", sharedIp), ip: sharedIp, headers: {} } as unknown as Request;
+  for (let i = 0; i < 4; i++) {
+    const r = mockRes();
+    limiter(unverified, r.res, () => undefined);
+    assert.equal(r.getStatus(), 200);
+  }
 
   // After 1 hour from the last abuse event (now + 3000), the temporary halving expires (campus-safe).
   assert.equal(isIpBurstHalved(sharedIp, now + 60 * 60 * 1000 + 3001), false);

@@ -7,6 +7,7 @@ import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useLanguage } from "@/context/LanguageContext";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
+import { clampSessionName } from "@/lib/session-name";
 import { extractRichContent } from "@/lib/richtext";
 import { computeSessionDurationSeconds, formatStudyDuration } from "@/lib/format-duration";
 import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
@@ -446,7 +447,7 @@ export default function SessionResultsPage() {
         method: "POST",
         signal: controller.signal,
         body: JSON.stringify({
-          name: t("results.continueRemainingName", { name: data.session.name }),
+          name: clampSessionName(t("results.continueRemainingName", { name: data.session.name })),
           mode: "practice",
           onlyUnanswered: true,
           size: Math.min(cont.remainingUnansweredCount, 1000),

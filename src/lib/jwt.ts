@@ -39,7 +39,7 @@ export function signAccessToken(payload: AccessTokenPayload): string {
 }
 
 export function verifyAccessToken(token: string): VerifiedAccessToken {
-  const decoded = jwt.verify(token, getSecret());
+  const decoded = jwt.verify(token, getSecret(), { algorithms: ["HS256"] });
   if (typeof decoded === "string" || !decoded.sub) {
     throw new Error("Token payload is missing a subject (userId) claim.");
   }
@@ -62,7 +62,7 @@ export function signGoogleTakeoverToken(userId: string): string {
 }
 
 export function verifyGoogleTakeoverToken(token: string): { userId: string } {
-  const decoded = jwt.verify(token, getSecret());
+  const decoded = jwt.verify(token, getSecret(), { algorithms: ["HS256"] });
   if (
     typeof decoded === "string" ||
     !decoded.sub ||

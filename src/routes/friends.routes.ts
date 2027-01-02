@@ -4,6 +4,7 @@ import { z } from "zod";
 import { validateBody, validateParams } from "../middleware/validate";
 import { uuidParam } from "../lib/common-schemas";
 import { requireAuth } from "../middleware/auth";
+import { limitFriendRequests } from "../middleware/rateLimit";
 import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { pageCollector } from "../jobs/batches";
@@ -90,7 +91,7 @@ async function sendFriendRequest(req: Request, res: Response, next: NextFunction
   }
 }
 
-router.post("/", validateBody(sendRequestSchema), sendFriendRequest);
+router.post("/", limitFriendRequests, validateBody(sendRequestSchema), sendFriendRequest);
 
 // POST /api/friends/:userId/accept — accept an INCOMING pending request.
 //

@@ -1,7 +1,7 @@
 import { NextFunction, Request, Response } from "express";
 import { prisma } from "../lib/prisma";
 import { Sentry, isSentryEnabled } from "../lib/sentry";
-import { clientIp } from "./rateLimit";
+import { clientIp, verifiedClientIp } from "./rateLimit";
 
 // ============================================================================
 // Multi-layered QCM Anti-Scraping Protection
@@ -31,6 +31,8 @@ import { clientIp } from "./rateLimit";
 //   When >= 2 accounts from the same IP trigger abuse events in 24h, logs a
 //   throttled Sentry warning (`MULTI_ACCOUNT_SCRAPING_IP`) and halves that IP's
 //   burst threshold for 1 hour (never permanently banning shared campus IPs).
+//   Needs an IP verified by the proxy secret: unverified traffic all arrives from
+//   Vercel's address, where two students would throttle everyone.
 //
 // Admin & super_admin roles are always exempt from all layers.
 // ============================================================================
@@ -117,7 +119,8 @@ export function createRequireQcmAccess(deps: QcmAccessDeps = {}) {
       }
 
       if (cached.blocked) {
-        recordIpAbuseEvent(clientIp(req), userId, now);
+        const blockedIp = verifiedClientIp(req);
+        if (blockedIp) recordIpAbuseEvent(blockedIp, userId, now);
         return res.status(403).json({
           error: {
             code: "QCM_CONTENT_BLOCKED",
@@ -303,7 +306,8 @@ export function createQcmBurstLimiter(options: BurstLimiterOptions) {
     const key = userId ? `user:${userId}` : `ip:${ip.toLowerCase()}`;
     const bucket = getOrCreateBurstBucket(key, now);
 
-    const halved = isIpBurstHalved(ip, now);
+    const verifiedIp = verifiedClientIp(req);
+    const halved = verifiedIp !== null && isIpBurstHalved(verifiedIp, now);
     const effectiveMaxRequests = halved ? Math.max(1, Math.floor(baseMaxRequests / 2)) : baseMaxRequests;
     const effectiveMaxQuestions = halved ? Math.max(1, Math.floor(baseMaxQuestions / 2)) : baseMaxQuestions;
 
@@ -321,8 +325,8 @@ export function createQcmBurstLimiter(options: BurstLimiterOptions) {
       const retryAfter = Math.min(120, Math.max(90, remainingSec));
       res.setHeader("Retry-After", String(retryAfter));
 
-      if (userId) {
-        recordIpAbuseEvent(ip, userId, now);
+      if (userId && verifiedIp) {
+        recordIpAbuseEvent(verifiedIp, userId, now);
       }
 
       return res.status(429).json({

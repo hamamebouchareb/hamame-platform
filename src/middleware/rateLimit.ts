@@ -1,3 +1,5 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import { NextFunction, Request, Response } from "express";
 import { Sentry, isSentryEnabled } from "../lib/sentry";
 
@@ -14,14 +16,10 @@ import { Sentry, isSentryEnabled } from "../lib/sentry";
 //   whole store. Buckets reset on restart/deploy and are NOT shared across
 //   instances — revisit only if the API ever scales horizontally (then use
 //   Redis or a gateway-level limiter).
-// - Client identity is the IP, taken as the LAST X-Forwarded-For entry.
-//   Railway fronts the API, so req.socket.remoteAddress alone would be the
-//   proxy for everyone. Last-entry (not first) is deliberate: with a single
-//   trusted proxy hop, the last entry is the IP the proxy itself observed —
-//   an attacker cannot spoof it, and cannot frame someone else's bucket by
-//   sending a forged XFF (their forgery lands left of the proxy-added entry).
-//   Accepted residual: this is abuse friction + quota protection, not a
-//   security boundary; auth itself stays the boundary.
+// - Client identity is the user id once authenticated, otherwise the IP (see
+//   clientIp below). Accepted residual: this is abuse friction + quota
+//   protection, not a security boundary; auth itself stays the boundary.
+//   Password guessing is also capped per account in src/lib/login-throttle.ts.
 // - Responses use the standard { error: { code, message } } shape plus a
 //   Retry-After header (seconds). The message is generic on purpose —
 //   throttling must not leak whether an account exists (same rule as the
@@ -64,22 +62,36 @@ export function normalizePathname(originalUrl: string): string {
   return collapsed || "/";
 }
 
-export function clientIp(req: Request): string {
-  const cfIp = req.headers["cf-connecting-ip"];
-  if (typeof cfIp === "string" && cfIp.trim().length > 0) {
-    return cfIp.trim();
-  }
-  const forwarded = req.headers["x-forwarded-for"];
-  if (typeof forwarded === "string" && forwarded.length > 0) {
-    const parts = forwarded
-      .split(",")
-      .map((part) => part.trim())
-      .filter((part) => part.length > 0);
-    if (parts.length > 0) return parts[parts.length - 1];
-  }
-  return req.socket?.remoteAddress ?? "unknown";
+function hasValidProxySecret(req: Request): boolean {
+  const expected = process.env.PROXY_SHARED_SECRET?.trim();
+  const provided = req.headers["x-proxy-secret"];
+  if (!expected || typeof provided !== "string") return false;
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  return timingSafeEqual(digest(provided), digest(expected));
 }
 
+/**
+ * The student's own IP as vouched for by our Vercel proxy (web/src/proxy.ts), or
+ * null. Everyone on hamame.app otherwise reaches Railway from Vercel's address,
+ * so only a verified IP says anything about a single student.
+ */
+export function verifiedClientIp(req: Request): string | null {
+  if (!hasValidProxySecret(req)) return null;
+  const forwarded = req.headers["x-client-ip"];
+  const ip = typeof forwarded === "string" ? forwarded.trim() : "";
+  return isIP(ip) ? ip : null;
+}
+
+/**
+ * Falls back to Express `req.ip`: with `trust proxy` = 1 (src/app.ts) that is the
+ * address Railway's edge observed, which callers cannot forge. Headers such as
+ * cf-connecting-ip are never trusted: anyone can send them to the Railway URL.
+ */
+export function clientIp(req: Request): string {
+  return verifiedClientIp(req) ?? req.ip ?? req.socket?.remoteAddress ?? "unknown";
+}
+
+/** Keyed per user when the route runs after requireAuth, per IP otherwise. */
 export function rateLimit(windowMs: number, max: number) {
   const buckets = new Map<string, Bucket>();
 
@@ -87,7 +99,8 @@ export function rateLimit(windowMs: number, max: number) {
     // originalUrl ("/api/auth/register") — unique across routers, unlike the
     // router-relative req.path ("/register" could exist under two mounts).
     const pathname = normalizePathname(req.originalUrl);
-    const key = `${clientIp(req).toLowerCase()}:${pathname}`;
+    const userId = req.auth?.userId;
+    const key = `${userId ? `user:${userId}` : `ip:${clientIp(req).toLowerCase()}`}:${pathname}`;
     const now = Date.now();
 
     let bucket = buckets.get(key);
@@ -182,10 +195,10 @@ export function rateLimitByUser(windowMs: number, max: number, label: string) {
 }
 
 // Authenticated-or-not endpoints that send a real email per call (Resend
-// quota protection). 5 attempts per 10 minutes per IP per endpoint.
+// quota protection). 5 attempts per 10 minutes per user or IP per endpoint.
 export const limitEmailSends = rateLimit(10 * 60 * 1000, 5);
 
-// Password-guessing friction on login. 20 per 10 minutes per IP — high enough
+// Password-guessing friction on login. 20 per 10 minutes per user or IP — high enough
 // that shared networks (campus NAT) don't trip it in normal use, low enough
 // to make online brute force impractical (bcrypt at 10 rounds already makes
 // each attempt expensive server-side).
@@ -193,18 +206,23 @@ export const limitLogins = rateLimit(10 * 60 * 1000, 20);
 
 // Burst friction on AI generation endpoints (POST /api/ai/*). Complements, never
 // replaces, the per-user credit pool: the pool prices normal use per student, this
-// caps per-IP request BURSTS so a scripted client cannot burn the (free-tier) provider
-// quota with concurrent popups. 30 per 10 minutes per IP per endpoint.
+// caps per-user request BURSTS so a scripted client cannot burn the (free-tier) provider
+// quota with concurrent popups. 30 per 10 minutes per user per endpoint.
 export const limitAiCalls = rateLimit(10 * 60 * 1000, 30);
 
 // Wallet money surfaces: recharge-code redemption (code-guessing friction) and
-// receipt uploads (storage abuse). 10 per 10 minutes per IP per endpoint.
+// receipt uploads (storage abuse). 10 per 10 minutes per user per endpoint.
 export const limitWalletActions = rateLimit(10 * 60 * 1000, 10);
 
-// Question bank browse scraping friction: 120 requests per 10 minutes per IP.
+// Question bank browse scraping friction: 120 requests per 10 minutes per user.
 export const limitQuestionReads = rateLimit(10 * 60 * 1000, 120);
 
 // Anti-scraping per-user limits on study session creation & reading.
-// 20 sessions/hour per user; 60 session detail/results reads per 10 min per user.
-export const limitSessionCreates = rateLimitByUser(60 * 60 * 1000, 20, "session_create");
+// 60 sessions/hour per user; 60 session detail/results reads per 10 min per user.
+export const limitSessionCreates = rateLimitByUser(60 * 60 * 1000, 60, "session_create");
 export const limitSessionReads = rateLimitByUser(10 * 60 * 1000, 60, "session_read");
+
+// Search scans several tables per call; social writes notify another student.
+export const limitSearches = rateLimitByUser(60 * 1000, 60, "search");
+export const limitFriendRequests = rateLimitByUser(60 * 60 * 1000, 30, "friend_request");
+export const limitDirectMessages = rateLimitByUser(60 * 1000, 60, "direct_message");

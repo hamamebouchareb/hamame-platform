@@ -639,6 +639,7 @@ export default function BienvenuePage() {
                   type="text"
                   required
                   autoComplete="name"
+                  maxLength={80}
                   value={fullName}
                   onChange={(e) => setFullNameDraft(e.target.value)}
                 />

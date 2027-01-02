@@ -8,6 +8,8 @@ import { ApiError } from "../lib/errors";
 import { prisma } from "../lib/prisma";
 import { uuidParam } from "../lib/common-schemas";
 import { profilePhotoUrlSchema } from "../lib/avatar";
+import { normalizePhone, phoneLookupCandidates } from "../lib/normalize-phone";
+import { fullNameSchema, phoneSchema } from "../lib/profile-limits";
 import { ensureUserReferralCode } from "../lib/pack-pricing";
 import { buildProgressSummary } from "./progress.routes";
 import { collectById } from "../jobs/batches";
@@ -238,17 +240,17 @@ router.get("/:id/profile", validateParams(uuidParam("id")), getFriendProfile);
 //
 // phone was missing from this schema since the endpoint was written, which silently
 // stripped any phone the client sent (validateBody drops unknown keys) — profile
-// editing could never add or modify a phone number. It mirrors the register schema
-// (min 6 chars after trim; the DP number is free text per FR-1) plus `nullable` so an
-// explicit null clears it like the other profile fields.
-const updateProfileSchema = z.object({
-  fullName: z.string().min(1).nullable().optional(),
-  phone: z.string().trim().min(6).nullable().optional(),
+// editing could never add or modify a phone number. It shares the register schema
+// (normalized, so login by phone finds it) plus `nullable` so an explicit null
+// clears it like the other profile fields.
+export const updateProfileSchema = z.object({
+  fullName: fullNameSchema.nullable().optional(),
+  phone: phoneSchema.nullable().optional(),
   facultyId: z.string().uuid().nullable().optional(),
   yearId: z.string().uuid().nullable().optional(),
-  university: z.string().min(1).nullable().optional(),
+  university: z.string().trim().min(1).max(120).nullable().optional(),
   universityId: z.string().uuid().nullable().optional(),
-  wilaya: z.string().min(1).nullable().optional(),
+  wilaya: z.string().trim().min(1).max(80).nullable().optional(),
   profilePhotoUrl: profilePhotoUrlSchema,
 });
 
@@ -286,12 +288,14 @@ async function updateCurrentProfile(req: Request, res: Response, next: NextFunct
         if (current === null) {
           throw new ApiError(404, "USER_NOT_FOUND", "User not found.");
         }
-        if (current.phone !== body.phone) {
+        // Compared normalized: re-sending a number stored in an older format is
+        // not a change and must not drop its verification.
+        if (current.phone === null || normalizePhone(current.phone) !== body.phone) {
           // Sequential lookups, not Promise.all, per the session pooler's
           // concurrency limit. Soft-deleted rows only block reuse while they
           // still belong to a live account.
           const clash = await prisma.user.findFirst({
-            where: { phone: body.phone, id: { not: userId }, status: { not: "deleted" } },
+            where: { phone: { in: phoneLookupCandidates(body.phone) }, id: { not: userId }, status: { not: "deleted" } },
             select: { id: true },
           });
           if (clash) {

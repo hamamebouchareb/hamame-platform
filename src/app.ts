@@ -3,6 +3,7 @@ import cors from "cors";
 import express from "express";
 import apiRoutes from "./routes";
 import { isSentryEnabled, Sentry } from "./lib/sentry";
+import { requireAuth } from "./middleware/auth";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler";
 
 // Allowed browser origins for the API, read from the ALLOWED_ORIGINS env var as a
@@ -31,29 +32,39 @@ const corsOptions: cors.CorsOptions = {
 export function createApp() {
   const app = express();
 
+  // Railway is the single proxy in front of this process, so req.ip is the last
+  // X-Forwarded-For entry: the address Railway itself observed.
+  app.set("trust proxy", 1);
+
   app.use(cors(corsOptions));
   app.use(compression({ threshold: 1024 }));
   // rawBody: the Chargily webhook signature is an HMAC of the exact bytes.
-  // Receipt uploads carry a base64 image (≤10 MB raw), so only those routes
-  // get the larger limit; everything else keeps this default. DM
-  // attachments (base64 data URLs inside DirectMessage.body, up to 4 MiB
-  // binary ≈ 5.6 MB of JSON) need a wider default than Express's 100kb —
-  // everything else stays bounded by per-route validators.
   const keepRawBody = (req: express.Request, _res: express.Response, buf: Buffer) => {
     (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
   };
-  const defaultJson = express.json({ verify: keepRawBody, limit: "6mb" });
-  const receiptJson = express.json({ limit: "14mb" });
-  // Routes that accept a base64 receipt image: wallet transfer deposits and
-  // pack orders (POST /api/packs/:packKey/orders, transfer method).
-  const isReceiptUploadRoute = (req: express.Request) =>
-    req.method === "POST" &&
-    (req.path === "/api/wallet/transfer-deposits" || /^\/api\/packs\/[^/]+\/orders$/.test(req.path));
-  app.use((req, res, next) =>
-    isReceiptUploadRoute(req)
-      ? receiptJson(req, res, next)
-      : defaultJson(req, res, next)
-  );
+  const defaultJson = express.json({ verify: keepRawBody, limit: "256kb" });
+  // Base64 uploads get a larger limit, and only once the caller is authenticated:
+  // an anonymous request is refused before its body is read.
+  const receiptJson = express.json({ limit: "14mb" }); // receipt image, ≤10 MB raw
+  const attachmentJson = express.json({ limit: "6mb" }); // DM attachment, ≤4 MiB raw
+  const uploadParserFor = (req: express.Request) => {
+    if (req.method !== "POST") return null;
+    if (req.path === "/api/wallet/transfer-deposits" || /^\/api\/packs\/[^/]+\/orders$/.test(req.path)) {
+      return receiptJson;
+    }
+    if (
+      process.env.ALLOW_DM_BASE64_ATTACHMENTS === "true" &&
+      /^\/api\/dms\/conversations\/[^/]+\/messages$/.test(req.path)
+    ) {
+      return attachmentJson;
+    }
+    return null;
+  };
+  app.use((req, res, next) => {
+    const uploadJson = uploadParserFor(req);
+    if (!uploadJson) return defaultJson(req, res, next);
+    void requireAuth(req, res, (err?: unknown) => (err ? next(err) : uploadJson(req, res, next)));
+  });
   app.use("/api", apiRoutes);
 
   app.use(notFoundHandler);

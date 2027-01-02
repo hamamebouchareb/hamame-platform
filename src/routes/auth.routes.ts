@@ -10,6 +10,14 @@ import { prisma } from "../lib/prisma";
 import { signAccessToken, signGoogleTakeoverToken, verifyGoogleTakeoverToken } from "../lib/jwt";
 import { isEffectivelySuspended } from "../lib/suspension";
 import { normalizeEmail } from "../lib/normalize-email";
+import { normalizePhone, phoneLookupCandidates } from "../lib/normalize-phone";
+import { FULL_NAME_MAX_LENGTH, fullNameSchema, phoneSchema } from "../lib/profile-limits";
+import {
+  clearLoginFailures,
+  loginAttemptKeys,
+  releaseLoginAttempt,
+  reserveLoginAttempt,
+} from "../lib/login-throttle";
 import { shouldRotatePasswordOnGoogleLink } from "../lib/google-link";
 import { sendPasswordResetEmail, sendVerificationEmail } from "../lib/email";
 import { sendPasswordResetSms, sendVerificationSms } from "../lib/sms";
@@ -152,30 +160,6 @@ function toUserResponse(user: {
 // These endpoints are inherently pre-authentication, so no requireAuth here.
 const router = Router();
 
-export function normalizePhone(raw: string): string {
-  const cleaned = raw.trim().replace(/[\s\-().]+/g, "");
-  if (cleaned.startsWith("+213")) {
-    const rest = cleaned.slice(4);
-    return rest.startsWith("0") ? rest : `0${rest}`;
-  }
-  if (cleaned.startsWith("00213")) {
-    const rest = cleaned.slice(5);
-    return rest.startsWith("0") ? rest : `0${rest}`;
-  }
-  return cleaned;
-}
-
-function phoneLookupCandidates(normalized: string, rawTrimmed?: string): string[] {
-  const candidates = new Set<string>();
-  if (normalized) candidates.add(normalized);
-  if (rawTrimmed) candidates.add(rawTrimmed);
-  if (normalized.startsWith("0") && normalized.length >= 9) {
-    candidates.add(`+213${normalized.slice(1)}`);
-    candidates.add(`00213${normalized.slice(1)}`);
-  }
-  return [...candidates];
-}
-
 function preserveRawPhone(req: Request, _res: Response, next: NextFunction) {
   const raw = (req.body as Record<string, unknown> | undefined)?.phone;
   if (typeof raw === "string") {
@@ -198,9 +182,9 @@ const identifierRefinement = <T extends { email?: string; phone?: string }>(data
 const registerSchema = z
   .object({
     email: z.string().transform((s) => normalizeEmail(s)).pipe(z.string().email()).optional(),
-    phone: z.string().transform((s) => normalizePhone(s)).pipe(z.string().min(6)).optional(),
+    phone: phoneSchema.optional(),
     password: z.string().min(8),
-    fullName: z.string().min(1),
+    fullName: fullNameSchema,
     deviceId: z.string().min(4).max(128).optional(),
   })
   .superRefine(identifierRefinement);
@@ -403,8 +387,15 @@ const loginSchema = z
   .superRefine(identifierRefinement);
 
 async function login(req: Request, res: Response, next: NextFunction) {
+  const { email, phone, password, forceTakeover, deviceId } = req.body as z.infer<typeof loginSchema>;
+  const attemptKeys = loginAttemptKeys({ email, phone });
   try {
-    const { email, phone, password, forceTakeover, deviceId } = req.body as z.infer<typeof loginSchema>;
+    const retryAfter = reserveLoginAttempt(attemptKeys);
+    if (retryAfter !== null) {
+      res.setHeader("Retry-After", String(retryAfter));
+      throw new ApiError(429, "RATE_LIMITED", "Too many failed login attempts. Please try again later.");
+    }
+
     const rawPhone = (req as Request & { rawPhone?: string }).rawPhone;
     const phoneCandidates = phone ? phoneLookupCandidates(phone, rawPhone) : [];
 
@@ -446,6 +437,8 @@ async function login(req: Request, res: Response, next: NextFunction) {
     if (!passwordMatches) {
       throw invalidCredentials();
     }
+    // Only this account's own identifiers: a request may also name someone else's.
+    clearLoginFailures(loginAttemptKeys(user));
 
     // BR-5: a suspended account gets 403 instead of a token — checked AFTER
     // the password so a wrong password never reveals the suspension. The end
@@ -540,6 +533,7 @@ async function login(req: Request, res: Response, next: NextFunction) {
     const accessToken = signAccessToken({ userId: user.id, tokenVersion: user.tokenVersion });
     res.status(200).json({ accessToken, user: toUserResponse(user) });
   } catch (err) {
+    if (!(err instanceof ApiError)) releaseLoginAttempt(attemptKeys);
     next(err);
   }
 }
@@ -687,6 +681,7 @@ async function resetPassword(req: Request, res: Response, next: NextFunction) {
       select: safeUserSelect,
     });
     invalidateAccountState(user.id);
+    clearLoginFailures(loginAttemptKeys(updated));
 
     // Deliberately no accessToken here — resetting a password must not also log the user
     // in; they authenticate again via /login with the new password.
@@ -1256,7 +1251,7 @@ router.get("/google/callback", async (req: Request, res: Response, next: NextFun
           data: {
             email: normalizeEmail(profile.email),
             passwordHash,
-            fullName: profile.fullName,
+            fullName: profile.fullName?.trim().slice(0, FULL_NAME_MAX_LENGTH) || null,
             googleSub: profile.sub,
             emailVerifiedAt: new Date(),
             lastActiveAt: new Date(),

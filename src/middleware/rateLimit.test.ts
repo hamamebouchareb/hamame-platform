@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Request, Response } from "express";
-import { normalizePathname, rateLimit, rateLimitByUser } from "./rateLimit";
+import { clientIp, limitSessionCreates, normalizePathname, rateLimit, rateLimitByUser } from "./rateLimit";
 
 function mockReq(originalUrl: string, ip = "203.0.113.10"): Request {
   return {
     originalUrl,
-    headers: { "x-forwarded-for": ip },
+    ip,
+    headers: {},
     socket: { remoteAddress: "127.0.0.1" },
   } as unknown as Request;
 }
@@ -76,48 +77,57 @@ test("rateLimit instances use dedicated Maps so limits do not collide across ins
   assert.equal(bPassed, 1);
 });
 
-test("rateLimit prioritizes cf-connecting-ip over x-forwarded-for and falls back when empty", () => {
+test("clientIp ignores forwarded headers unless the proxy secret matches", () => {
+  const previous = process.env.PROXY_SHARED_SECRET;
+  const req = (headers: Record<string, string>) => ({ ip: "192.0.2.1", headers }) as unknown as Request;
+  const forged = { "cf-connecting-ip": "198.51.100.1", "x-client-ip": "198.51.100.1", "x-proxy-secret": "guess" };
+  try {
+    // Not configured: always the connection IP, even with an empty secret header.
+    delete process.env.PROXY_SHARED_SECRET;
+    assert.equal(clientIp(req(forged)), "192.0.2.1");
+    assert.equal(clientIp(req({ ...forged, "x-proxy-secret": "" })), "192.0.2.1");
+
+    process.env.PROXY_SHARED_SECRET = "test-proxy-secret";
+    assert.equal(clientIp(req(forged)), "192.0.2.1");
+    assert.equal(clientIp(req({ "x-client-ip": "198.51.100.1" })), "192.0.2.1");
+    assert.equal(
+      clientIp(req({ "x-client-ip": "198.51.100.1", "x-proxy-secret": "test-proxy-secret" })),
+      "198.51.100.1"
+    );
+    assert.equal(
+      clientIp(req({ "x-client-ip": "not-an-ip", "x-proxy-secret": "test-proxy-secret" })),
+      "192.0.2.1"
+    );
+  } finally {
+    if (previous === undefined) delete process.env.PROXY_SHARED_SECRET;
+    else process.env.PROXY_SHARED_SECRET = previous;
+  }
+});
+
+test("rateLimit keys authenticated requests by user, so classmates on one IP do not share a bucket", () => {
   const limiter = rateLimit(60_000, 1);
+  const call = (userId: string, ip: string) => {
+    const r = mockRes();
+    limiter({ ...mockReq("/api/ai/study-chat", ip), auth: { userId, tokenVersion: 1 } } as Request, r.res, () => {});
+    return r.getStatus();
+  };
+  assert.equal(call("user-a", "203.0.113.10"), 200);
+  assert.equal(call("user-b", "203.0.113.10"), 200);
+  assert.equal(call("user-a", "203.0.113.77"), 429);
+});
 
-  const studentA = {
-    originalUrl: "/api/auth/login",
-    headers: { "cf-connecting-ip": "198.51.100.1", "x-forwarded-for": "172.70.0.1" },
-    socket: { remoteAddress: "127.0.0.1" },
-  } as unknown as Request;
-
-  const studentB = {
-    originalUrl: "/api/auth/login",
-    headers: { "cf-connecting-ip": "198.51.100.2", "x-forwarded-for": "172.70.0.1" },
-    socket: { remoteAddress: "127.0.0.1" },
-  } as unknown as Request;
-
-  const fallbackReq = {
-    originalUrl: "/api/auth/login",
-    headers: { "cf-connecting-ip": "   ", "x-forwarded-for": "203.0.113.55, 172.70.0.1" },
-    socket: { remoteAddress: "127.0.0.1" },
-  } as unknown as Request;
-
-  const resA1 = mockRes();
-  limiter(studentA, resA1.res, () => {});
-  assert.equal(resA1.getStatus(), 200);
-
-  // Different cf-connecting-ip sharing the same x-forwarded-for edge IP gets its own bucket.
-  const resB1 = mockRes();
-  limiter(studentB, resB1.res, () => {});
-  assert.equal(resB1.getStatus(), 200);
-
-  // Same cf-connecting-ip hits the limit.
-  const resA2 = mockRes();
-  limiter(studentA, resA2.res, () => {});
-  assert.equal(resA2.getStatus(), 429);
-
-  // Whitespace cf-connecting-ip falls back to last x-forwarded-for entry (172.70.0.1).
-  const resFallback1 = mockRes();
-  limiter(fallbackReq, resFallback1.res, () => {});
-  assert.equal(resFallback1.getStatus(), 200);
-  const resFallback2 = mockRes();
-  limiter(fallbackReq, resFallback2.res, () => {});
-  assert.equal(resFallback2.getStatus(), 429);
+test("a student can create 60 sessions per hour", () => {
+  const statuses = Array.from({ length: 61 }, () => {
+    const r = mockRes();
+    limitSessionCreates(
+      { ...mockReq("/api/sessions"), auth: { userId: "active-student", tokenVersion: 1 } } as Request,
+      r.res,
+      () => {}
+    );
+    return r.getStatus();
+  });
+  assert.equal(statuses.filter((status) => status === 200).length, 60);
+  assert.equal(statuses[60], 429);
 });
 
 test("rateLimitByUser isolates different users sharing the same IP and blocks a single user exceeding the cap", () => {
@@ -127,7 +137,8 @@ test("rateLimitByUser isolates different users sharing the same IP and blocks a 
   const makeUserReq = (userId: string, ip = sharedIp, roles?: string[]): Request =>
     ({
       originalUrl: "/api/sessions",
-      headers: { "x-forwarded-for": ip },
+      ip,
+      headers: {},
       socket: { remoteAddress: "127.0.0.1" },
       auth: { userId, tokenVersion: 1, ...(roles ? { roles } : {}) },
     }) as unknown as Request;

@@ -8,6 +8,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
+import { clampSessionName } from "@/lib/session-name";
 import {
   Button,
   DailyQuestionsBanner,
@@ -95,7 +96,7 @@ export default function QcmBuilderClient({ initialMode = "practice" }: QcmBuilde
         method: "POST",
         signal: controller.signal,
         body: JSON.stringify({
-          name: config.name,
+          name: clampSessionName(config.name),
           mode: config.mode,
           yearLabel: config.yearLabel,
           ...(config.packKey ? { packKey: config.packKey } : {}),
