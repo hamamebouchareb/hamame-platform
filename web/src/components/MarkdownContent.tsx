@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import { cx } from "@/lib/cx";
 import { parseNoteAccent } from "@/lib/notes-sync";
+import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
 
 interface MarkdownContentProps {
   text: string;
@@ -98,6 +99,7 @@ const HEADING_RE = /^(#{1,4})\s+(.+)$/;
 const BULLET_RE = /^[-*•]\s+(.+)$/;
 const NUMBERED_RE = /^(\d+)[.)]\s+(.+)$/;
 const BLOCKQUOTE_RE = /^>\s?(.*)$/;
+const STANDALONE_MD_IMAGE_RE = /^!\[([^\]]*)\]\((https:\/\/[^\s)]+|\/[^\s)]+)\)$/;
 const INLINE_CALLOUT_RE = /^(?:⚠️\s*)?(\*\*)?(À retenir|A retenir|Point clé|Point cle|Key point|Takeaway|Piège(?: d'examen)?|Piege(?: d'examen)?|Exam trap|Trap|Attention)\s*:?(\*\*)?\s*:?\s*(.*)$/i;
 
 /**
@@ -261,6 +263,24 @@ export function MarkdownContent({ text, className, compact = false, tone = "seco
       continue;
     }
 
+    // Standalone Markdown image block(s) — group consecutive image lines into one gallery
+    if (STANDALONE_MD_IMAGE_RE.test(line)) {
+      const imgs: string[] = [];
+      const imgAlts: string[] = [];
+      while (i < lines.length && STANDALONE_MD_IMAGE_RE.test(lines[i]!.trim())) {
+        const m = STANDALONE_MD_IMAGE_RE.exec(lines[i]!.trim());
+        if (m) {
+          imgAlts.push(m[1]!.trim());
+          imgs.push(m[2]!.trim());
+        }
+        i++;
+      }
+      if (imgs.length > 0) {
+        blocks.push(<QuestionMediaGallery key={blockKey++} images={imgs} alts={imgAlts} className="my-1" />);
+      }
+      continue;
+    }
+
     // Regular paragraph — merge consecutive plain lines
     const paraLines: string[] = [];
     while (
@@ -270,6 +290,7 @@ export function MarkdownContent({ text, className, compact = false, tone = "seco
       !BULLET_RE.test(lines[i]!.trim()) &&
       !NUMBERED_RE.test(lines[i]!.trim()) &&
       !BLOCKQUOTE_RE.test(lines[i]!.trim()) &&
+      !STANDALONE_MD_IMAGE_RE.test(lines[i]!.trim()) &&
       !INLINE_CALLOUT_RE.test(lines[i]!.trim()) &&
       !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i]!.trim())
     ) {

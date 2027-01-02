@@ -4,8 +4,8 @@ import { useParams } from "next/navigation";
 import { useLanguage } from "@/context/LanguageContext";
 import { useAuthedPage } from "@/lib/useAuthedPage";
 import { useApiResource } from "@/lib/useApiResource";
-import { extractParagraphs } from "@/lib/richtext";
-import { Breadcrumb, EmptyState, EnqueueReviewButton, LoadingSkeleton, NoteComposer, PageShell, curriculumTrail } from "@/components";
+import { extractRichContent } from "@/lib/richtext";
+import { Breadcrumb, EmptyState, EnqueueReviewButton, LoadingSkeleton, NoteComposer, PageShell, QuestionMediaGallery, curriculumTrail } from "@/components";
 import type { LessonDetail } from "@/lib/types";
 
 export default function LessonDetailPage() {
@@ -75,11 +75,21 @@ export default function LessonDetailPage() {
             </div>
 
             <article className="mt-section-gap rounded-card-lg border border-border bg-surface-1 p-card-padding shadow-card">
-              <div className="flex flex-col gap-4 text-body leading-relaxed text-text-primary">
-                {extractParagraphs(lesson.currentVersion.bodyRichtext).map((paragraph, index) => (
-                  <p key={index}>{paragraph}</p>
-                ))}
-              </div>
+              {(() => {
+                const rich = extractRichContent(lesson.currentVersion.bodyRichtext);
+                return (
+                  <>
+                    <div className="flex flex-col gap-4 text-body leading-relaxed text-text-primary">
+                      {rich.paragraphs.map((paragraph, index) => (
+                        <p key={index}>{paragraph}</p>
+                      ))}
+                    </div>
+                    {rich.images.length > 0 ? (
+                      <QuestionMediaGallery images={rich.images} className="mt-5" />
+                    ) : null}
+                  </>
+                );
+              })()}
             </article>
 
             <p className="mt-section-gap text-center text-meta text-text-tertiary">

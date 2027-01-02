@@ -10,6 +10,8 @@ import { Card } from "@/components/Card";
 import { ErrorState } from "@/components/ErrorState";
 import { Textarea } from "@/components/Field";
 import { MarkdownContent, renderInlineMarkdown } from "@/components/MarkdownContent";
+import { QuestionMediaGallery } from "@/components/QuestionMediaGallery";
+import { extractRichContent } from "@/lib/richtext";
 
 export interface ReviewCardProps {
   item: ReviewQueueItem;
@@ -51,6 +53,8 @@ export function ReviewCard({
   const questionOptions = isQuestion ? (item.options ?? []) : [];
   const correctCount = questionOptions.filter((opt) => opt.isCorrect).length;
   const expectsOptions = isQuestion && item.type !== "QROC" && item.type !== "CLINICAL_CASE";
+  const bodyRich = isQuestion ? extractRichContent({ text: item.bodyText || item.snippet }) : { paragraphs: [], images: [] };
+  const explRich = isQuestion && item.explanationText ? extractRichContent({ text: item.explanationText }) : { paragraphs: [], images: [] };
 
   return (
     <Card as="li" className="min-w-0 [overflow-wrap:anywhere]">
@@ -95,7 +99,10 @@ export function ReviewCard({
         >
           {/* Full Question Stem */}
           <div className="text-body text-text-primary">
-            <MarkdownContent text={item.bodyText || item.snippet} tone="primary" compact />
+            <MarkdownContent text={bodyRich.paragraphs.join("\n\n") || item.snippet} tone="primary" compact />
+            {bodyRich.images.length > 0 ? (
+              <QuestionMediaGallery images={bodyRich.images} className="mt-2.5" />
+            ) : null}
           </div>
 
           {/* Options A-E */}
@@ -159,7 +166,10 @@ export function ReviewCard({
             </p>
             {item.explanationText ? (
               <div className="mt-1 text-meta text-text-secondary">
-                <MarkdownContent text={item.explanationText} compact />
+                <MarkdownContent text={explRich.paragraphs.join("\n\n")} compact />
+                {explRich.images.length > 0 ? (
+                  <QuestionMediaGallery images={explRich.images} className="mt-2.5" />
+                ) : null}
               </div>
             ) : (
               <p className="mt-1 text-caption italic text-text-tertiary">

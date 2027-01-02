@@ -18,6 +18,8 @@ export interface RichContent {
 
 const IMAGE_TOKEN_RE = /\[Image:\s*([^\]]+)\]/gi;
 const IMAGE_TOKEN_STRIP_RE = /\[Image:[^\]]*\]/gi;
+const MD_IMAGE_RE = /!\[[^\]]*\]\(\s*([^)\s]+)(?:\s+["'][^"']*["'])?\s*\)/g;
+const HTML_IMG_TAG_RE = /<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*\/?>/gi;
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|svg|avif|bmp)$/i;
 const IMAGE_PATH_HINT_RE = /\/(qcm|qimages|rehosted|images)\//i;
 
@@ -81,8 +83,22 @@ function processTextChunk(rawText: string, imageSet: Set<string>): string {
     if (valid) imageSet.add(valid);
   }
 
+  MD_IMAGE_RE.lastIndex = 0;
+  while ((match = MD_IMAGE_RE.exec(rawText)) !== null) {
+    const valid = normalizeValidImageUrl(match[1]);
+    if (valid) imageSet.add(valid);
+  }
+
+  HTML_IMG_TAG_RE.lastIndex = 0;
+  while ((match = HTML_IMG_TAG_RE.exec(rawText)) !== null) {
+    const valid = normalizeValidImageUrl(match[1]);
+    if (valid) imageSet.add(valid);
+  }
+
   return rawText
     .replace(IMAGE_TOKEN_STRIP_RE, "")
+    .replace(MD_IMAGE_RE, "")
+    .replace(HTML_IMG_TAG_RE, "")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
