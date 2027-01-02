@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type TouchEvent } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useRequireAuth } from "@/lib/useRequireAuth";
 import { useLanguage } from "@/context/LanguageContext";
 import { invalidateApiResourceCache, useApiResource } from "@/lib/useApiResource";
 import { apiFetch, ApiError } from "@/lib/api";
 import { extractParagraphs, extractRichContent } from "@/lib/richtext";
+import { sendWithRetry, type SendWithRetryResult } from "@/lib/send-with-retry";
 import { EnqueueReviewButton, LoadingSkeleton, Modal, NoteComposer, NotesDrawerButton, QuestionCard, StudyTimer } from "@/components";
 import type { PlayerTextSize } from "@/components/QuestionCard";
 import { Icon } from "@/components/Icon";
@@ -45,6 +46,23 @@ interface AnswerState {
 
 function emptyAnswerState(): AnswerState {
   return { selectedOptionIds: [], freeText: "", submitted: false };
+}
+
+type FinishTarget = "results" | "sessions" | "dashboard";
+
+/** An answer the student entered that the server has not confirmed yet. */
+function isUnsentAnswer(entry: SessionQuestionEntry, state: AnswerState | undefined): boolean {
+  if (!state || state.submitted) return false;
+  const isChoice = entry.question.type === "QCM" || entry.question.type === "QCS";
+  return isChoice ? state.selectedOptionIds.length > 0 : state.freeText.trim().length > 0;
+}
+
+/** The session no longer accepts answers, so resending can never succeed. */
+function isSessionClosedError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.code === "SESSION_TIME_EXPIRED" || error.code === "SESSION_ALREADY_COMPLETED")
+  );
 }
 
 function formatSource(
@@ -158,9 +176,13 @@ export default function SessionQuestionPage() {
   const [markedForReview, setMarkedForReview] = useState<Record<string, boolean>>({});
   const [isSubmittingAnswer, setIsSubmittingAnswer] = useState(false);
   const inFlightSubmitRef = useRef<Promise<void> | null>(null);
+  const inFlightFlushRef = useRef<Promise<SendWithRetryResult<SessionQuestionEntry>> | null>(null);
   const [isFinishing, setIsFinishing] = useState(false);
-  const [finishingTarget, setFinishingTarget] = useState<"results" | "sessions" | "dashboard" | null>(null);
-  const [finishError, setFinishError] = useState<string | null>(null);
+  const isFinishingRef = useRef(false);
+  const [finishingTarget, setFinishingTarget] = useState<FinishTarget | null>(null);
+  // Why the last finish attempt stopped. `message: null` = answers still unsent;
+  // the session was not submitted and the local copy is intact.
+  const [finishFailure, setFinishFailure] = useState<{ target: FinishTarget; message: string | null } | null>(null);
   const [exitOpen, setExitOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [activeElapsedSeconds, setActiveElapsedSeconds] = useState(0);
@@ -222,8 +244,10 @@ export default function SessionQuestionPage() {
     setMarkedForReview({});
     setIsSubmittingAnswer(false);
     setIsFinishing(false);
+    isFinishingRef.current = false;
+    inFlightFlushRef.current = null;
     setFinishingTarget(null);
-    setFinishError(null);
+    setFinishFailure(null);
     setActiveElapsedSeconds(0);
     setTimeUp(false);
     autoFinishRef.current = false;
@@ -394,27 +418,25 @@ export default function SessionQuestionPage() {
     };
   }, [session?.mode, questions, answers]);
 
-  const hasUnsubmittedEdits = useMemo(
-    () =>
-      questions.some((entry) => {
-        const state = answers[entry.sessionQuestionId];
-        if (!state || state.submitted) return false;
-        const isChoice = entry.question.type === "QCM" || entry.question.type === "QCS";
-        return isChoice ? state.selectedOptionIds.length > 0 : state.freeText.trim().length > 0;
-      }),
+  const unsentCount = useMemo(
+    () => questions.filter((entry) => isUnsentAnswer(entry, answers[entry.sessionQuestionId])).length,
     [questions, answers]
   );
+  const hasUnsubmittedEdits = unsentCount > 0;
+  const hasFinishFailure = finishFailure !== null;
 
-  // Warn before accidental browser close/refresh during an active exam with unsubmitted answers.
+  // Warn before accidental browser close/refresh while answers are unsent: always
+  // in an active exam, and in any mode once finishing has failed.
   useEffect(() => {
-    if (!session || session.mode !== "exam" || session.completedAt || !hasUnsubmittedEdits) return;
+    if (!session || session.completedAt || !hasUnsubmittedEdits) return;
+    if (session.mode !== "exam" && !hasFinishFailure) return;
     function onBeforeUnload(event: BeforeUnloadEvent) {
       event.preventDefault();
       event.returnValue = "";
     }
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [session, hasUnsubmittedEdits]);
+  }, [session, hasUnsubmittedEdits, hasFinishFailure]);
 
   const progressPct = questions.length > 0 ? ((currentIndex + 1) / questions.length) * 100 : 0;
 
@@ -427,7 +449,7 @@ export default function SessionQuestionPage() {
   }
 
   function toggleQcmOption(optionId: string) {
-    if (currentAnswer.submitted || timeUp || isSubmittingAnswer) return;
+    if (currentAnswer.submitted || timeUp || isSubmittingAnswer || isFinishing) return;
     setCurrentAnswer((prev) => ({
       ...prev,
       selectedOptionIds: prev.selectedOptionIds.includes(optionId)
@@ -437,12 +459,12 @@ export default function SessionQuestionPage() {
   }
 
   function selectQcsOption(optionId: string) {
-    if (currentAnswer.submitted || timeUp || isSubmittingAnswer) return;
+    if (currentAnswer.submitted || timeUp || isSubmittingAnswer || isFinishing) return;
     setCurrentAnswer((prev) => ({ ...prev, selectedOptionIds: [optionId] }));
   }
 
   function setFreeText(value: string) {
-    if (currentAnswer.submitted || timeUp || isSubmittingAnswer) return;
+    if (currentAnswer.submitted || timeUp || isSubmittingAnswer || isFinishing) return;
     setCurrentAnswer((prev) => ({ ...prev, freeText: value }));
   }
 
@@ -455,7 +477,7 @@ export default function SessionQuestionPage() {
   }
 
   async function handleSubmitAnswer() {
-    if (!session || !currentEntry || isSubmittingAnswer) return;
+    if (!session || !currentEntry || isSubmittingAnswer || isFinishing) return;
     const activeSessionId = sessionId;
     const targetEntry = currentEntry;
     const isChoiceType = targetEntry.question.type === "QCM" || targetEntry.question.type === "QCS";
@@ -520,10 +542,7 @@ export default function SessionQuestionPage() {
         }
       } catch (err) {
         if (activeSessionIdRef.current !== activeSessionId) return;
-        if (
-          err instanceof ApiError &&
-          (err.code === "SESSION_TIME_EXPIRED" || err.code === "SESSION_ALREADY_COMPLETED")
-        ) {
+        if (isSessionClosedError(err)) {
           setTimeUp(true);
           if (!autoFinishRef.current) {
             autoFinishRef.current = true;
@@ -555,53 +574,63 @@ export default function SessionQuestionPage() {
     }
   }
 
-  const flushUnsubmittedAnswers = useCallback(async () => {
-    if (!session) return;
+  // Sends every entered-but-unconfirmed answer. Callers must check `failed`:
+  // those answers exist only on this device.
+  async function flushUnsubmittedAnswers({ retry = true }: { retry?: boolean } = {}): Promise<
+    SendWithRetryResult<SessionQuestionEntry>
+  > {
+    if (!session) return { failed: [], rejected: [] };
     const activeSessionId = sessionId;
-    if (inFlightSubmitRef.current) {
-      await inFlightSubmitRef.current.catch(() => undefined);
-    }
-    const latestAnswers = answersRef.current;
-    const unsubmitted = session.questions.filter((entry) => {
-      const state = latestAnswers[entry.sessionQuestionId];
-      if (!state || state.submitted) return false;
-      const isChoiceType = entry.question.type === "QCM" || entry.question.type === "QCS";
-      return isChoiceType ? state.selectedOptionIds.length > 0 : state.freeText.trim().length > 0;
-    });
-    if (unsubmitted.length === 0) return;
+    const entries = session.questions;
+    if (inFlightSubmitRef.current) await inFlightSubmitRef.current.catch(() => undefined);
+    if (inFlightFlushRef.current) await inFlightFlushRef.current;
 
-    await Promise.allSettled(
-      unsubmitted.map(async (entry) => {
-        const state = latestAnswers[entry.sessionQuestionId]!;
+    const flush = sendWithRetry(
+      entries.filter((entry) => isUnsentAnswer(entry, answersRef.current[entry.sessionQuestionId])),
+      async (entry) => {
+        const sent = answersRef.current[entry.sessionQuestionId]!;
         const isChoiceType = entry.question.type === "QCM" || entry.question.type === "QCS";
         await apiFetch<{ attempt: AnswerAttemptResponse }>(`/sessions/${activeSessionId}/answers`, {
           method: "POST",
           body: JSON.stringify({
             questionId: entry.question.id,
-            ...(isChoiceType
-              ? { selectedOptionIds: state.selectedOptionIds }
-              : { freeTextAnswer: state.freeText }),
+            ...(isChoiceType ? { selectedOptionIds: sent.selectedOptionIds } : { freeTextAnswer: sent.freeText }),
           }),
         });
         if (activeSessionIdRef.current !== activeSessionId) return;
-        setAnswers((prev) => ({
-          ...prev,
-          [entry.sessionQuestionId]: {
-            ...(prev[entry.sessionQuestionId] ?? emptyAnswerState()),
-            submitted: true,
-          },
-        }));
-      })
+        setAnswers((prev) => {
+          const current = prev[entry.sessionQuestionId] ?? emptyAnswerState();
+          // Edited while the request was in flight: the newer choice is still unsent.
+          if (current.selectedOptionIds !== sent.selectedOptionIds || current.freeText !== sent.freeText) return prev;
+          return { ...prev, [entry.sessionQuestionId]: { ...current, submitted: true, submitError: null } };
+        });
+      },
+      { isFinalRejection: isSessionClosedError, ...(retry ? {} : { retryDelaysMs: [] }) }
     );
-  }, [session, sessionId]);
+    inFlightFlushRef.current = flush;
+    try {
+      return await flush;
+    } finally {
+      if (inFlightFlushRef.current === flush) inFlightFlushRef.current = null;
+    }
+  }
 
-  async function handleFinishSession(destination: "results" | "sessions" | "dashboard" = "results") {
-    if (isFinishing) return;
-    setFinishError(null);
+  async function handleFinishSession(destination: FinishTarget = "results") {
+    if (isFinishingRef.current) return;
+    isFinishingRef.current = true;
     setIsFinishing(true);
     setFinishingTarget(destination);
     try {
-      await flushUnsubmittedAnswers();
+      const { failed, rejected } = await flushUnsubmittedAnswers();
+      if (failed.length > 0) {
+        // Submitting now would score these as unanswered, for good. Stop here and
+        // keep the local copy; the banner offers a retry.
+        setFinishFailure({ target: destination, message: null });
+        isFinishingRef.current = false;
+        setIsFinishing(false);
+        setFinishingTarget(null);
+        return;
+      }
       // Persist unitIds for wrong/marked questions so results can start a targeted redo
       // without a backend shape change (results payload has no unitId).
       try {
@@ -620,7 +649,15 @@ export default function SessionQuestionPage() {
       invalidateApiResourceCache("/progress/readiness");
       clearActiveSession();
       clearPersistedSessionState(sessionId);
+      setFinishFailure(null);
       setExitOpen(false);
+      if (rejected.length > 0) {
+        toast.error({
+          title: t(rejected.length === 1 ? "player.rejectedOne" : "player.rejectedMany", { count: rejected.length }),
+          description: t("player.rejectedDesc"),
+          duration: 12_000,
+        });
+      }
       if (destination === "sessions") {
         router.push("/historique");
       } else if (destination === "dashboard") {
@@ -629,7 +666,11 @@ export default function SessionQuestionPage() {
         router.push(`/sessions/${sessionId}/results`);
       }
     } catch (err) {
-      setFinishError(err instanceof ApiError ? err.message : t("player.submitError"));
+      setFinishFailure({
+        target: destination,
+        message: err instanceof ApiError ? err.message : t("player.submitError"),
+      });
+      isFinishingRef.current = false;
       setIsFinishing(false);
       setFinishingTarget(null);
     }
@@ -641,20 +682,21 @@ export default function SessionQuestionPage() {
     router.push("/dashboard");
   }
 
-  async function openExitDialog() {
-    setFinishError(null);
-    if (session?.mode === "exam" && !timeUp && (canSubmitCurrent || hasUnsubmittedEdits)) {
-      await flushUnsubmittedAnswers();
-    }
+  function openExitDialog() {
     setExitOpen(true);
+    // Early single pass, in the background so a weak connection never delays the
+    // dialog. Finishing waits for it, then retries whatever is still unsent.
+    if (session?.mode === "exam" && !timeUp && !isFinishing && hasUnsubmittedEdits) {
+      void flushUnsubmittedAnswers({ retry: false });
+    }
   }
 
   const isTimedExam = !!session && session.mode === "exam" && timed && !session.completedAt;
 
-  // Timed-exam auto-finish: when the countdown hits zero, lock the controls,
-  // flush any pending selection/text once (the server still accepts it inside
-  // its 30 s grace — failures, including late grace, are ignored), then run
-  // the exact same finalize path as a manual submit. The ref guard makes
+  // Timed-exam auto-finish: when the countdown hits zero, lock the controls and
+  // run the exact same finalize path as a manual submit. It sends pending
+  // answers first (the server accepts them inside its 30 s grace) and stops with
+  // a retry banner if the network will not deliver them. The ref guard makes
   // re-renders and double ticks unable to fire twice; practice and untimed
   // sessions never enter (isTimedExam).
   useEffect(() => {
@@ -662,12 +704,9 @@ export default function SessionQuestionPage() {
     if (!session) return;
     autoFinishRef.current = true;
     setTimeUp(true);
-    void (async () => {
-      await flushUnsubmittedAnswers();
-      await handleFinishSession();
-    })();
+    void handleFinishSession();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isTimedExam, remainingSeconds, sessionId, flushUnsubmittedAnswers]);
+  }, [isTimedExam, remainingSeconds, sessionId]);
 
   // Fullscreen toggle state (mirrors the reference "Plein écran" control).
   // Synced from the fullscreenchange event so Esc-exits update the icon too.
@@ -735,6 +774,7 @@ export default function SessionQuestionPage() {
     !!currentEntry &&
     !currentAnswer.submitted &&
     !isSubmittingAnswer &&
+    !isFinishing &&
     !timeUp &&
     (isChoiceCurrent ? currentAnswer.selectedOptionIds.length > 0 : currentAnswer.freeText.trim().length > 0);
   const isLast = currentIndex >= questions.length - 1;
@@ -785,8 +825,17 @@ export default function SessionQuestionPage() {
     }
   }
 
+  function isSwipeBlocked(target: EventTarget | null) {
+    if (navOpen || reportOpen || exitOpen) return true;
+    // Portaled dialogs (image lightbox, notes) still bubble React events here.
+    if (target instanceof Element && target.closest('[role="dialog"], [aria-modal="true"]')) return true;
+    return document.querySelector('[role="dialog"][aria-modal="true"]') !== null;
+  }
+
   function handleTouchStart(event: TouchEvent<HTMLDivElement>) {
-    if (navOpen || reportOpen || exitOpen || event.touches.length !== 1) return;
+    // Cleared first, so a second finger cancels a swipe the first one started.
+    touchStartRef.current = null;
+    if (event.touches.length !== 1 || isSwipeBlocked(event.target)) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
     const touch = event.touches[0]!;
@@ -796,8 +845,8 @@ export default function SessionQuestionPage() {
   function handleTouchEnd(event: TouchEvent<HTMLDivElement>) {
     const start = touchStartRef.current;
     touchStartRef.current = null;
-    if (!start || event.changedTouches.length !== 1) return;
-    if (navOpen || reportOpen || exitOpen) return;
+    if (!start || event.touches.length > 0 || event.changedTouches.length !== 1) return;
+    if (isSwipeBlocked(event.target)) return;
     const touch = event.changedTouches[0]!;
     const deltaX = touch.clientX - start.x;
     const deltaY = touch.clientY - start.y;
@@ -905,7 +954,7 @@ export default function SessionQuestionPage() {
         event.preventDefault();
         if (canSubmitCurrent) void handleSubmitAnswer();
         else if (currentAnswer.submitted && !isLast) void navigateTo(currentIndex + 1);
-        else if (currentAnswer.submitted && isLast) void openExitDialog();
+        else if (currentAnswer.submitted && isLast) openExitDialog();
         return;
       }
       if (!isChoiceCurrent || currentAnswer.submitted || timeUp || isSubmittingAnswer) return;
@@ -941,6 +990,31 @@ export default function SessionQuestionPage() {
   const barButton = `inline-flex min-h-touch-target shrink-0 items-center justify-center gap-1.5 rounded-control border border-border px-3 text-meta font-medium text-text-primary transition hover:bg-surface-2 disabled:opacity-40 disabled:pointer-events-none ${focusRing}`;
   const primaryButton = `inline-flex min-h-touch-target flex-1 items-center justify-center gap-1.5 rounded-control bg-accent-qcm px-4 text-body font-semibold text-on-accent shadow-glow-qcm transition hover:brightness-110 active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none ${focusRing}`;
   const timerSeconds = timed ? remainingSeconds : elapsedSeconds;
+  const finishFailureMessage = !finishFailure
+    ? null
+    : finishFailure.message !== null
+      ? finishFailure.message
+      : unsentCount > 0
+        ? t(unsentCount === 1 ? "player.unsentOne" : "player.unsentMany", { count: unsentCount })
+        : null;
+  const finishFailureBanner =
+    finishFailure && finishFailureMessage ? (
+      <div role="alert" className="rounded-card border border-danger bg-surface-2 p-4">
+        <p className="text-body text-text-primary">{finishFailureMessage}</p>
+        <button
+          type="button"
+          onClick={() => void handleFinishSession(finishFailure.target)}
+          disabled={isFinishing}
+          className={`${primaryButton} mt-3 w-full sm:w-auto`}
+        >
+          {isFinishing
+            ? t("qcard.sending")
+            : finishFailure.message === null
+              ? t("player.unsentRetry")
+              : t("common.retry")}
+        </button>
+      </div>
+    ) : null;
 
   return (
     <main className="flex h-dvh flex-col overflow-hidden bg-background text-text-primary">
@@ -951,7 +1025,7 @@ export default function SessionQuestionPage() {
           <div className="mx-auto flex w-full max-w-5xl items-center gap-1 px-2 py-1.5 sm:gap-2 sm:px-4">
             <button
               type="button"
-              onClick={() => void openExitDialog()}
+              onClick={() => openExitDialog()}
               className={iconButton}
               aria-label={t("player.quit")}
               title={t("player.quit")}
@@ -1103,7 +1177,7 @@ export default function SessionQuestionPage() {
               </button>
               <button
                 type="button"
-                onClick={() => void openExitDialog()}
+                onClick={() => openExitDialog()}
                 disabled={isFinishing}
                 className={`ml-1 hidden min-h-touch-target items-center justify-center rounded-control bg-accent-qcm px-3 text-meta font-semibold text-on-accent transition hover:brightness-110 disabled:opacity-60 sm:inline-flex ${focusRing}`}
               >
@@ -1128,6 +1202,9 @@ export default function SessionQuestionPage() {
         ref={scrollRef}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={() => {
+          touchStartRef.current = null;
+        }}
         className="min-h-0 flex-1 overflow-y-auto"
       >
         <div className="mx-auto w-full max-w-3xl px-3 py-3 sm:px-4 sm:py-5">
@@ -1183,9 +1260,12 @@ export default function SessionQuestionPage() {
             {timeUp ? (
               <div role="alert" className="mb-3 rounded-card border border-danger bg-surface-2 p-4">
                 <p className="text-body font-semibold text-danger">{t("player.timeUp")}</p>
-                <p className="mt-1 text-meta text-text-secondary">{t("player.timeUpDesc")}</p>
+                {!finishFailureBanner ? (
+                  <p className="mt-1 text-meta text-text-secondary">{t("player.timeUpDesc")}</p>
+                ) : null}
               </div>
             ) : null}
+            {finishFailureBanner && !exitOpen ? <div className="mb-3">{finishFailureBanner}</div> : null}
             <QuestionCard
               key={currentEntry.sessionQuestionId}
               meta={
@@ -1228,7 +1308,7 @@ export default function SessionQuestionPage() {
               }}
               onSubmit={handleSubmitAnswer}
               onRetrySubmit={handleSubmitAnswer}
-              isSubmitting={isSubmittingAnswer || timeUp}
+              isSubmitting={isSubmittingAnswer || timeUp || isFinishing}
               hideSubmit
               textSize={textSize}
             />
@@ -1254,11 +1334,6 @@ export default function SessionQuestionPage() {
                   </div>
                 ) : null}
               </div>
-            ) : null}
-            {finishError ? (
-              <p role="alert" className="mt-3 text-meta text-danger">
-                {finishError}
-              </p>
             ) : null}
             {!focusMode ? (
               <p className="mt-4 hidden text-caption text-text-tertiary md:block">{t("player.shortcuts")}</p>
@@ -1301,7 +1376,7 @@ export default function SessionQuestionPage() {
                 <Icon name="chevronRight" size={18} />
               </button>
             ) : (
-              <button type="button" onClick={() => void openExitDialog()} disabled={isFinishing} className={primaryButton}>
+              <button type="button" onClick={() => openExitDialog()} disabled={isFinishing} className={primaryButton}>
                 {isFinishing ? t("player.finishing") : t("player.finish")}
               </button>
             )}
@@ -1508,7 +1583,7 @@ export default function SessionQuestionPage() {
                 type="button"
                 onClick={() => {
                   setNavOpen(false);
-                  void openExitDialog();
+                  openExitDialog();
                 }}
                 disabled={isFinishing}
                 className={`${primaryButton} w-full`}
@@ -1643,11 +1718,7 @@ export default function SessionQuestionPage() {
             </div>
           ) : null}
 
-          {finishError ? (
-            <p role="alert" className="rounded-input border border-danger/40 bg-danger/10 px-3 py-2 text-meta text-danger">
-              {finishError}
-            </p>
-          ) : null}
+          {finishFailureBanner}
 
           <div className="flex flex-col gap-2">
             <button

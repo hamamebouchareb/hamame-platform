@@ -269,6 +269,12 @@ export function MedicalImageLightbox({
       aria-modal="true"
       aria-label={t("qmedia.lightboxAria")}
       onClick={onClose}
+      // React events bubble through portals to the component that rendered this
+      // one, so a drag here would reach the player's question swipe.
+      onTouchStart={(event) => event.stopPropagation()}
+      onTouchMove={(event) => event.stopPropagation()}
+      onTouchEnd={(event) => event.stopPropagation()}
+      onTouchCancel={(event) => event.stopPropagation()}
       className="fixed inset-0 z-[100] flex flex-col bg-black/90 text-white backdrop-blur-sm select-none"
     >
       {/* Top toolbar */}

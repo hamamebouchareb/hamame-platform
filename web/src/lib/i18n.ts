@@ -1566,6 +1566,14 @@ const fr = {
   "player.finish": "Terminer la session",
   "player.finishing": "Finalisation...",
   "player.submitError": "Une erreur est survenue. Réessayez.",
+  "player.unsentOne":
+    "1 réponse n'a pas pu être envoyée (connexion instable). Vos réponses sont sauvegardées localement. Gardez cette page ouverte.",
+  "player.unsentMany":
+    "{count} réponses n'ont pas pu être envoyées (connexion instable). Vos réponses sont sauvegardées localement. Gardez cette page ouverte.",
+  "player.unsentRetry": "Réessayer l'envoi",
+  "player.rejectedOne": "1 réponse n'a pas été prise en compte",
+  "player.rejectedMany": "{count} réponses n'ont pas été prises en compte",
+  "player.rejectedDesc": "Elles sont arrivées après la fin du temps imparti ou la clôture de la session.",
   "player.reportIncorrect": "Réponse incorrecte",
   "player.reportTypo": "Faute de frappe",
   "player.reportOther": "Autre",
@@ -5329,6 +5337,14 @@ const en: Record<I18nKey, string> = {
   "player.finish": "Finish session",
   "player.finishing": "Finishing...",
   "player.submitError": "Something went wrong. Try again.",
+  "player.unsentOne":
+    "1 answer could not be sent (unstable connection). Your answers are saved locally. Keep this page open.",
+  "player.unsentMany":
+    "{count} answers could not be sent (unstable connection). Your answers are saved locally. Keep this page open.",
+  "player.unsentRetry": "Retry sending",
+  "player.rejectedOne": "1 answer was not counted",
+  "player.rejectedMany": "{count} answers were not counted",
+  "player.rejectedDesc": "Received after the time limit or after the session was closed.",
   "player.reportIncorrect": "Wrong answer",
   "player.reportTypo": "Typo",
   "player.reportOther": "Other",

@@ -3,11 +3,10 @@ node_modules/
 
 # env & secrets — never commit
 .env
-.env.local
-.env.*.local
-.env.azure
-.env.supabase.backup
+.env.*
+!.env.example
 backups/
+*.dump
 
 # build artifacts
 dist/
@@ -15,13 +14,11 @@ build/
 .next/
 out/
 *.tsbuildinfo
+coverage/
 
 # logs
 *.log
 
-# ...except the scrubbed verification audit trail (committed redacted — Task 2).
-# JWTs/bearer tokens are stripped by the redaction script before anything lands here.
-**
 
 # session scratch — OpenCode/Cursor debug & verification scripts
 web/tmp-*.mjs
@@ -29,6 +26,7 @@ tmp-*.ts
 tmp-*.mjs
 tmp-*.js
 tmp-*.ps1
+/tmp-next-*/
 
 # one-off verification harnesses + local process/debris (untracked scratch only —
 # NOTE: 4 older src/scripts/verify-*.ts files are already TRACKED (committed long
@@ -94,8 +92,6 @@ web/android/build/
 web/android/app/build/
 web/android/local.properties
 web/android/app/release.keystore
-hb-db/
-hamame-db/
 
 # Repo hygiene & local-only datasets/artifacts
 hb-db/
@@ -112,3 +108,17 @@ docs/verification/*.png
 docs/verification/*.jpg
 docs/verification/**/*.png
 docs/verification/**/*.log
+
+# One-off content import/media scripts and their data map: local only, this
+# repository is public. Listed by exact name so new files in scripts/ show up.
+/scripts/.r2-media-map.json
+/scripts/backfill-hamame-db-media.ts
+/scripts/cleanup-junk-questions.ts
+/scripts/export-pending-annaba-qrocs.ts
+/scripts/import-missing-explanations.ts
+/scripts/import-out-annaba.ts
+/scripts/import-reviewed-annaba-qrocs.ts
+/scripts/import-reviewed-qrocs.ts
+/scripts/mirror-annaba-media-to-r2.ts
+/scripts/mirror-question-media-to-r2.ts
+/sync-drive.ps1
